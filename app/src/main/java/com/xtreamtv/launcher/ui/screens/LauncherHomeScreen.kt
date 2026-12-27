@@ -1,0 +1,688 @@
+package com.xtreamtv.launcher.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.apps.AppArtwork
+import com.xtreamtv.launcher.data.model.HomeNavSection
+import com.xtreamtv.launcher.data.model.HomeRowKind
+import com.xtreamtv.launcher.data.model.LiveChannel
+import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.model.TvAppInfo
+import com.xtreamtv.launcher.data.model.VodMovie
+import com.xtreamtv.launcher.data.model.VodSeries
+import com.xtreamtv.launcher.data.model.WatchHistoryItem
+import com.xtreamtv.launcher.ui.ConnectionState
+import com.xtreamtv.launcher.ui.LauncherUiState
+import com.xtreamtv.launcher.ui.components.ContinueWatchingCard
+import com.xtreamtv.launcher.ui.components.HeroBackdropLayer
+import com.xtreamtv.launcher.ui.components.HeroMetadataOverlay
+import com.xtreamtv.launcher.ui.components.HuluNavRail
+import com.xtreamtv.launcher.ui.components.LiveChannelCard
+import com.xtreamtv.launcher.ui.components.MoviePosterCard
+import com.xtreamtv.launcher.ui.components.SeriesPosterCard
+import com.xtreamtv.launcher.ui.components.TvAppCard
+import com.xtreamtv.launcher.ui.theme.TvColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun LauncherHomeScreen(
+    state: LauncherUiState,
+    loadAppArtwork: (String) -> AppArtwork,
+    onSelectSection: (HomeNavSection) -> Unit,
+    onSelectLiveCategory: (String) -> Unit,
+    onSelectVodCategory: (String) -> Unit,
+    onSelectSeriesCategory: (String) -> Unit,
+    onSearchQueryChanged: (String) -> Unit,
+    onChannelFocused: (LiveChannel) -> Unit,
+    onChannelClick: (LiveChannel, List<LiveChannel>) -> Unit,
+    onRestartShow: (LiveChannel) -> Unit,
+    onOpenCatchUp: (LiveChannel) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onMovieFocused: (VodMovie) -> Unit,
+    onMovieClick: (VodMovie) -> Unit,
+    onPlayMovie: (VodMovie) -> Unit,
+    onSeriesFocused: (VodSeries) -> Unit,
+    onSeriesClick: (VodSeries) -> Unit,
+    onHistoryFocused: (WatchHistoryItem) -> Unit,
+    onHistoryClick: (WatchHistoryItem) -> Unit,
+    onAppFocused: (TvAppInfo) -> Unit,
+    onAppClick: (TvAppInfo) -> Unit,
+    onOpenTailscale: () -> Unit,
+    onOpenCustomizeRows: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onEnableDemoMode: () -> Unit,
+    onDismissBanner: () -> Unit
+) {
+    val rowsListState = rememberLazyListState()
+    val firstFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    var initialFocusRequested by remember { mutableStateOf(false) }
+    var isLiveVideoPlaying by remember { mutableStateOf(false) }
+
+    val noOverlayOpen = state.detailsOverlay == null &&
+        state.catchUpOverlay == null &&
+        state.fullscreenPlayback == null &&
+        !state.isSettingsOpen &&
+        !state.isCustomizeRowsOpen &&
+        !state.isTailscaleOverlayOpen
+
+    LaunchedEffect(state.liveChannels.isNotEmpty()) {
+        if (!initialFocusRequested && state.liveChannels.isNotEmpty() && noOverlayOpen) {
+            initialFocusRequested = true
+            delay(150L)
+            runCatching { firstFocus.requestFocus() }
+        }
+    }
+
+    BackHandler(enabled = noOverlayOpen) {
+        if (state.activeSection != HomeNavSection.HOME) {
+            onSelectSection(HomeNavSection.HOME)
+        } else {
+            scope.launch {
+                rowsListState.animateScrollToItem(0)
+                runCatching { firstFocus.requestFocus() }
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TvColors.Background)
+    ) {
+        HuluNavRail(
+            activeSection = state.activeSection,
+            tailscaleStatus = state.embeddedTailscaleState.status,
+            onSelectSection = onSelectSection,
+            onOpenTailscale = onOpenTailscale,
+            onOpenCustomizeRows = onOpenCustomizeRows,
+            onOpenSettings = onOpenSettings
+        )
+
+        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+            when (state.activeSection) {
+                HomeNavSection.HOME -> {
+                    HeroBackdropLayer(
+                        focusedTarget = state.focusedTarget,
+                        activePreviewChannel = state.activePreviewChannel,
+                        streamFormat = state.settings.streamFormat,
+                        mutePreview = state.settings.mutePreview,
+                        onLivePreviewStateChanged = { isLiveVideoPlaying = it },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        HeroMetadataOverlay(
+                            focusedTarget = state.focusedTarget,
+                            favoriteChannelIds = state.settings.favoriteChannelIds,
+                            isLiveVideoPlaying = isLiveVideoPlaying,
+                            mutePreview = state.settings.mutePreview,
+                            connectionState = state.connectionState,
+                            onWatchLive = { ch -> onChannelClick(ch, state.liveChannels) },
+                            onRestartShow = onRestartShow,
+                            onOpenCatchUp = onOpenCatchUp,
+                            onToggleFavorite = onToggleFavorite,
+                            onPlayMovie = onPlayMovie,
+                            onOpenMovieDetails = onMovieClick,
+                            onOpenSeriesDetails = onSeriesClick,
+                            onConfigureServerClick = onOpenSettings,
+                            onEnableDemoMode = onEnableDemoMode
+                        )
+
+                        LazyColumn(
+                            state = rowsListState,
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
+                            contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 32.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            val firstRowId = state.visibleHomeRows.firstOrNull()?.id
+                            items(items = state.visibleHomeRows, key = { it.id }) { row ->
+                                Column(modifier = Modifier.focusGroup()) {
+                                    Text(
+                                        text = row.title,
+                                        color = TvColors.TextSecondary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.2.sp
+                                    )
+                                    Spacer(Modifier.height(9.dp))
+
+                                    when (row.kind) {
+                                        HomeRowKind.CONTINUE_WATCHING -> {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                                items(state.continueWatching, key = { it.key }) { item ->
+                                                    ContinueWatchingCard(
+                                                        item = item,
+                                                        onFocused = { onHistoryFocused(item) },
+                                                        onClick = { onHistoryClick(item) }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        HomeRowKind.FAVORITES -> {
+                                            val favs = state.favoriteChannels
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                                items(favs, key = { "fav_${it.streamId}" }) { ch ->
+                                                    LiveChannelCard(
+                                                        channel = ch,
+                                                        isFavorite = true,
+                                                        onFocused = { onChannelFocused(ch) },
+                                                        onClick = { onChannelClick(ch, favs) }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        HomeRowKind.LIVE_CATEGORY -> {
+                                            val channels = state.channelsByCategoryId[row.categoryId].orEmpty()
+                                            val isPrimary = row.id == firstRowId
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                                items(channels, key = { "${row.id}_${it.streamId}" }) { ch ->
+                                                    val isFirst = isPrimary && ch == channels.firstOrNull()
+                                                    LiveChannelCard(
+                                                        channel = ch,
+                                                        isFavorite = ch.streamId in state.settings.favoriteChannelIds,
+                                                        onFocused = { onChannelFocused(ch) },
+                                                        onClick = { onChannelClick(ch, channels) },
+                                                        modifier = if (isFirst) Modifier.focusRequester(firstFocus) else Modifier
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        HomeRowKind.NEWLY_ADDED_MOVIES -> {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                                items(state.vodMovies.take(20), key = { "mov_${it.streamId}" }) { movie ->
+                                                    MoviePosterCard(
+                                                        movie = movie,
+                                                        onFocused = { onMovieFocused(movie) },
+                                                        onClick = { onMovieClick(movie) }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        HomeRowKind.NEWLY_ADDED_SERIES -> {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                                items(state.vodSeries.take(20), key = { "ser_${it.seriesId}" }) { series ->
+                                                    SeriesPosterCard(
+                                                        series = series,
+                                                        onFocused = { onSeriesFocused(series) },
+                                                        onClick = { onSeriesClick(series) }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        HomeRowKind.APPS -> {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                                items(state.installedApps.take(15), key = { it.packageName }) { app ->
+                                                    TvAppCard(
+                                                        app = app,
+                                                        loadArtwork = loadAppArtwork,
+                                                        onFocused = { onAppFocused(app) },
+                                                        onClick = { onAppClick(app) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HomeNavSection.LIVE_TV -> {
+                    LiveTvBrowserPane(
+                        channels = state.filteredLiveChannels,
+                        categories = state.liveCategories,
+                        selectedCategoryId = state.selectedLiveCategoryId,
+                        favoriteIds = state.settings.favoriteChannelIds,
+                        onSelectCategory = onSelectLiveCategory,
+                        onChannelFocused = onChannelFocused,
+                        onChannelClick = { ch -> onChannelClick(ch, state.filteredLiveChannels) },
+                        onOpenCatchUp = onOpenCatchUp
+                    )
+                }
+
+                HomeNavSection.MOVIES -> {
+                    MoviesBrowserPane(
+                        movies = state.filteredVodMovies,
+                        categories = state.vodCategories,
+                        selectedCategoryId = state.selectedVodCategoryId,
+                        onSelectCategory = onSelectVodCategory,
+                        onMovieFocused = onMovieFocused,
+                        onMovieClick = onMovieClick
+                    )
+                }
+
+                HomeNavSection.SERIES -> {
+                    SeriesBrowserPane(
+                        seriesList = state.filteredVodSeries,
+                        categories = state.seriesCategories,
+                        selectedCategoryId = state.selectedSeriesCategoryId,
+                        onSelectCategory = onSelectSeriesCategory,
+                        onSeriesFocused = onSeriesFocused,
+                        onSeriesClick = onSeriesClick
+                    )
+                }
+
+                HomeNavSection.SEARCH -> {
+                    SearchBrowserPane(
+                        query = state.searchQuery,
+                        channels = state.liveChannels,
+                        movies = state.vodMovies,
+                        seriesList = state.vodSeries,
+                        favoriteIds = state.settings.favoriteChannelIds,
+                        onQueryChanged = onSearchQueryChanged,
+                        onChannelFocused = onChannelFocused,
+                        onChannelClick = { ch -> onChannelClick(ch, state.liveChannels) },
+                        onMovieFocused = onMovieFocused,
+                        onMovieClick = onMovieClick,
+                        onSeriesFocused = onSeriesFocused,
+                        onSeriesClick = onSeriesClick
+                    )
+                }
+
+                HomeNavSection.APPS -> {
+                    AppsBrowserPane(
+                        apps = state.installedApps,
+                        loadArtwork = loadAppArtwork,
+                        onAppFocused = onAppFocused,
+                        onAppClick = onAppClick
+                    )
+                }
+            }
+
+            // Quiet top-right clock + connection status pill
+            TopRightClock(
+                connectionState = state.connectionState,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 18.dp, end = 28.dp)
+            )
+
+            if (!state.statusBannerMessage.isNullOrBlank()) {
+                Surface(
+                    onClick = onDismissBanner,
+                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
+                    colors = ClickableSurfaceDefaults.colors(
+                        containerColor = TvColors.SurfaceElevated.copy(alpha = 0.96f),
+                        contentColor = TvColors.TextPrimary,
+                        focusedContainerColor = TvColors.HuluGreen,
+                        focusedContentColor = TvColors.Background
+                    ),
+                    border = ClickableSurfaceDefaults.border(
+                        border = Border(BorderStroke(1.dp, TvColors.HuluGreen.copy(alpha = 0.4f))),
+                        focusedBorder = Border(BorderStroke(2.dp, TvColors.FocusRing))
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 22.dp)
+                ) {
+                    Text(
+                        text = "${state.statusBannerMessage}  ·  Dismiss",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveTvBrowserPane(
+    channels: List<LiveChannel>,
+    categories: List<MediaCategory>,
+    selectedCategoryId: String,
+    favoriteIds: Set<String>,
+    onSelectCategory: (String) -> Unit,
+    onChannelFocused: (LiveChannel) -> Unit,
+    onChannelClick: (LiveChannel) -> Unit,
+    onOpenCatchUp: (LiveChannel) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 28.dp, end = 28.dp, top = 22.dp)
+    ) {
+        Text("Live TV", color = TvColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(10.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                CategoryFilterPill("All Channels", selectedCategoryId == "all") { onSelectCategory("all") }
+            }
+            item {
+                CategoryFilterPill("↺ Catch-Up TV", selectedCategoryId == "catchup") { onSelectCategory("catchup") }
+            }
+            item {
+                CategoryFilterPill("★ Favorites", selectedCategoryId == "favorites") { onSelectCategory("favorites") }
+            }
+            items(categories, key = { it.id }) { cat ->
+                CategoryFilterPill(cat.name, selectedCategoryId == cat.id) { onSelectCategory(cat.id) }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 214.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(channels, key = { it.streamId }) { ch ->
+                LiveChannelCard(
+                    channel = ch,
+                    isFavorite = ch.streamId in favoriteIds,
+                    onFocused = { onChannelFocused(ch) },
+                    onClick = { onChannelClick(ch) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoviesBrowserPane(
+    movies: List<VodMovie>,
+    categories: List<MediaCategory>,
+    selectedCategoryId: String,
+    onSelectCategory: (String) -> Unit,
+    onMovieFocused: (VodMovie) -> Unit,
+    onMovieClick: (VodMovie) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 28.dp, end = 28.dp, top = 22.dp)
+    ) {
+        Text("Movies", color = TvColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(10.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { CategoryFilterPill("All Movies", selectedCategoryId == "all") { onSelectCategory("all") } }
+            items(categories, key = { it.id }) { cat ->
+                CategoryFilterPill(cat.name, selectedCategoryId == cat.id) { onSelectCategory(cat.id) }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 142.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(movies, key = { it.streamId }) { movie ->
+                MoviePosterCard(movie = movie, onFocused = { onMovieFocused(movie) }, onClick = { onMovieClick(movie) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeriesBrowserPane(
+    seriesList: List<VodSeries>,
+    categories: List<MediaCategory>,
+    selectedCategoryId: String,
+    onSelectCategory: (String) -> Unit,
+    onSeriesFocused: (VodSeries) -> Unit,
+    onSeriesClick: (VodSeries) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 28.dp, end = 28.dp, top = 22.dp)
+    ) {
+        Text("TV Shows", color = TvColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(10.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { CategoryFilterPill("All Series", selectedCategoryId == "all") { onSelectCategory("all") } }
+            items(categories, key = { it.id }) { cat ->
+                CategoryFilterPill(cat.name, selectedCategoryId == cat.id) { onSelectCategory(cat.id) }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 142.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(seriesList, key = { it.seriesId }) { s ->
+                SeriesPosterCard(series = s, onFocused = { onSeriesFocused(s) }, onClick = { onSeriesClick(s) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchBrowserPane(
+    query: String,
+    channels: List<LiveChannel>,
+    movies: List<VodMovie>,
+    seriesList: List<VodSeries>,
+    favoriteIds: Set<String>,
+    onQueryChanged: (String) -> Unit,
+    onChannelFocused: (LiveChannel) -> Unit,
+    onChannelClick: (LiveChannel) -> Unit,
+    onMovieFocused: (VodMovie) -> Unit,
+    onMovieClick: (VodMovie) -> Unit,
+    onSeriesFocused: (VodSeries) -> Unit,
+    onSeriesClick: (VodSeries) -> Unit
+) {
+    val q = query.trim().lowercase()
+    val matchingChannels = remember(q, channels) {
+        if (q.isEmpty()) channels.take(12)
+        else channels.filter { it.name.lowercase().contains(q) || (it.currentProgram?.title?.lowercase()?.contains(q) == true) }.take(20)
+    }
+    val matchingMovies = remember(q, movies) {
+        if (q.isEmpty()) movies.take(12)
+        else movies.filter { it.name.lowercase().contains(q) }.take(20)
+    }
+    val matchingSeries = remember(q, seriesList) {
+        if (q.isEmpty()) seriesList.take(12)
+        else seriesList.filter { it.name.lowercase().contains(q) }.take(20)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 28.dp, end = 28.dp, top = 22.dp)
+    ) {
+        Text("Search", color = TvColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChanged,
+            singleLine = true,
+            label = { Text("Search live channels, shows, movies, or series...", color = TvColors.TextMuted) },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = TvColors.TextPrimary,
+                unfocusedTextColor = TvColors.TextPrimary,
+                focusedBorderColor = TvColors.HuluGreen,
+                unfocusedBorderColor = TvColors.CardBorder,
+                cursorColor = TvColors.HuluGreen
+            ),
+            modifier = Modifier.fillMaxWidth(0.7f)
+        )
+        Spacer(Modifier.height(16.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+            if (matchingChannels.isNotEmpty()) {
+                item {
+                    Text("Live Channels", color = TvColors.TextSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(matchingChannels, key = { "sc_${it.streamId}" }) { ch ->
+                            LiveChannelCard(ch, ch.streamId in favoriteIds, { onChannelFocused(ch) }, { onChannelClick(ch) })
+                        }
+                    }
+                }
+            }
+            if (matchingMovies.isNotEmpty()) {
+                item {
+                    Text("Movies", color = TvColors.TextSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(matchingMovies, key = { "sm_${it.streamId}" }) { m ->
+                            MoviePosterCard(m, { onMovieFocused(m) }, { onMovieClick(m) })
+                        }
+                    }
+                }
+            }
+            if (matchingSeries.isNotEmpty()) {
+                item {
+                    Text("TV Shows", color = TvColors.TextSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(matchingSeries, key = { "ss_${it.seriesId}" }) { s ->
+                            SeriesPosterCard(s, { onSeriesFocused(s) }, { onSeriesClick(s) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppsBrowserPane(
+    apps: List<TvAppInfo>,
+    loadArtwork: (String) -> AppArtwork,
+    onAppFocused: (TvAppInfo) -> Unit,
+    onAppClick: (TvAppInfo) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 28.dp, end = 28.dp, top = 22.dp)
+    ) {
+        Text("Installed Apps", color = TvColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(16.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 176.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(apps, key = { it.packageName }) { app ->
+                TvAppCard(app, loadArtwork, { onAppFocused(app) }, { onAppClick(app) })
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun CategoryFilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) TvColors.HuluGreen else TvColors.SurfaceElevated,
+            contentColor = if (selected) TvColors.Background else TvColors.TextSecondary,
+            focusedContainerColor = TvColors.FocusRing,
+            focusedContentColor = TvColors.Background
+        )
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TopRightClock(connectionState: ConnectionState, modifier: Modifier = Modifier) {
+    var timeText by remember { mutableStateOf(formatCurrentTime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            timeText = formatCurrentTime()
+            delay(30_000L)
+        }
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+    ) {
+        val statusLabel = when (connectionState) {
+            is ConnectionState.Demo -> "DEMO"
+            is ConnectionState.Loading -> "LOADING..."
+            is ConnectionState.Error -> "OFFLINE"
+            else -> null
+        }
+        if (statusLabel != null) {
+            Text(
+                text = statusLabel,
+                color = if (connectionState is ConnectionState.Error) TvColors.ErrorRed else TvColors.WarningAmber,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.8.sp
+            )
+        }
+        Text(
+            text = timeText,
+            color = TvColors.TextPrimary.copy(alpha = 0.88f),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Light
+        )
+    }
+}
+
+private fun formatCurrentTime(): String =
+    SimpleDateFormat("h:mm", Locale.getDefault()).format(Date())

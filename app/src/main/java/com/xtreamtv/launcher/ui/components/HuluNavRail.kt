@@ -1,0 +1,256 @@
+package com.xtreamtv.launcher.ui.components
+
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.VpnLock
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.LocalContentColor as TvLocalContentColor
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
+import com.xtreamtv.launcher.data.model.HomeNavSection
+import com.xtreamtv.launcher.ui.theme.TvColors
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun HuluNavRail(
+    activeSection: HomeNavSection,
+    tailscaleStatus: EmbeddedTailscaleStatus,
+    onSelectSection: (HomeNavSection) -> Unit,
+    onOpenTailscale: () -> Unit,
+    onOpenCustomizeRows: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var hasFocusWithin by remember { mutableStateOf(false) }
+    val railWidth by animateDpAsState(
+        targetValue = if (hasFocusWithin) 186.dp else 72.dp,
+        animationSpec = tween(durationMillis = 160),
+        label = "HuluNavRailWidth"
+    )
+
+    Column(
+        verticalArrangement = Arrangement.SpaceBetween,
+        horizontalAlignment = Alignment.Start,
+        modifier = modifier
+            .fillMaxHeight()
+            .width(railWidth)
+            .background(TvColors.RailBackground.copy(alpha = 0.96f))
+            .onFocusChanged { state -> hasFocusWithin = state.hasFocus }
+            .padding(vertical = 20.dp, horizontal = 10.dp)
+    ) {
+        // Brand badge
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(TvColors.HuluGreen)
+                ) {
+                    Text(
+                        text = "X",
+                        color = TvColors.Background,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+                if (hasFocusWithin) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "xtream",
+                        color = TvColors.HuluGreen,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.6.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            NavRailItem(
+                icon = Icons.Rounded.Home,
+                label = "Home",
+                selected = activeSection == HomeNavSection.HOME,
+                expanded = hasFocusWithin,
+                onClick = { onSelectSection(HomeNavSection.HOME) }
+            )
+            NavRailItem(
+                icon = Icons.Rounded.LiveTv,
+                label = "Live TV",
+                selected = activeSection == HomeNavSection.LIVE_TV,
+                expanded = hasFocusWithin,
+                onClick = { onSelectSection(HomeNavSection.LIVE_TV) }
+            )
+            NavRailItem(
+                icon = Icons.Rounded.Movie,
+                label = "Movies",
+                selected = activeSection == HomeNavSection.MOVIES,
+                expanded = hasFocusWithin,
+                onClick = { onSelectSection(HomeNavSection.MOVIES) }
+            )
+            NavRailItem(
+                icon = Icons.Rounded.Tv,
+                label = "TV Shows",
+                selected = activeSection == HomeNavSection.SERIES,
+                expanded = hasFocusWithin,
+                onClick = { onSelectSection(HomeNavSection.SERIES) }
+            )
+            NavRailItem(
+                icon = Icons.Rounded.Search,
+                label = "Search",
+                selected = activeSection == HomeNavSection.SEARCH,
+                expanded = hasFocusWithin,
+                onClick = { onSelectSection(HomeNavSection.SEARCH) }
+            )
+            NavRailItem(
+                icon = Icons.Rounded.Apps,
+                label = "Apps",
+                selected = activeSection == HomeNavSection.APPS,
+                expanded = hasFocusWithin,
+                onClick = { onSelectSection(HomeNavSection.APPS) }
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val dotColor = when (tailscaleStatus) {
+                EmbeddedTailscaleStatus.RUNNING -> TvColors.HuluGreen
+                EmbeddedTailscaleStatus.STARTING,
+                EmbeddedTailscaleStatus.NEEDS_LOGIN -> TvColors.WarningAmber
+                EmbeddedTailscaleStatus.ERROR -> TvColors.ErrorRed
+                EmbeddedTailscaleStatus.STOPPED -> null
+            }
+            NavRailItem(
+                icon = Icons.Rounded.VpnLock,
+                label = "Tailscale",
+                selected = false,
+                expanded = hasFocusWithin,
+                statusDotColor = dotColor,
+                onClick = onOpenTailscale
+            )
+            NavRailItem(
+                icon = Icons.Rounded.Tune,
+                label = "Rows",
+                selected = false,
+                expanded = hasFocusWithin,
+                onClick = onOpenCustomizeRows
+            )
+            NavRailItem(
+                icon = Icons.Rounded.Settings,
+                label = "Settings",
+                selected = false,
+                expanded = hasFocusWithin,
+                onClick = onOpenSettings
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun NavRailItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    expanded: Boolean,
+    statusDotColor: Color? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) TvColors.HuluGreen.copy(alpha = 0.16f) else Color.Transparent,
+            contentColor = if (selected) TvColors.HuluGreen else TvColors.TextSecondary,
+            focusedContainerColor = TvColors.FocusRing,
+            focusedContentColor = TvColors.Background
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+        ) {
+            Box {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = TvLocalContentColor.current,
+                    modifier = Modifier.size(21.dp)
+                )
+                if (statusDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                }
+            }
+            if (expanded) {
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}

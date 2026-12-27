@@ -1,0 +1,169 @@
+package com.xtreamtv.launcher
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.Coil
+import coil.ImageLoader
+import coil.memory.MemoryCache
+import com.xtreamtv.launcher.ui.LauncherViewModel
+import com.xtreamtv.launcher.ui.screens.CatchUpOverlay
+import com.xtreamtv.launcher.ui.screens.CustomizeRowsOverlay
+import com.xtreamtv.launcher.ui.screens.FullscreenPlayerOverlay
+import com.xtreamtv.launcher.ui.screens.LauncherHomeScreen
+import com.xtreamtv.launcher.ui.screens.MediaDetailsOverlay
+import com.xtreamtv.launcher.ui.screens.SettingsOverlay
+import com.xtreamtv.launcher.ui.screens.TailscaleOverlay
+import com.xtreamtv.launcher.ui.theme.XtreamTvLauncherTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: LauncherViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        Coil.setImageLoader(
+            ImageLoader.Builder(applicationContext)
+                .allowRgb565(true)
+                .memoryCache {
+                    MemoryCache.Builder(applicationContext)
+                        .maxSizePercent(0.15)
+                        .build()
+                }
+                .build()
+        )
+
+        setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> viewModel.setForeground(true)
+                        Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.setForeground(false)
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            XtreamTvLauncherTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LauncherHomeScreen(
+                        state = uiState,
+                        loadAppArtwork = viewModel::loadAppArtworkInfo,
+                        onSelectSection = viewModel::selectNavSection,
+                        onSelectLiveCategory = viewModel::selectLiveCategory,
+                        onSelectVodCategory = viewModel::selectVodCategory,
+                        onSelectSeriesCategory = viewModel::selectSeriesCategory,
+                        onSearchQueryChanged = viewModel::updateSearchQuery,
+                        onChannelFocused = viewModel::onChannelFocused,
+                        onChannelClick = viewModel::playLiveChannel,
+                        onRestartShow = viewModel::restartCurrentProgram,
+                        onOpenCatchUp = viewModel::openCatchUpOverlay,
+                        onToggleFavorite = viewModel::toggleFavoriteChannel,
+                        onMovieFocused = viewModel::onMovieFocused,
+                        onMovieClick = viewModel::openMovieDetails,
+                        onPlayMovie = { movie -> viewModel.playMovie(movie) },
+                        onSeriesFocused = viewModel::onSeriesFocused,
+                        onSeriesClick = viewModel::openSeriesDetails,
+                        onHistoryFocused = viewModel::onHistoryItemFocused,
+                        onHistoryClick = viewModel::resumeHistoryItem,
+                        onAppFocused = viewModel::onAppFocused,
+                        onAppClick = viewModel::launchApp,
+                        onOpenTailscale = viewModel::openTailscaleOverlay,
+                        onOpenCustomizeRows = viewModel::openCustomizeRows,
+                        onOpenSettings = viewModel::openSettings,
+                        onEnableDemoMode = { viewModel.setDemoMode(true) },
+                        onDismissBanner = viewModel::dismissBanner
+                    )
+
+                    uiState.detailsOverlay?.let { details ->
+                        MediaDetailsOverlay(
+                            overlay = details,
+                            onPlayMovie = { movie -> viewModel.playMovie(movie) },
+                            onPlayEpisode = { series, ep, list -> viewModel.playEpisode(series, ep, list) },
+                            onClose = viewModel::closeDetailsOverlay
+                        )
+                    }
+
+                    uiState.catchUpOverlay?.let { catchUp ->
+                        CatchUpOverlay(
+                            overlayState = catchUp,
+                            onWatchLive = { ch -> viewModel.playLiveChannel(ch) },
+                            onPlayProgram = viewModel::playCatchUpProgram,
+                            onClose = viewModel::closeCatchUpOverlay
+                        )
+                    }
+
+                    uiState.fullscreenPlayback?.let { target ->
+                        FullscreenPlayerOverlay(
+                            target = target,
+                            onTuneAdjacentChannel = viewModel::tuneAdjacentChannel,
+                            onRestartCurrentShow = viewModel::restartCurrentProgram,
+                            onOpenCatchUp = viewModel::openCatchUpOverlay,
+                            onGoLive = { ch -> viewModel.playLiveChannel(ch) },
+                            onPlayNextEpisode = { s, ep, list -> viewModel.playEpisode(s, ep, list, resumeOverrideMs = 0L) },
+                            onProgressUpdate = viewModel::onPlaybackProgress,
+                            onClose = viewModel::closeFullscreenPlayer
+                        )
+                    }
+
+                    if (uiState.isTailscaleOverlayOpen) {
+                        TailscaleOverlay(
+                            state = uiState,
+                            onConnectOrSignIn = viewModel::connectEmbeddedTailscale,
+                            onRefreshLoginQr = viewModel::refreshTailscaleLoginQr,
+                            onLoginWithAuthKey = viewModel::loginTailscaleWithAuthKey,
+                            onDisconnect = viewModel::disconnectEmbeddedTailscale,
+                            onLogout = viewModel::logoutEmbeddedTailscale,
+                            onClose = viewModel::closeTailscaleOverlay
+                        )
+                    }
+
+                    if (uiState.isCustomizeRowsOpen) {
+                        CustomizeRowsOverlay(
+                            rows = uiState.allRows,
+                            onMoveUp = viewModel::moveRowUp,
+                            onMoveDown = viewModel::moveRowDown,
+                            onToggleVisibility = viewModel::toggleRowVisibility,
+                            onResetToDefault = viewModel::resetRowCustomization,
+                            onClose = viewModel::closeCustomizeRows
+                        )
+                    }
+
+                    if (uiState.isSettingsOpen) {
+                        SettingsOverlay(
+                            state = uiState,
+                            onSaveCredentials = viewModel::saveXtreamCredentials,
+                            onTestConnection = viewModel::testXtreamConnection,
+                            onRefreshNow = { viewModel.refreshCatalog(showLoading = false) },
+                            onSelectStreamFormat = viewModel::setStreamFormat,
+                            onSelectCatchUpFormat = viewModel::setCatchUpFormat,
+                            onSelectPreviewDwellMs = viewModel::setPreviewDwellMs,
+                            onToggleMutePreview = viewModel::setMutePreview,
+                            onToggleDemoMode = viewModel::setDemoMode,
+                            onOpenTailscaleLogin = viewModel::openTailscaleOverlay,
+                            onOpenCustomizeRows = viewModel::openCustomizeRows,
+                            onOpenHomeLauncherSettings = viewModel::openHomeLauncherSettings,
+                            onClose = viewModel::closeSettings
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

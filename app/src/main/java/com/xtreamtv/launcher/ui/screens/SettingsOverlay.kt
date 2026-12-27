@@ -1,0 +1,273 @@
+package com.xtreamtv.launcher.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Border
+import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.ui.LauncherUiState
+import com.xtreamtv.launcher.ui.theme.TvColors
+
+@kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalTvMaterial3Api::class)
+@Composable
+fun SettingsOverlay(
+    state: LauncherUiState,
+    onSaveCredentials: (serverUrl: String, username: String, password: String) -> Unit,
+    onTestConnection: (serverUrl: String, username: String, password: String) -> Unit,
+    onRefreshNow: () -> Unit,
+    onSelectStreamFormat: (StreamFormat) -> Unit,
+    onSelectCatchUpFormat: (StreamFormat) -> Unit,
+    onSelectPreviewDwellMs: (Long) -> Unit,
+    onToggleMutePreview: (Boolean) -> Unit,
+    onToggleDemoMode: (Boolean) -> Unit,
+    onOpenTailscaleLogin: () -> Unit,
+    onOpenCustomizeRows: () -> Unit,
+    onOpenHomeLauncherSettings: () -> Unit,
+    onClose: () -> Unit
+) {
+    var serverInput by remember(state.settings.serverUrl) { mutableStateOf(state.settings.serverUrl) }
+    var userInput by remember(state.settings.username) { mutableStateOf(state.settings.username) }
+    var passInput by remember(state.settings.password) { mutableStateOf(state.settings.password) }
+    val initialFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
+    BackHandler { onClose() }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TvColors.Background.copy(alpha = 0.96f))
+            .padding(horizontal = 48.dp, vertical = 28.dp)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier
+                .fillMaxWidth(0.84f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(TvColors.Surface)
+                .border(1.dp, TvColors.CardBorder, RoundedCornerShape(16.dp))
+                .padding(28.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    Text("Settings", color = TvColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("Xtream Codes API login, Catch-Up, playback, and built-in Tailscale", color = TvColors.TextMuted, fontSize = 13.sp)
+                }
+                Button(
+                    onClick = onClose,
+                    colors = ButtonDefaults.colors(
+                        containerColor = TvColors.SurfaceElevated,
+                        contentColor = TvColors.TextPrimary,
+                        focusedContainerColor = TvColors.HuluGreen,
+                        focusedContentColor = TvColors.Background
+                    ),
+                    modifier = Modifier.focusRequester(initialFocus)
+                ) { Text("Done") }
+            }
+
+            SettingsCard("Xtream Codes Account") {
+                OutlinedTextField(
+                    value = serverInput,
+                    onValueChange = { serverInput = it },
+                    singleLine = true,
+                    label = { Text("Server URL (e.g. http://provider.com:8080)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = userInput,
+                        onValueChange = { userInput = it },
+                        singleLine = true,
+                        label = { Text("Username", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = passInput,
+                        onValueChange = { passInput = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("Password", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsBtn("Save & Connect", primary = true) { onSaveCredentials(serverInput, userInput, passInput) }
+                    SettingsBtn("Test Login") { onTestConnection(serverInput, userInput, passInput) }
+                    SettingsBtn(if (state.isRefreshing) "Refreshing..." else "Refresh Catalog", onClick = onRefreshNow)
+                }
+                state.connectionTestResult?.let { result ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = result.message,
+                        color = if (result.success) TvColors.HuluGreen else TvColors.ErrorRed,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            SettingsCard("Playback & Catch-Up") {
+                Text("Live TV Stream Format", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StreamFormat.entries.forEach { fmt ->
+                        SettingsPill(fmt.label, state.settings.streamFormat == fmt) { onSelectStreamFormat(fmt) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Catch-Up / Restart Format (auto-falls back on error)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StreamFormat.entries.forEach { fmt ->
+                        SettingsPill(fmt.label, state.settings.catchUpFormat == fmt) { onSelectCatchUpFormat(fmt) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Hero Preview Dwell Delay", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(400L to "400ms", 700L to "700ms", 1200L to "1200ms", 0L to "Off").forEach { (ms, label) ->
+                        SettingsPill(label, state.settings.previewDwellMs == ms) { onSelectPreviewDwellMs(ms) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsPill("Preview Muted", state.settings.mutePreview) { onToggleMutePreview(true) }
+                    SettingsPill("Preview Unmuted", !state.settings.mutePreview) { onToggleMutePreview(false) }
+                }
+            }
+
+            SettingsCard("Tailscale, Rows & Launcher") {
+                val ts = state.embeddedTailscaleState
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsBtn(
+                        "Built-in Tailscale: ${ts.status.label}${if (ts.selfIp.isNotBlank()) " (${ts.selfIp})" else ""}",
+                        primary = !ts.isConnected,
+                        onClick = onOpenTailscaleLogin
+                    )
+                    SettingsBtn("Customize Home Rows", onClick = onOpenCustomizeRows)
+                    SettingsPill(if (state.settings.demoMode) "Demo Mode: ON" else "Demo Mode: OFF", state.settings.demoMode) {
+                        onToggleDemoMode(!state.settings.demoMode)
+                    }
+                    SettingsBtn("Set as Default Home Launcher", onClick = onOpenHomeLauncherSettings)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun fieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = TvColors.TextPrimary,
+    unfocusedTextColor = TvColors.TextPrimary,
+    focusedBorderColor = TvColors.HuluGreen,
+    unfocusedBorderColor = TvColors.CardBorder,
+    cursorColor = TvColors.HuluGreen
+)
+
+@Composable
+private fun SettingsCard(title: String, content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(TvColors.Background.copy(alpha = 0.6f))
+            .border(1.dp, TvColors.CardBorder, RoundedCornerShape(12.dp))
+            .padding(16.dp)
+    ) {
+        Text(title, color = TvColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        content()
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun SettingsBtn(label: String, primary: Boolean = false, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.colors(
+            containerColor = if (primary) TvColors.HuluGreen else TvColors.SurfaceElevated,
+            contentColor = if (primary) TvColors.Background else TvColors.TextPrimary,
+            focusedContainerColor = TvColors.FocusRing,
+            focusedContentColor = TvColors.Background
+        )
+    ) {
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun SettingsPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) TvColors.HuluGreen.copy(alpha = 0.2f) else TvColors.SurfaceElevated,
+            contentColor = if (selected) TvColors.HuluGreen else TvColors.TextSecondary,
+            focusedContainerColor = TvColors.FocusRing,
+            focusedContentColor = TvColors.Background
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(1.dp, if (selected) TvColors.HuluGreen.copy(alpha = 0.6f) else TvColors.CardBorder)),
+            focusedBorder = Border(BorderStroke(2.dp, TvColors.FocusRing))
+        )
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}

@@ -1,0 +1,1069 @@
+package com.xtreamtv.launcher.ui
+
+import android.app.Application
+import android.content.Intent
+import android.provider.Settings
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.xtreamtv.launcher.data.apps.AppArtwork
+import com.xtreamtv.launcher.data.apps.InstalledAppsRepository
+import com.xtreamtv.launcher.data.model.ChannelEpgData
+import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
+import com.xtreamtv.launcher.data.model.EpgProgram
+import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
+import com.xtreamtv.launcher.data.model.HomeNavSection
+import com.xtreamtv.launcher.data.model.HomeRowConfig
+import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.LiveChannel
+import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.model.SeriesEpisode
+import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.data.model.TvAppInfo
+import com.xtreamtv.launcher.data.model.VodMovie
+import com.xtreamtv.launcher.data.model.VodSeries
+import com.xtreamtv.launcher.data.model.WatchHistoryItem
+import com.xtreamtv.launcher.data.model.WatchHistoryKind
+import com.xtreamtv.launcher.data.model.XtreamCatalogPayload
+import com.xtreamtv.launcher.data.settings.SettingsRepository
+import com.xtreamtv.launcher.data.settings.WatchHistoryReducer
+import com.xtreamtv.launcher.data.settings.WatchHistoryRepository
+import com.xtreamtv.launcher.data.vpn.EmbeddedTailscaleManager
+import com.xtreamtv.launcher.data.vpn.TailscaleController
+import com.xtreamtv.launcher.data.xtream.XtreamApi
+import com.xtreamtv.launcher.data.xtream.XtreamDemoDataProvider
+import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.net.URI
+
+class LauncherViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val settingsRepository = SettingsRepository(application)
+    private val watchHistoryRepository = WatchHistoryRepository(application)
+    private val appsRepository = InstalledAppsRepository(application)
+    private val api = XtreamApi()
+    private val embeddedTailscale = EmbeddedTailscaleManager.forContext(application)
+
+    private val _uiState = MutableStateFlow(LauncherUiState())
+    val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
+
+    private val epgCache = mutableMapOf<String, Pair<Long, ChannelEpgData>>()
+    private val epgSemaphore = Semaphore(4)
+
+    private var dwellPreviewJob: Job? = null
+    private var refreshJob: Job? = null
+    private var bannerAutoHideJob: Job? = null
+    private var isForeground: Boolean = true
+
+    init {
+        embeddedTailscale.refreshSavedStateFlag()
+        loadInstalledApps()
+        observeWatchHistory()
+        observeEmbeddedTailscale()
+        observeSettings()
+    }
+
+    private fun observeWatchHistory() {
+        viewModelScope.launch {
+            watchHistoryRepository.load()
+            watchHistoryRepository.history.collectLatest { items ->
+                val cw = WatchHistoryReducer.activeContinueWatching(items)
+                _uiState.update { state ->
+                    val rows = rebuildRows(
+                        liveCategories = state.liveCategories,
+                        channelsByCategoryId = state.channelsByCategoryId,
+                        favoritesCount = state.favoriteChannels.size,
+                        continueWatchingCount = cw.size,
+                        moviesCount = state.vodMovies.size,
+                        seriesCount = state.vodSeries.size,
+                        appsCount = state.installedApps.size,
+                        settings = state.settings
+                    )
+                    state.copy(
+                        watchHistory = items,
+                        continueWatching = cw,
+                        allRows = rows
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeEmbeddedTailscale() {
+        viewModelScope.launch {
+            var wasConnected = false
+            embeddedTailscale.state.collectLatest { tsState ->
+                _uiState.update { it.copy(embeddedTailscaleState = tsState) }
+                if (tsState.isConnected && !wasConnected) {
+                    val s = _uiState.value
+                    if (!s.settings.demoMode &&
+                        isTailscaleAddress(s.settings.serverUrl) &&
+                        (s.liveChannels.isEmpty() || s.connectionState is ConnectionState.Error)
+                    ) {
+                        refreshCatalog(showLoading = s.liveChannels.isEmpty())
+                    }
+                }
+                wasConnected = tsState.isConnected
+            }
+        }
+    }
+
+    private fun observeSettings() {
+        viewModelScope.launch {
+            settingsRepository.settingsFlow
+                .distinctUntilChanged()
+                .collectLatest { settings ->
+                    val previous = _uiState.value.settings
+                    _uiState.update { state ->
+                        val favCount = state.liveChannels.count { it.streamId in settings.favoriteChannelIds }
+                        val rows = rebuildRows(
+                            liveCategories = state.liveCategories,
+                            channelsByCategoryId = state.channelsByCategoryId,
+                            favoritesCount = favCount,
+                            continueWatchingCount = state.continueWatching.size,
+                            moviesCount = state.vodMovies.size,
+                            seriesCount = state.vodSeries.size,
+                            appsCount = state.installedApps.size,
+                            settings = settings
+                        )
+                        state.copy(
+                            settings = settings,
+                            allRows = rows
+                        )
+                    }
+
+                    val credsChanged = previous.serverUrl != settings.serverUrl ||
+                        previous.username != settings.username ||
+                        previous.password != settings.password ||
+                        previous.demoMode != settings.demoMode ||
+                        _uiState.value.liveChannels.isEmpty()
+
+                    if (credsChanged) {
+                        epgCache.clear()
+                        refreshCatalog(showLoading = _uiState.value.liveChannels.isEmpty())
+                    }
+                }
+        }
+    }
+
+    fun setForeground(foreground: Boolean) {
+        isForeground = foreground
+        if (!foreground) {
+            cancelLivePreview()
+        } else {
+            loadInstalledApps()
+            val focused = _uiState.value.focusedTarget
+            if (focused is FocusedTarget.Channel) {
+                scheduleLivePreview(focused.channel)
+            }
+        }
+    }
+
+    fun loadInstalledApps() {
+        viewModelScope.launch {
+            val apps = appsRepository.loadTvApps()
+            _uiState.update { state ->
+                val rows = rebuildRows(
+                    liveCategories = state.liveCategories,
+                    channelsByCategoryId = state.channelsByCategoryId,
+                    favoritesCount = state.favoriteChannels.size,
+                    continueWatchingCount = state.continueWatching.size,
+                    moviesCount = state.vodMovies.size,
+                    seriesCount = state.vodSeries.size,
+                    appsCount = apps.size,
+                    settings = state.settings
+                )
+                state.copy(installedApps = apps, allRows = rows)
+            }
+        }
+    }
+
+    fun loadAppArtworkInfo(packageName: String): AppArtwork = appsRepository.loadAppArtworkInfo(packageName)
+
+    fun refreshCatalog(showLoading: Boolean = true) {
+        val settings = _uiState.value.settings
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            val hasCreds = settings.serverUrl.isNotBlank() &&
+                settings.username.isNotBlank() &&
+                settings.password.isNotBlank()
+
+            if (settings.demoMode || !hasCreds) {
+                val demo = XtreamDemoDataProvider.buildDemoCatalog()
+                applyCatalog(
+                    payload = demo,
+                    activeBaseUrl = "",
+                    connectionState = if (settings.demoMode) ConnectionState.Demo else ConnectionState.Unconfigured,
+                    settings = settings
+                )
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    isRefreshing = true,
+                    connectionState = if (showLoading) ConnectionState.Loading else it.connectionState
+                )
+            }
+
+            val baseUrl = resolveEffectiveBaseUrl(settings.serverUrl)
+            if (baseUrl == null) {
+                if (embeddedTailscale.state.value.hasSavedState) {
+                    embeddedTailscale.start()
+                }
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        connectionState = ConnectionState.Error(
+                            "Tailscale required to reach ${settings.serverUrl}. Open Tailscale from the left rail."
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            runCatching {
+                api.fetchCatalog(baseUrl, settings.username, settings.password)
+            }.onSuccess { payload ->
+                Log.i(
+                    TAG,
+                    "Loaded Xtream catalog: ${payload.liveChannels.size} live, ${payload.vodMovies.size} movies, ${payload.vodSeries.size} series"
+                )
+                applyCatalog(
+                    payload = payload,
+                    activeBaseUrl = baseUrl,
+                    connectionState = ConnectionState.Connected(payload.accountInfo),
+                    settings = settings
+                )
+                prefetchInitialEpg(payload.liveChannels.take(12))
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Xtream catalog fetch failed: ${err.message}", err)
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        connectionState = ConnectionState.Error(err.message ?: "Failed to connect to Xtream server")
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveEffectiveBaseUrl(rawUrl: String): String? {
+        val normalized = XtreamUrlBuilder.normalizeServerUrl(rawUrl)
+        if (normalized.isBlank()) return null
+        if (!isTailscaleAddress(normalized)) return normalized
+        if (TailscaleController.isVpnActive(getApplication())) return normalized
+        if (!embeddedTailscale.state.value.isConnected) return null
+        return embeddedTailscale.setProxyUpstream(normalized)
+    }
+
+    private fun applyCatalog(
+        payload: XtreamCatalogPayload,
+        activeBaseUrl: String,
+        connectionState: ConnectionState,
+        settings: LauncherSettings
+    ) {
+        val grouped = payload.liveChannels.groupBy { it.categoryId }
+        val favCount = payload.liveChannels.count { it.streamId in settings.favoriteChannelIds }
+        val rows = rebuildRows(
+            liveCategories = payload.liveCategories,
+            channelsByCategoryId = grouped,
+            favoritesCount = favCount,
+            continueWatchingCount = _uiState.value.continueWatching.size,
+            moviesCount = payload.vodMovies.size,
+            seriesCount = payload.vodSeries.size,
+            appsCount = _uiState.value.installedApps.size,
+            settings = settings
+        )
+
+        val currentFocused = _uiState.value.focusedTarget
+        val nextFocused = when {
+            currentFocused is FocusedTarget.Channel -> {
+                payload.liveChannels.firstOrNull { it.streamId == currentFocused.channel.streamId }
+                    ?.let { FocusedTarget.Channel(it) }
+                    ?: payload.liveChannels.firstOrNull()?.let { FocusedTarget.Channel(it) }
+                    ?: FocusedTarget.None
+            }
+            currentFocused is FocusedTarget.None -> {
+                payload.liveChannels.firstOrNull()?.let { FocusedTarget.Channel(it) }
+                    ?: payload.vodMovies.firstOrNull()?.let { FocusedTarget.Movie(it) }
+                    ?: FocusedTarget.None
+            }
+            else -> currentFocused
+        }
+
+        _uiState.update {
+            it.copy(
+                connectionState = connectionState,
+                activeBaseUrl = activeBaseUrl,
+                accountInfo = payload.accountInfo,
+                liveCategories = payload.liveCategories,
+                liveChannels = payload.liveChannels,
+                channelsByCategoryId = grouped,
+                vodCategories = payload.vodCategories,
+                vodMovies = payload.vodMovies,
+                seriesCategories = payload.seriesCategories,
+                vodSeries = payload.vodSeries,
+                allRows = rows,
+                focusedTarget = nextFocused,
+                isRefreshing = false
+            )
+        }
+    }
+
+    private fun prefetchInitialEpg(channels: List<LiveChannel>) {
+        val settings = _uiState.value.settings
+        if (settings.demoMode) return
+        val baseUrl = _uiState.value.activeBaseUrl
+        if (baseUrl.isBlank()) return
+
+        channels.forEach { channel ->
+            viewModelScope.launch {
+                hydrateChannelEpg(channel, forceRefresh = false)
+            }
+        }
+    }
+
+    private suspend fun hydrateChannelEpg(channel: LiveChannel, forceRefresh: Boolean): LiveChannel {
+        val settings = _uiState.value.settings
+        val baseUrl = _uiState.value.activeBaseUrl
+        if (settings.demoMode || baseUrl.isBlank()) return channel
+
+        val nowMs = System.currentTimeMillis()
+        val cached = epgCache[channel.streamId]
+        val epgData = if (!forceRefresh && cached != null && (nowMs - cached.first) < EPG_CACHE_TTL_MS) {
+            cached.second
+        } else {
+            epgSemaphore.withPermit {
+                runCatching {
+                    api.fetchChannelEpg(
+                        rawServerUrl = baseUrl,
+                        username = settings.username,
+                        password = settings.password,
+                        streamId = channel.streamId,
+                        serverTimezone = _uiState.value.accountInfo?.serverTimezone ?: "UTC",
+                        catchUpDays = channel.catchUpDays,
+                        nowMs = nowMs
+                    )
+                }.onSuccess { fetched ->
+                    epgCache[channel.streamId] = nowMs to fetched
+                }.getOrNull()
+            } ?: return channel
+        }
+
+        val updated = channel.copy(
+            currentProgram = epgData.currentProgram,
+            nextProgram = epgData.nextProgram,
+            catchUpPrograms = epgData.catchUpPrograms,
+            hasCatchUp = channel.hasCatchUp || epgData.catchUpPrograms.any { it.hasArchive }
+        )
+        applyUpdatedChannel(updated)
+        return updated
+    }
+
+    private fun applyUpdatedChannel(updated: LiveChannel) {
+        _uiState.update { state ->
+            val updatedList = state.liveChannels.map { if (it.streamId == updated.streamId) updated else it }
+            val updatedGroups = updatedList.groupBy { it.categoryId }
+            val updatedFocus = if (state.focusedTarget is FocusedTarget.Channel &&
+                state.focusedTarget.channel.streamId == updated.streamId
+            ) {
+                FocusedTarget.Channel(updated)
+            } else {
+                state.focusedTarget
+            }
+            val updatedCatchUp = state.catchUpOverlay?.let { ov ->
+                if (ov.channel.streamId == updated.streamId) ov.copy(channel = updated, isLoading = false) else ov
+            }
+            state.copy(
+                liveChannels = updatedList,
+                channelsByCategoryId = updatedGroups,
+                focusedTarget = updatedFocus,
+                catchUpOverlay = updatedCatchUp
+            )
+        }
+    }
+
+    fun selectNavSection(section: HomeNavSection) {
+        cancelLivePreview()
+        _uiState.update { it.copy(activeSection = section) }
+    }
+
+    fun selectLiveCategory(categoryId: String) {
+        _uiState.update { it.copy(selectedLiveCategoryId = categoryId) }
+    }
+
+    fun selectVodCategory(categoryId: String) {
+        _uiState.update { it.copy(selectedVodCategoryId = categoryId) }
+    }
+
+    fun selectSeriesCategory(categoryId: String) {
+        _uiState.update { it.copy(selectedSeriesCategoryId = categoryId) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun onChannelFocused(channel: LiveChannel) {
+        _uiState.update { it.copy(focusedTarget = FocusedTarget.Channel(channel)) }
+        viewModelScope.launch {
+            hydrateChannelEpg(channel, forceRefresh = false)
+        }
+        scheduleLivePreview(channel)
+    }
+
+    fun onMovieFocused(movie: VodMovie) {
+        cancelLivePreview()
+        _uiState.update { it.copy(focusedTarget = FocusedTarget.Movie(movie)) }
+    }
+
+    fun onSeriesFocused(series: VodSeries) {
+        cancelLivePreview()
+        _uiState.update { it.copy(focusedTarget = FocusedTarget.Series(series)) }
+    }
+
+    fun onHistoryItemFocused(item: WatchHistoryItem) {
+        cancelLivePreview()
+        _uiState.update { it.copy(focusedTarget = FocusedTarget.History(item)) }
+    }
+
+    fun onAppFocused(app: TvAppInfo) {
+        cancelLivePreview()
+        _uiState.update { it.copy(focusedTarget = FocusedTarget.App(app)) }
+    }
+
+    private fun scheduleLivePreview(channel: LiveChannel) {
+        dwellPreviewJob?.cancel()
+        val state = _uiState.value
+        val dwellMs = state.settings.previewDwellMs
+        val hasStream = channel.streamUrlHls.isNotBlank() || channel.streamUrlTs.isNotBlank()
+        if (!isForeground ||
+            state.activeSection != HomeNavSection.HOME ||
+            state.isSettingsOpen ||
+            state.isCustomizeRowsOpen ||
+            state.isTailscaleOverlayOpen ||
+            state.detailsOverlay != null ||
+            state.catchUpOverlay != null ||
+            state.fullscreenPlayback != null ||
+            dwellMs <= 0L ||
+            !hasStream
+        ) {
+            _uiState.update { it.copy(activePreviewChannel = null) }
+            return
+        }
+
+        if (state.activePreviewChannel?.streamId != channel.streamId) {
+            _uiState.update { it.copy(activePreviewChannel = null) }
+        }
+
+        dwellPreviewJob = viewModelScope.launch {
+            delay(dwellMs)
+            val latest = _uiState.value
+            val stillFocused = (latest.focusedTarget as? FocusedTarget.Channel)?.channel
+            if (isForeground &&
+                latest.activeSection == HomeNavSection.HOME &&
+                !latest.isSettingsOpen &&
+                !latest.isCustomizeRowsOpen &&
+                !latest.isTailscaleOverlayOpen &&
+                latest.detailsOverlay == null &&
+                latest.catchUpOverlay == null &&
+                latest.fullscreenPlayback == null &&
+                stillFocused?.streamId == channel.streamId
+            ) {
+                _uiState.update { it.copy(activePreviewChannel = channel) }
+            }
+        }
+    }
+
+    private fun cancelLivePreview() {
+        dwellPreviewJob?.cancel()
+        dwellPreviewJob = null
+        _uiState.update { it.copy(activePreviewChannel = null) }
+    }
+
+    fun playLiveChannel(channel: LiveChannel, channelList: List<LiveChannel> = _uiState.value.liveChannels) {
+        cancelLivePreview()
+        val state = _uiState.value
+        val streamUrl = when (state.settings.streamFormat) {
+            StreamFormat.HLS -> channel.streamUrlHls.ifBlank { channel.streamUrlTs }
+            StreamFormat.MPEG_TS -> channel.streamUrlTs.ifBlank { channel.streamUrlHls }
+        }
+        if (streamUrl.isBlank()) {
+            showTemporaryBanner("Connect an Xtream server to play live channels.")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                catchUpOverlay = null,
+                detailsOverlay = null,
+                fullscreenPlayback = FullscreenPlaybackTarget.Live(
+                    channel = channel,
+                    channelList = channelList.ifEmpty { listOf(channel) },
+                    streamUrl = streamUrl,
+                    isHls = streamUrl.endsWith(".m3u8", ignoreCase = true)
+                )
+            )
+        }
+    }
+
+    fun restartCurrentProgram(channel: LiveChannel) {
+        cancelLivePreview()
+        viewModelScope.launch {
+            val enriched = hydrateChannelEpg(channel, forceRefresh = channel.currentProgram == null)
+            val state = _uiState.value
+            val baseUrl = state.activeBaseUrl
+            if (state.settings.demoMode || baseUrl.isBlank()) {
+                showTemporaryBanner("Restart Show requires a connected Xtream server with catch-up enabled.")
+                return@launch
+            }
+            val nowMs = System.currentTimeMillis()
+            val program = enriched.currentProgram ?: EpgProgram(
+                id = "restart_${enriched.streamId}",
+                title = "${enriched.name} (Restarted)",
+                description = "Catch-up replay from 30 minutes ago.",
+                startTimeMs = nowMs - 30 * 60_000L,
+                endTimeMs = nowMs + 30 * 60_000L,
+                hasArchive = true
+            )
+            playCatchUpProgram(enriched, program)
+        }
+    }
+
+    fun playCatchUpProgram(channel: LiveChannel, program: EpgProgram) {
+        cancelLivePreview()
+        val state = _uiState.value
+        val baseUrl = state.activeBaseUrl
+        if (state.settings.demoMode || baseUrl.isBlank()) {
+            showTemporaryBanner("Catch-Up playback requires a connected Xtream server.")
+            return
+        }
+        val primaryFmt = state.settings.catchUpFormat
+        val altFmt = if (primaryFmt == StreamFormat.MPEG_TS) StreamFormat.HLS else StreamFormat.MPEG_TS
+        val tz = state.accountInfo?.serverTimezone ?: "UTC"
+        val durationMin = program.durationMinutes.coerceAtLeast(15)
+
+        val primaryUrl = XtreamUrlBuilder.catchUpUrl(
+            serverUrl = baseUrl,
+            username = state.settings.username,
+            password = state.settings.password,
+            streamId = channel.streamId,
+            startRaw = program.startRaw,
+            startTimeMs = program.startTimeMs,
+            durationMinutes = durationMin,
+            serverTimezone = tz,
+            extension = primaryFmt.extension
+        )
+        val fallbackUrl = XtreamUrlBuilder.catchUpUrl(
+            serverUrl = baseUrl,
+            username = state.settings.username,
+            password = state.settings.password,
+            streamId = channel.streamId,
+            startRaw = program.startRaw,
+            startTimeMs = program.startTimeMs,
+            durationMinutes = durationMin,
+            serverTimezone = tz,
+            extension = altFmt.extension
+        )
+        val existingResume = state.watchHistory
+            .firstOrNull { it.key == catchUpHistoryKey(channel.streamId, program.id) && !it.watched }
+            ?.positionMs ?: 0L
+
+        _uiState.update {
+            it.copy(
+                catchUpOverlay = null,
+                detailsOverlay = null,
+                fullscreenPlayback = FullscreenPlaybackTarget.CatchUp(
+                    channel = channel,
+                    program = program,
+                    streamUrl = primaryUrl,
+                    fallbackStreamUrl = fallbackUrl,
+                    resumePositionMs = existingResume
+                )
+            )
+        }
+    }
+
+    fun openCatchUpOverlay(channel: LiveChannel) {
+        cancelLivePreview()
+        _uiState.update {
+            it.copy(
+                catchUpOverlay = CatchUpOverlayState(
+                    channel = channel,
+                    isLoading = !_uiState.value.settings.demoMode && _uiState.value.activeBaseUrl.isNotBlank()
+                )
+            )
+        }
+        viewModelScope.launch {
+            hydrateChannelEpg(channel, forceRefresh = true)
+            _uiState.update { state ->
+                state.copy(catchUpOverlay = state.catchUpOverlay?.copy(isLoading = false))
+            }
+        }
+    }
+
+    fun closeCatchUpOverlay() {
+        _uiState.update { it.copy(catchUpOverlay = null) }
+    }
+
+    fun openMovieDetails(movie: VodMovie) {
+        cancelLivePreview()
+        _uiState.update { it.copy(detailsOverlay = ActiveDetailsOverlay.Movie(movie, isLoading = !_uiState.value.settings.demoMode)) }
+        val state = _uiState.value
+        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) return
+        viewModelScope.launch {
+            val enriched = api.fetchVodInfo(state.activeBaseUrl, state.settings.username, state.settings.password, movie)
+            _uiState.update { latest ->
+                if (latest.detailsOverlay is ActiveDetailsOverlay.Movie && latest.detailsOverlay.movie.streamId == movie.streamId) {
+                    latest.copy(detailsOverlay = ActiveDetailsOverlay.Movie(enriched, isLoading = false))
+                } else {
+                    latest
+                }
+            }
+        }
+    }
+
+    fun playMovie(movie: VodMovie, resumeOverrideMs: Long? = null) {
+        cancelLivePreview()
+        val state = _uiState.value
+        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) {
+            showTemporaryBanner("VOD playback requires a connected Xtream server.")
+            return
+        }
+        val url = XtreamUrlBuilder.movieUrl(
+            serverUrl = state.activeBaseUrl,
+            username = state.settings.username,
+            password = state.settings.password,
+            streamId = movie.streamId,
+            extension = movie.containerExtension
+        )
+        val resumeMs = resumeOverrideMs ?: state.watchHistory
+            .firstOrNull { it.key == movieHistoryKey(movie.streamId) && !it.watched }
+            ?.positionMs ?: 0L
+        _uiState.update {
+            it.copy(
+                detailsOverlay = null,
+                fullscreenPlayback = FullscreenPlaybackTarget.Movie(
+                    movie = movie,
+                    streamUrl = url,
+                    resumePositionMs = resumeMs
+                )
+            )
+        }
+    }
+
+    fun openSeriesDetails(series: VodSeries) {
+        cancelLivePreview()
+        val state = _uiState.value
+        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    detailsOverlay = ActiveDetailsOverlay.Series(
+                        series = series,
+                        details = XtreamDemoDataProvider.buildDemoSeriesDetails(series),
+                        isLoading = false
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { it.copy(detailsOverlay = ActiveDetailsOverlay.Series(series = series, isLoading = true)) }
+        viewModelScope.launch {
+            runCatching {
+                api.fetchSeriesInfo(state.activeBaseUrl, state.settings.username, state.settings.password, series)
+            }.onSuccess { details ->
+                _uiState.update { latest ->
+                    if (latest.detailsOverlay is ActiveDetailsOverlay.Series && latest.detailsOverlay.series.seriesId == series.seriesId) {
+                        latest.copy(
+                            detailsOverlay = ActiveDetailsOverlay.Series(
+                                series = details.series,
+                                details = details,
+                                isLoading = false
+                            )
+                        )
+                    } else {
+                        latest
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update { latest ->
+                    if (latest.detailsOverlay is ActiveDetailsOverlay.Series) {
+                        latest.copy(detailsOverlay = latest.detailsOverlay.copy(isLoading = false))
+                    } else {
+                        latest
+                    }
+                }
+                showTemporaryBanner(err.message ?: "Failed to load episodes")
+            }
+        }
+    }
+
+    fun playEpisode(
+        series: VodSeries,
+        episode: SeriesEpisode,
+        seasonEpisodes: List<SeriesEpisode>,
+        resumeOverrideMs: Long? = null
+    ) {
+        cancelLivePreview()
+        val state = _uiState.value
+        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) {
+            showTemporaryBanner("Episode playback requires a connected Xtream server.")
+            return
+        }
+        val url = XtreamUrlBuilder.seriesEpisodeUrl(
+            serverUrl = state.activeBaseUrl,
+            username = state.settings.username,
+            password = state.settings.password,
+            episodeId = episode.id,
+            extension = episode.containerExtension
+        )
+        val resumeMs = resumeOverrideMs ?: state.watchHistory
+            .firstOrNull { it.key == episodeHistoryKey(episode.id) && !it.watched }
+            ?.positionMs ?: 0L
+        _uiState.update {
+            it.copy(
+                detailsOverlay = null,
+                fullscreenPlayback = FullscreenPlaybackTarget.Episode(
+                    series = series,
+                    episode = episode,
+                    seasonEpisodes = seasonEpisodes,
+                    streamUrl = url,
+                    resumePositionMs = resumeMs
+                )
+            )
+        }
+    }
+
+    fun resumeHistoryItem(item: WatchHistoryItem) {
+        cancelLivePreview()
+        val state = _uiState.value
+        when (item.kind) {
+            WatchHistoryKind.MOVIE -> {
+                val movie = state.vodMovies.firstOrNull { it.streamId == item.mediaId }
+                    ?: VodMovie(streamId = item.mediaId, name = item.title, posterUrl = item.imageUrl)
+                playMovie(movie, resumeOverrideMs = item.positionMs)
+            }
+            WatchHistoryKind.EPISODE -> {
+                val series = state.vodSeries.firstOrNull { it.seriesId == item.seriesId }
+                    ?: VodSeries(seriesId = item.seriesId.orEmpty(), name = item.subtitle ?: item.title, posterUrl = item.imageUrl)
+                val episode = SeriesEpisode(id = item.mediaId, seasonNumber = 1, episodeNumber = 1, title = item.title, imageUrl = item.imageUrl)
+                _uiState.update {
+                    it.copy(
+                        fullscreenPlayback = FullscreenPlaybackTarget.Episode(
+                            series = series,
+                            episode = episode,
+                            seasonEpisodes = listOf(episode),
+                            streamUrl = item.streamUrl,
+                            resumePositionMs = item.positionMs
+                        )
+                    )
+                }
+            }
+            WatchHistoryKind.CATCHUP -> {
+                val channel = state.liveChannels.firstOrNull { it.name == item.subtitle }
+                    ?: LiveChannel(streamId = item.mediaId, number = "", name = item.subtitle ?: "Catch-Up", hasCatchUp = true)
+                val program = EpgProgram(
+                    id = item.mediaId,
+                    title = item.title,
+                    startTimeMs = 0L,
+                    endTimeMs = item.durationMs.coerceAtLeast(60_000L),
+                    hasArchive = true
+                )
+                _uiState.update {
+                    it.copy(
+                        fullscreenPlayback = FullscreenPlaybackTarget.CatchUp(
+                            channel = channel,
+                            program = program,
+                            streamUrl = item.streamUrl,
+                            resumePositionMs = item.positionMs
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeDetailsOverlay() {
+        _uiState.update { it.copy(detailsOverlay = null) }
+    }
+
+    fun onPlaybackProgress(target: FullscreenPlaybackTarget, positionMs: Long, durationMs: Long) {
+        if (target is FullscreenPlaybackTarget.Live) return
+        val nowMs = System.currentTimeMillis()
+        val item = when (target) {
+            is FullscreenPlaybackTarget.Movie -> WatchHistoryItem(
+                key = movieHistoryKey(target.movie.streamId),
+                kind = WatchHistoryKind.MOVIE,
+                mediaId = target.movie.streamId,
+                title = target.movie.name,
+                subtitle = target.movie.releaseDate ?: "Movie",
+                imageUrl = target.movie.backdropUrl ?: target.movie.posterUrl,
+                streamUrl = target.streamUrl,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                updatedAtMs = nowMs
+            )
+            is FullscreenPlaybackTarget.Episode -> WatchHistoryItem(
+                key = episodeHistoryKey(target.episode.id),
+                kind = WatchHistoryKind.EPISODE,
+                mediaId = target.episode.id,
+                seriesId = target.series.seriesId,
+                title = "${target.series.name} · S${target.episode.seasonNumber}E${target.episode.episodeNumber}",
+                subtitle = target.episode.title,
+                imageUrl = target.episode.imageUrl ?: target.series.backdropUrl ?: target.series.posterUrl,
+                streamUrl = target.streamUrl,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                updatedAtMs = nowMs
+            )
+            is FullscreenPlaybackTarget.CatchUp -> WatchHistoryItem(
+                key = catchUpHistoryKey(target.channel.streamId, target.program.id),
+                kind = WatchHistoryKind.CATCHUP,
+                mediaId = target.program.id,
+                title = target.program.title,
+                subtitle = target.channel.name,
+                imageUrl = target.channel.logoUrl,
+                streamUrl = target.streamUrl,
+                positionMs = positionMs,
+                durationMs = durationMs.takeIf { it > 0L } ?: (target.program.durationMinutes * 60_000L),
+                updatedAtMs = nowMs
+            )
+            is FullscreenPlaybackTarget.Live -> return
+        }
+        viewModelScope.launch {
+            watchHistoryRepository.recordProgress(item)
+        }
+    }
+
+    fun tuneAdjacentChannel(delta: Int) {
+        val current = _uiState.value.fullscreenPlayback as? FullscreenPlaybackTarget.Live ?: return
+        val list = current.channelList.ifEmpty { _uiState.value.liveChannels }
+        if (list.isEmpty()) return
+        val idx = list.indexOfFirst { it.streamId == current.channel.streamId }
+        val nextIdx = if (idx == -1) 0 else (idx + delta + list.size) % list.size
+        val nextChannel = list[nextIdx]
+        val url = when (_uiState.value.settings.streamFormat) {
+            StreamFormat.HLS -> nextChannel.streamUrlHls.ifBlank { nextChannel.streamUrlTs }
+            StreamFormat.MPEG_TS -> nextChannel.streamUrlTs.ifBlank { nextChannel.streamUrlHls }
+        }
+        _uiState.update {
+            it.copy(
+                fullscreenPlayback = current.copy(
+                    channel = nextChannel,
+                    streamUrl = url,
+                    isHls = url.endsWith(".m3u8", ignoreCase = true)
+                ),
+                focusedTarget = FocusedTarget.Channel(nextChannel)
+            )
+        }
+    }
+
+    fun closeFullscreenPlayer() {
+        _uiState.update { it.copy(fullscreenPlayback = null) }
+        val focused = _uiState.value.focusedTarget
+        if (focused is FocusedTarget.Channel) {
+            scheduleLivePreview(focused.channel)
+        }
+    }
+
+    fun toggleFavoriteChannel(streamId: String) {
+        viewModelScope.launch {
+            settingsRepository.toggleFavoriteChannel(streamId)
+        }
+    }
+
+    fun launchApp(app: TvAppInfo) {
+        cancelLivePreview()
+        if (!appsRepository.launchApp(app.packageName)) {
+            showTemporaryBanner("Could not launch ${app.label}.")
+        }
+    }
+
+    fun openSettings() {
+        cancelLivePreview()
+        _uiState.update {
+            it.copy(
+                isSettingsOpen = true,
+                isCustomizeRowsOpen = false,
+                isTailscaleOverlayOpen = false
+            )
+        }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(isSettingsOpen = false, connectionTestResult = null) }
+    }
+
+    fun openCustomizeRows() {
+        cancelLivePreview()
+        _uiState.update {
+            it.copy(
+                isCustomizeRowsOpen = true,
+                isSettingsOpen = false,
+                isTailscaleOverlayOpen = false
+            )
+        }
+    }
+
+    fun closeCustomizeRows() {
+        _uiState.update { it.copy(isCustomizeRowsOpen = false) }
+    }
+
+    fun openTailscaleOverlay() {
+        cancelLivePreview()
+        _uiState.update {
+            it.copy(
+                isTailscaleOverlayOpen = true,
+                isSettingsOpen = false,
+                isCustomizeRowsOpen = false
+            )
+        }
+        val tsStatus = embeddedTailscale.state.value.status
+        if (tsStatus == EmbeddedTailscaleStatus.STOPPED || tsStatus == EmbeddedTailscaleStatus.ERROR) {
+            embeddedTailscale.start()
+        }
+    }
+
+    fun closeTailscaleOverlay() {
+        _uiState.update { it.copy(isTailscaleOverlayOpen = false) }
+    }
+
+    fun connectEmbeddedTailscale() = embeddedTailscale.start()
+    fun refreshTailscaleLoginQr() = embeddedTailscale.startInteractiveLogin()
+    fun loginTailscaleWithAuthKey(key: String) = embeddedTailscale.loginWithAuthKey(key)
+    fun disconnectEmbeddedTailscale() = embeddedTailscale.disconnect()
+    fun logoutEmbeddedTailscale() = embeddedTailscale.logout()
+
+    fun saveXtreamCredentials(serverUrl: String, username: String, password: String) {
+        viewModelScope.launch {
+            settingsRepository.updateCredentials(serverUrl, username, password)
+        }
+        closeSettings()
+    }
+
+    fun testXtreamConnection(serverUrl: String, username: String, password: String) {
+        viewModelScope.launch {
+            val effective = resolveEffectiveBaseUrl(serverUrl) ?: XtreamUrlBuilder.normalizeServerUrl(serverUrl)
+            val result = api.authenticate(effective, username, password)
+            _uiState.update { it.copy(connectionTestResult = result) }
+        }
+    }
+
+    fun setStreamFormat(format: StreamFormat) {
+        viewModelScope.launch { settingsRepository.updateStreamFormat(format) }
+    }
+
+    fun setCatchUpFormat(format: StreamFormat) {
+        viewModelScope.launch { settingsRepository.updateCatchUpFormat(format) }
+    }
+
+    fun setPreviewDwellMs(ms: Long) {
+        viewModelScope.launch { settingsRepository.updatePreviewDwellMs(ms) }
+    }
+
+    fun setMutePreview(muted: Boolean) {
+        viewModelScope.launch { settingsRepository.updateMutePreview(muted) }
+    }
+
+    fun setDemoMode(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updateDemoMode(enabled) }
+    }
+
+    fun moveRowUp(rowId: String) {
+        val next = HomeRowManager.moveRow(_uiState.value.allRows, rowId, delta = -1)
+        viewModelScope.launch { settingsRepository.updateRowOrder(next) }
+    }
+
+    fun moveRowDown(rowId: String) {
+        val next = HomeRowManager.moveRow(_uiState.value.allRows, rowId, delta = +1)
+        viewModelScope.launch { settingsRepository.updateRowOrder(next) }
+    }
+
+    fun toggleRowVisibility(rowId: String) {
+        val hidden = rowId in _uiState.value.settings.hiddenRowIds
+        viewModelScope.launch { settingsRepository.setRowHidden(rowId, hidden = !hidden) }
+    }
+
+    fun resetRowCustomization() {
+        viewModelScope.launch { settingsRepository.resetRowCustomization() }
+    }
+
+    fun openHomeLauncherSettings() {
+        val ctx = getApplication<Application>()
+        val homeSettings = Intent(Settings.ACTION_HOME_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        val ok = runCatching { ctx.startActivity(homeSettings); true }.getOrDefault(false)
+        if (!ok) {
+            showTemporaryBanner("Open Settings > Apps > Default apps > Home app to set as default.")
+        }
+    }
+
+    fun dismissBanner() {
+        bannerAutoHideJob?.cancel()
+        _uiState.update { it.copy(statusBannerMessage = null) }
+    }
+
+    private fun showTemporaryBanner(message: String, durationMs: Long = 3_200L) {
+        bannerAutoHideJob?.cancel()
+        _uiState.update { it.copy(statusBannerMessage = message) }
+        bannerAutoHideJob = viewModelScope.launch {
+            delay(durationMs)
+            _uiState.update { if (it.statusBannerMessage == message) it.copy(statusBannerMessage = null) else it }
+        }
+    }
+
+    private fun rebuildRows(
+        liveCategories: List<MediaCategory>,
+        channelsByCategoryId: Map<String, List<LiveChannel>>,
+        favoritesCount: Int,
+        continueWatchingCount: Int,
+        moviesCount: Int,
+        seriesCount: Int,
+        appsCount: Int,
+        settings: LauncherSettings
+    ): List<HomeRowConfig> = HomeRowManager.buildOrderedRows(
+        liveCategories = liveCategories,
+        channelsByCategoryId = channelsByCategoryId,
+        favoritesCount = favoritesCount,
+        continueWatchingCount = continueWatchingCount,
+        moviesCount = moviesCount,
+        seriesCount = seriesCount,
+        appsCount = appsCount,
+        savedOrder = settings.rowOrder,
+        hiddenRowIds = settings.hiddenRowIds
+    )
+
+    private fun isTailscaleAddress(url: String): Boolean {
+        val host = runCatching { URI(XtreamUrlBuilder.normalizeServerUrl(url)).host.orEmpty() }.getOrDefault("")
+        return host.startsWith("100.") || host.endsWith(".ts.net", ignoreCase = true)
+    }
+
+    private fun movieHistoryKey(streamId: String): String = "movie_$streamId"
+    private fun episodeHistoryKey(episodeId: String): String = "episode_$episodeId"
+    private fun catchUpHistoryKey(streamId: String, programId: String): String = "catchup_${streamId}_$programId"
+
+    override fun onCleared() {
+        super.onCleared()
+        dwellPreviewJob?.cancel()
+        refreshJob?.cancel()
+        bannerAutoHideJob?.cancel()
+        embeddedTailscale.disconnect()
+    }
+
+    companion object {
+        private const val TAG = "XtreamLauncher"
+        private const val EPG_CACHE_TTL_MS = 5 * 60_000L
+    }
+}

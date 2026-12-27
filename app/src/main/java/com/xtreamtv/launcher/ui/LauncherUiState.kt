@@ -1,0 +1,111 @@
+package com.xtreamtv.launcher.ui
+
+import com.xtreamtv.launcher.data.model.ConnectionTestResult
+import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
+import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
+import com.xtreamtv.launcher.data.model.HomeNavSection
+import com.xtreamtv.launcher.data.model.HomeRowConfig
+import com.xtreamtv.launcher.data.model.HomeRowKind
+import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.LiveChannel
+import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.model.SeriesDetails
+import com.xtreamtv.launcher.data.model.TvAppInfo
+import com.xtreamtv.launcher.data.model.VodMovie
+import com.xtreamtv.launcher.data.model.VodSeries
+import com.xtreamtv.launcher.data.model.WatchHistoryItem
+import com.xtreamtv.launcher.data.model.XtreamAccountInfo
+
+sealed interface ConnectionState {
+    data object Unconfigured : ConnectionState
+    data object Loading : ConnectionState
+    data class Connected(val accountInfo: XtreamAccountInfo? = null) : ConnectionState
+    data object Demo : ConnectionState
+    data class Error(val message: String) : ConnectionState
+}
+
+sealed interface FocusedTarget {
+    data object None : FocusedTarget
+    data class Channel(val channel: LiveChannel) : FocusedTarget
+    data class Movie(val movie: VodMovie) : FocusedTarget
+    data class Series(val series: VodSeries) : FocusedTarget
+    data class History(val item: WatchHistoryItem) : FocusedTarget
+    data class App(val app: TvAppInfo) : FocusedTarget
+}
+
+sealed interface ActiveDetailsOverlay {
+    data class Movie(val movie: VodMovie, val isLoading: Boolean = false) : ActiveDetailsOverlay
+    data class Series(val series: VodSeries, val details: SeriesDetails? = null, val isLoading: Boolean = false) : ActiveDetailsOverlay
+}
+
+data class CatchUpOverlayState(
+    val channel: LiveChannel,
+    val isLoading: Boolean = false
+)
+
+data class LauncherUiState(
+    val settings: LauncherSettings = LauncherSettings(),
+    val activeSection: HomeNavSection = HomeNavSection.HOME,
+    val connectionState: ConnectionState = ConnectionState.Unconfigured,
+    val activeBaseUrl: String = "",
+    val accountInfo: XtreamAccountInfo? = null,
+    val liveCategories: List<MediaCategory> = emptyList(),
+    val liveChannels: List<LiveChannel> = emptyList(),
+    val channelsByCategoryId: Map<String, List<LiveChannel>> = emptyMap(),
+    val vodCategories: List<MediaCategory> = emptyList(),
+    val vodMovies: List<VodMovie> = emptyList(),
+    val seriesCategories: List<MediaCategory> = emptyList(),
+    val vodSeries: List<VodSeries> = emptyList(),
+    val watchHistory: List<WatchHistoryItem> = emptyList(),
+    val continueWatching: List<WatchHistoryItem> = emptyList(),
+    val installedApps: List<TvAppInfo> = emptyList(),
+    val selectedLiveCategoryId: String = "all",
+    val selectedVodCategoryId: String = "all",
+    val selectedSeriesCategoryId: String = "all",
+    val searchQuery: String = "",
+    val allRows: List<HomeRowConfig> = emptyList(),
+    val focusedTarget: FocusedTarget = FocusedTarget.None,
+    val activePreviewChannel: LiveChannel? = null,
+    val fullscreenPlayback: FullscreenPlaybackTarget? = null,
+    val detailsOverlay: ActiveDetailsOverlay? = null,
+    val catchUpOverlay: CatchUpOverlayState? = null,
+    val isSettingsOpen: Boolean = false,
+    val isCustomizeRowsOpen: Boolean = false,
+    val isTailscaleOverlayOpen: Boolean = false,
+    val embeddedTailscaleState: EmbeddedTailscaleState = EmbeddedTailscaleState(),
+    val isRefreshing: Boolean = false,
+    val connectionTestResult: ConnectionTestResult? = null,
+    val statusBannerMessage: String? = null
+) {
+    val visibleHomeRows: List<HomeRowConfig>
+        get() = allRows.filter { row ->
+            if (row.isHidden) return@filter false
+            when (row.kind) {
+                HomeRowKind.CONTINUE_WATCHING,
+                HomeRowKind.FAVORITES,
+                HomeRowKind.LIVE_CATEGORY,
+                HomeRowKind.NEWLY_ADDED_MOVIES,
+                HomeRowKind.NEWLY_ADDED_SERIES -> row.itemCount > 0
+                HomeRowKind.APPS -> true
+            }
+        }
+
+    val favoriteChannels: List<LiveChannel>
+        get() = liveChannels.filter { it.streamId in settings.favoriteChannelIds }
+
+    val filteredLiveChannels: List<LiveChannel>
+        get() = when (selectedLiveCategoryId) {
+            "all" -> liveChannels
+            "favorites" -> favoriteChannels
+            "catchup" -> liveChannels.filter { it.hasCatchUp }
+            else -> channelsByCategoryId[selectedLiveCategoryId].orEmpty()
+        }
+
+    val filteredVodMovies: List<VodMovie>
+        get() = if (selectedVodCategoryId == "all") vodMovies
+        else vodMovies.filter { it.categoryId == selectedVodCategoryId }
+
+    val filteredVodSeries: List<VodSeries>
+        get() = if (selectedSeriesCategoryId == "all") vodSeries
+        else vodSeries.filter { it.categoryId == selectedSeriesCategoryId }
+}

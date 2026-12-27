@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <path
+        android:fillColor="#0B0C0F"
+        android:pathData="M0,0h320v180h-320z" />
+
+    <path
+        android:fillColor="#13161C"
+        android:pathData="M0,126 L320,84 L320,180 L0,180 Z" />
+
+    <!-- Hulu-green TV frame -->
+    <path
+        android:fillColor="#1CE783"
+        android:pathData="M48,54 C48,47.37 53.37,42 60,42 L116,42 C122.63,42 128,47.37 128,54 L128,98 C128,104.63 122.63,110 116,110 L60,110 C53.37,110 48,104.63 48,98 Z" />
+    <path
+        android:fillColor="#0B0C0F"
+        android:pathData="M55,56 C55,52.69 57.69,50 61,50 L115,50 C118.31,50 121,52.69 121,56 L121,96 C121,99.31 118.31,102 115,102 L61,102 C57.69,102 55,99.31 55,96 Z" />
+
+    <!-- Play triangle -->
+    <path
+        android:fillColor="#1CE783"
+        android:pathData="M80,64 L80,88 L101,76 Z" />
+
+    <!-- Stand -->
+    <path
+        android:fillColor="#1CE783"
+        android:pathData="M72,116 L104,116 C106,116 107,118 107,120 L69,120 C69,118 70,116 72,116 Z" />
+
+    <!-- Catch-up arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M150,62 C160,69 160,83 150,90"
+        android:strokeColor="#1CE783"
+        android:strokeLineCap="round"
+        android:strokeWidth="5" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M164,53 C179,65 179,87 164,99"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeWidth="5" />
+
+    <!-- Wordmark stylized bars -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M192,64 L276,64 C279,64 281,66 281,69 C281,72 279,74 276,74 L192,74 C189,74 187,72 187,69 C187,66 189,64 192,64 Z" />
+    <path
+        android:fillColor="#94A3B8"
+        android:pathData="M192,84 L254,84 C256.5,84 258.5,86 258.5,88.5 C258.5,91 256.5,93 254,93 L192,93 C189.5,93 187.5,91 187.5,88.5 C187.5,86 189.5,84 192,84 Z" />
+    <path
+        android:fillColor="#1CE783"
+        android:pathData="M192,104 L238,104 C240,104 242,105.5 242,108 C242,110.5 240,112 238,112 L192,112 C190,112 188,110.5 188,108 C188,105.5 190,104 192,104 Z" />
+</vector>
