@@ -125,6 +125,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var autoTuneJob: Job? = null
     private var travelFallbackJob: Job? = null
     private var bootAutoTuneAttempted: Boolean = false
+    private var loadedFromCacheOnly: Boolean = false
     private var isForeground: Boolean = true
     private var networkCallbackRegistered: Boolean = false
 
@@ -143,7 +144,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 ) {
                     embeddedTailscale.start()
                 }
-                if (s.liveChannels.isEmpty() || s.connectionState is ConnectionState.Error) {
+                if (s.liveChannels.isEmpty() || s.connectionState is ConnectionState.Error || loadedFromCacheOnly || s.activeBaseUrl.isBlank()) {
                     refreshCatalog(showLoading = s.liveChannels.isEmpty())
                 }
             }
@@ -547,7 +548,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     val s = _uiState.value
                     if (!s.settings.demoMode &&
                         isTailscaleAddress(s.settings.serverUrl) &&
-                        (s.liveChannels.isEmpty() || s.connectionState is ConnectionState.Error)
+                        (s.liveChannels.isEmpty() || s.connectionState is ConnectionState.Error || loadedFromCacheOnly || s.activeBaseUrl.isBlank())
                     ) {
                         refreshCatalog(showLoading = s.liveChannels.isEmpty())
                     }
@@ -663,9 +664,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         TAG,
                         "Loaded cached Xtream catalog: ${cached.liveChannels.size} live, ${cached.vodMovies.size} movies, ${cached.vodSeries.size} series"
                     )
+                    loadedFromCacheOnly = true
+                    val cachedBaseUrl = if (isTailscaleAddress(settings.serverUrl)) {
+                        ""
+                    } else {
+                        XtreamUrlBuilder.normalizeServerUrl(settings.serverUrl)
+                    }
                     applyCatalog(
                         payload = cached,
-                        activeBaseUrl = XtreamUrlBuilder.normalizeServerUrl(settings.serverUrl),
+                        activeBaseUrl = cachedBaseUrl,
                         connectionState = ConnectionState.Connected(cached.accountInfo),
                         settings = settings
                     )
@@ -702,6 +709,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             runCatching {
                 api.fetchLiveCatalog(baseUrl, settings.username, settings.password)
             }.onSuccess { livePart ->
+                loadedFromCacheOnly = false
                 val currentState = _uiState.value
                 val stagedPayload = XtreamCatalogPayload(
                     accountInfo = livePart.accountInfo,
@@ -1088,18 +1096,59 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(activePreviewChannel = null) }
     }
 
+    private fun resolveLiveStreamUrl(
+        channel: LiveChannel,
+        format: StreamFormat,
+        baseUrl: String,
+        settings: LauncherSettings
+    ): String {
+        if (!settings.demoMode && baseUrl.isNotBlank() && settings.username.isNotBlank() && settings.password.isNotBlank()) {
+            return XtreamUrlBuilder.liveUrl(baseUrl, settings.username, settings.password, channel.streamId, format)
+        }
+        return when (format) {
+            StreamFormat.HLS -> channel.streamUrlHls.ifBlank { channel.streamUrlTs }
+            StreamFormat.MPEG_TS -> channel.streamUrlTs.ifBlank { channel.streamUrlHls }
+        }
+    }
+
     fun playLiveChannel(channel: LiveChannel, channelList: List<LiveChannel> = _uiState.value.liveChannels) {
         cancelLivePreview()
         cancelPendingAutoTune()
         val state = _uiState.value
-        val streamUrl = when (state.settings.streamFormat) {
-            StreamFormat.HLS -> channel.streamUrlHls.ifBlank { channel.streamUrlTs }
-            StreamFormat.MPEG_TS -> channel.streamUrlTs.ifBlank { channel.streamUrlHls }
+        val settings = state.settings
+        if (settings.demoMode) {
+            showTemporaryBanner("Connect an Xtream server to play live channels.")
+            return
         }
+        if (state.activeBaseUrl.isBlank()) {
+            viewModelScope.launch {
+                val resolved = resolveEffectiveBaseUrl(settings.serverUrl)
+                if (resolved.isNullOrBlank()) {
+                    if (embeddedTailscale.state.value.hasSavedState && !embeddedTailscale.state.value.isConnected) {
+                        embeddedTailscale.start()
+                    }
+                    showTemporaryBanner("Connecting to Tailscale… try again in a moment.")
+                    return@launch
+                }
+                _uiState.update { it.copy(activeBaseUrl = resolved) }
+                val streamUrl = resolveLiveStreamUrl(channel, settings.streamFormat, resolved, settings)
+                launchLivePlayback(channel, channelList, streamUrl)
+            }
+            return
+        }
+        val streamUrl = resolveLiveStreamUrl(channel, settings.streamFormat, state.activeBaseUrl, settings)
         if (streamUrl.isBlank()) {
             showTemporaryBanner("Connect an Xtream server to play live channels.")
             return
         }
+        launchLivePlayback(channel, channelList, streamUrl)
+    }
+
+    private fun launchLivePlayback(
+        channel: LiveChannel,
+        channelList: List<LiveChannel>,
+        streamUrl: String
+    ) {
         viewModelScope.launch {
             settingsRepository.updateLastWatchedChannelId(channel.streamId)
         }
@@ -1453,10 +1502,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val idx = list.indexOfFirst { it.streamId == current.channel.streamId }
         val nextIdx = if (idx == -1) 0 else (idx + delta + list.size) % list.size
         val nextChannel = list[nextIdx]
-        val url = when (_uiState.value.settings.streamFormat) {
-            StreamFormat.HLS -> nextChannel.streamUrlHls.ifBlank { nextChannel.streamUrlTs }
-            StreamFormat.MPEG_TS -> nextChannel.streamUrlTs.ifBlank { nextChannel.streamUrlHls }
-        }
+        val state = _uiState.value
+        val url = resolveLiveStreamUrl(nextChannel, state.settings.streamFormat, state.activeBaseUrl, state.settings)
         _uiState.update {
             it.copy(
                 fullscreenPlayback = current.copy(

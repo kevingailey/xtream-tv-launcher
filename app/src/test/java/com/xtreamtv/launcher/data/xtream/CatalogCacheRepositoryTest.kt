@@ -71,4 +71,44 @@ class CatalogCacheRepositoryTest {
         file.writeText("{not valid json")
         assertNull(repo.load("http://server-a:8080", "alice"))
     }
+
+    @Test
+    fun `strips ephemeral localhost proxy stream URLs on save and load`() = runTest {
+        val file = File(tempFolder.root, "catalog_proxy.json")
+        val repo = CatalogCacheRepository(file)
+        val payload = XtreamCatalogPayload(
+            accountInfo = XtreamAccountInfo(username = "alice", status = "Active"),
+            liveCategories = listOf(MediaCategory("1", "Sports", MediaCategoryKind.LIVE)),
+            liveChannels = listOf(
+                LiveChannel(
+                    streamId = "101",
+                    number = "101",
+                    name = "Tailscale Channel",
+                    streamUrlHls = "http://127.0.0.1:34827/live/alice/pw/101.m3u8",
+                    streamUrlTs = "http://localhost:41234/live/alice/pw/101.ts"
+                ),
+                LiveChannel(
+                    streamId = "102",
+                    number = "102",
+                    name = "LAN Channel",
+                    streamUrlHls = "http://192.168.1.10:8080/live/alice/pw/102.m3u8",
+                    streamUrlTs = "http://192.168.1.10:8080/live/alice/pw/102.ts"
+                )
+            ),
+            vodCategories = emptyList(),
+            vodMovies = emptyList(),
+            seriesCategories = emptyList(),
+            vodSeries = emptyList()
+        )
+
+        repo.save("http://100.122.49.85:9191", "alice", payload)
+        val loaded = repo.load("http://100.122.49.85:9191", "alice")!!
+        val tsCh = loaded.liveChannels.first { it.streamId == "101" }
+        val lanCh = loaded.liveChannels.first { it.streamId == "102" }
+
+        assertEquals("", tsCh.streamUrlHls)
+        assertEquals("", tsCh.streamUrlTs)
+        assertEquals("http://192.168.1.10:8080/live/alice/pw/102.m3u8", lanCh.streamUrlHls)
+        assertEquals("http://192.168.1.10:8080/live/alice/pw/102.ts", lanCh.streamUrlTs)
+    }
 }

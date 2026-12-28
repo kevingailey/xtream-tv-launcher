@@ -52,8 +52,8 @@ class CatalogCacheRepository(private val cacheFile: File) {
                         epgChannelId = it.epgChannelId,
                         hasCatchUp = it.hasCatchUp,
                         catchUpDays = it.catchUpDays,
-                        streamUrlHls = it.streamUrlHls,
-                        streamUrlTs = it.streamUrlTs
+                        streamUrlHls = sanitizeStreamUrl(it.streamUrlHls),
+                        streamUrlTs = sanitizeStreamUrl(it.streamUrlTs)
                     )
                 },
                 vodCategories = snap.vodCategories.map { MediaCategory(it.id, it.name, MediaCategoryKind.VOD) },
@@ -115,8 +115,8 @@ class CatalogCacheRepository(private val cacheFile: File) {
                         epgChannelId = it.epgChannelId,
                         hasCatchUp = it.hasCatchUp,
                         catchUpDays = it.catchUpDays,
-                        streamUrlHls = it.streamUrlHls,
-                        streamUrlTs = it.streamUrlTs
+                        streamUrlHls = sanitizeStreamUrl(it.streamUrlHls),
+                        streamUrlTs = sanitizeStreamUrl(it.streamUrlTs)
                     )
                 },
                 vodCategories = payload.vodCategories.map { CachedCategory(it.id, it.name) },
@@ -162,6 +162,24 @@ class CatalogCacheRepository(private val cacheFile: File) {
         val user = username.trim()
         if (norm.isBlank() || user.isBlank()) return ""
         return "$norm|$user"
+    }
+
+    /**
+     * Never persist ephemeral localhost/127.0.0.1 reverse-proxy URLs created by
+     * EmbeddedTailscaleManager; each app process binds a new random port.
+     */
+    private fun sanitizeStreamUrl(url: String): String {
+        if (url.isBlank()) return ""
+        val lower = url.lowercase()
+        return if (lower.startsWith("http://127.0.0.1:") ||
+            lower.startsWith("http://localhost:") ||
+            lower.startsWith("https://127.0.0.1:") ||
+            lower.startsWith("https://localhost:")
+        ) {
+            ""
+        } else {
+            url
+        }
     }
 
     @Serializable
