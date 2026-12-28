@@ -1,9 +1,12 @@
 package com.xtreamtv.launcher.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.provider.Settings
 import android.util.Log
+import android.view.KeyEvent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xtreamtv.launcher.data.apps.AppArtwork
@@ -32,6 +35,9 @@ import com.xtreamtv.launcher.data.settings.WatchHistoryRepository
 import com.xtreamtv.launcher.data.vpn.EmbeddedTailscaleManager
 import com.xtreamtv.launcher.data.vpn.TailscaleController
 import com.xtreamtv.launcher.data.web.LocalWebSettingsServer
+import com.xtreamtv.launcher.data.web.RemoteAction
+import com.xtreamtv.launcher.data.web.RemoteCommand
+import com.xtreamtv.launcher.data.web.RemoteNowPlaying
 import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
 import com.xtreamtv.launcher.data.xtream.XtreamApi
 import com.xtreamtv.launcher.data.xtream.XtreamDemoDataProvider
@@ -39,8 +45,11 @@ import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -49,6 +58,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.net.URI
+
+sealed interface RemoteUiEvent {
+    data class KeyCode(val keyCode: Int) : RemoteUiEvent
+    data object Back : RemoteUiEvent
+    data class TypeText(val text: String) : RemoteUiEvent
+}
 
 class LauncherViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -74,8 +89,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 "logout" -> embeddedTailscale.logout()
                 "auth_key" -> if (!authKey.isNullOrBlank()) embeddedTailscale.loginWithAuthKey(authKey.trim())
             }
-        }
+        },
+        onRemoteCommand = ::handleRemoteCommand
     )
+
+    private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
+    val remoteUiEvents: SharedFlow<RemoteUiEvent> = _remoteUiEvents.asSharedFlow()
 
     private val _uiState = MutableStateFlow(LauncherUiState())
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
@@ -133,13 +152,177 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             .asSequence()
             .filter { it.streamId in state.settings.favoriteChannelIds }
             .associate { it.streamId to it.name }
+        val nowPlaying = buildNowPlaying(state)
         return WebSettingsSnapshot(
             rows = state.allRows,
             tailscale = state.embeddedTailscaleState,
             connectionLabel = connLabel,
             activeBaseUrl = state.activeBaseUrl,
-            favoriteChannelNames = favNames
+            favoriteChannelNames = favNames,
+            nowPlaying = nowPlaying
         )
+    }
+
+    private fun buildNowPlaying(state: LauncherUiState): RemoteNowPlaying {
+        val playback = state.fullscreenPlayback
+        if (playback != null) {
+            return when (playback) {
+                is FullscreenPlaybackTarget.Live -> RemoteNowPlaying(
+                    screen = "Live TV Player",
+                    title = playback.channel.name,
+                    subtitle = playback.channel.currentProgram?.title ?: "Live Channel",
+                    isPlaying = true,
+                    isLive = true,
+                    canRestart = playback.channel.hasCatchUp
+                )
+                is FullscreenPlaybackTarget.CatchUp -> RemoteNowPlaying(
+                    screen = "Catch-Up Replay",
+                    title = playback.program.title,
+                    subtitle = playback.channel.name,
+                    isPlaying = true,
+                    isLive = false,
+                    canRestart = true
+                )
+                is FullscreenPlaybackTarget.Movie -> RemoteNowPlaying(
+                    screen = "Movie Player",
+                    title = playback.movie.name,
+                    subtitle = playback.movie.releaseDate ?: "Movie",
+                    isPlaying = true,
+                    isLive = false,
+                    canRestart = false
+                )
+                is FullscreenPlaybackTarget.Episode -> RemoteNowPlaying(
+                    screen = "Series Player",
+                    title = playback.series.name,
+                    subtitle = "S${playback.episode.seasonNumber}E${playback.episode.episodeNumber} · ${playback.episode.title}",
+                    isPlaying = true,
+                    isLive = false,
+                    canRestart = false
+                )
+            }
+        }
+
+        val screenLabel = when {
+            state.isSettingsOpen -> "Settings"
+            state.isTailscaleOverlayOpen -> "Tailscale"
+            state.isCustomizeRowsOpen -> "Customize Rows"
+            state.catchUpOverlay != null -> "Catch-Up Guide"
+            state.detailsOverlay != null -> "Details"
+            else -> state.activeSection.label
+        }
+
+        val (title, subtitle, canRestart) = when (val focused = state.focusedTarget) {
+            is FocusedTarget.Channel -> Triple(
+                focused.channel.name,
+                focused.channel.currentProgram?.title ?: "Live Channel",
+                focused.channel.hasCatchUp
+            )
+            is FocusedTarget.Movie -> Triple(focused.movie.name, focused.movie.releaseDate ?: "Movie", false)
+            is FocusedTarget.Series -> Triple(focused.series.name, focused.series.releaseDate ?: "TV Series", false)
+            is FocusedTarget.History -> Triple(focused.item.title, focused.item.subtitle.orEmpty(), false)
+            is FocusedTarget.App -> Triple(focused.app.label, "App", false)
+            FocusedTarget.None -> Triple(screenLabel, "", false)
+        }
+
+        return RemoteNowPlaying(
+            screen = screenLabel,
+            title = title,
+            subtitle = subtitle,
+            isPlaying = false,
+            isLive = false,
+            canRestart = canRestart
+        )
+    }
+
+    fun handleRemoteCommand(command: RemoteCommand) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            when (command.action) {
+                RemoteAction.UP -> _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(KeyEvent.KEYCODE_DPAD_UP))
+                RemoteAction.DOWN -> _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(KeyEvent.KEYCODE_DPAD_DOWN))
+                RemoteAction.LEFT -> _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(KeyEvent.KEYCODE_DPAD_LEFT))
+                RemoteAction.RIGHT -> _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(KeyEvent.KEYCODE_DPAD_RIGHT))
+                RemoteAction.SELECT -> _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(KeyEvent.KEYCODE_DPAD_CENTER))
+                RemoteAction.BACK -> _remoteUiEvents.tryEmit(RemoteUiEvent.Back)
+                RemoteAction.PLAY_PAUSE -> _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+                RemoteAction.REWIND -> _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(KeyEvent.KEYCODE_MEDIA_REWIND))
+                RemoteAction.FAST_FORWARD -> _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD))
+                RemoteAction.CHANNEL_UP -> {
+                    val code = if (state.fullscreenPlayback is FullscreenPlaybackTarget.Live) {
+                        KeyEvent.KEYCODE_CHANNEL_UP
+                    } else {
+                        KeyEvent.KEYCODE_DPAD_UP
+                    }
+                    _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(code))
+                }
+                RemoteAction.CHANNEL_DOWN -> {
+                    val code = if (state.fullscreenPlayback is FullscreenPlaybackTarget.Live) {
+                        KeyEvent.KEYCODE_CHANNEL_DOWN
+                    } else {
+                        KeyEvent.KEYCODE_DPAD_DOWN
+                    }
+                    _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(code))
+                }
+                RemoteAction.STOP -> closeFullscreenPlayer()
+                RemoteAction.RESTART_SHOW -> {
+                    val channel = (state.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+                        ?: (state.focusedTarget as? FocusedTarget.Channel)?.channel
+                    if (channel != null) {
+                        restartCurrentProgram(channel)
+                    } else {
+                        showTemporaryBanner("Select a live channel first to restart its show.")
+                    }
+                }
+                RemoteAction.VOLUME_UP -> adjustTvVolume(AudioManager.ADJUST_RAISE)
+                RemoteAction.VOLUME_DOWN -> adjustTvVolume(AudioManager.ADJUST_LOWER)
+                RemoteAction.VOLUME_MUTE -> adjustTvVolume(AudioManager.ADJUST_TOGGLE_MUTE)
+                RemoteAction.HOME -> jumpToSection(HomeNavSection.HOME)
+                RemoteAction.LIVE_TV -> jumpToSection(HomeNavSection.LIVE_TV)
+                RemoteAction.MOVIES -> jumpToSection(HomeNavSection.MOVIES)
+                RemoteAction.SERIES -> jumpToSection(HomeNavSection.SERIES)
+                RemoteAction.SEARCH -> jumpToSection(HomeNavSection.SEARCH)
+                RemoteAction.APPS -> jumpToSection(HomeNavSection.APPS)
+                RemoteAction.SETTINGS -> {
+                    closeTransientOverlays()
+                    openSettings()
+                }
+                RemoteAction.TAILSCALE -> {
+                    closeTransientOverlays()
+                    openTailscaleOverlay()
+                }
+                RemoteAction.SEARCH_TEXT -> {
+                    jumpToSection(HomeNavSection.SEARCH)
+                    updateSearchQuery(command.text.orEmpty())
+                }
+                RemoteAction.TYPE_TEXT -> {
+                    val text = command.text.orEmpty()
+                    if (text.isNotEmpty()) {
+                        _remoteUiEvents.tryEmit(RemoteUiEvent.TypeText(text))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun closeTransientOverlays() {
+        closeDetailsOverlay()
+        closeCatchUpOverlay()
+        closeFullscreenPlayer()
+        closeSettings()
+        closeCustomizeRows()
+        closeTailscaleOverlay()
+    }
+
+    private fun jumpToSection(section: HomeNavSection) {
+        closeTransientOverlays()
+        selectNavSection(section)
+    }
+
+    private fun adjustTvVolume(direction: Int) {
+        val audio = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        }
     }
 
     private fun observeWatchHistory() {

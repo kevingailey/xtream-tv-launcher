@@ -1,12 +1,16 @@
 package com.xtreamtv.launcher
 
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
@@ -17,6 +21,7 @@ import coil.Coil
 import coil.ImageLoader
 import coil.memory.MemoryCache
 import com.xtreamtv.launcher.ui.LauncherViewModel
+import com.xtreamtv.launcher.ui.RemoteUiEvent
 import com.xtreamtv.launcher.ui.screens.CatchUpOverlay
 import com.xtreamtv.launcher.ui.screens.CustomizeRowsOverlay
 import com.xtreamtv.launcher.ui.screens.FullscreenPlayerOverlay
@@ -58,6 +63,26 @@ class MainActivity : ComponentActivity() {
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            LaunchedEffect(Unit) {
+                viewModel.remoteUiEvents.collect { event ->
+                    when (event) {
+                        is RemoteUiEvent.KeyCode -> {
+                            val now = SystemClock.uptimeMillis()
+                            dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, event.keyCode, 0))
+                            dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, event.keyCode, 0))
+                        }
+                        RemoteUiEvent.Back -> {
+                            onBackPressedDispatcher.onBackPressed()
+                        }
+                        is RemoteUiEvent.TypeText -> {
+                            val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+                            val events = kcm.getEvents(event.text.toCharArray())
+                            events?.forEach { dispatchKeyEvent(it) }
+                        }
+                    }
+                }
             }
 
             XtreamTvLauncherTheme(tintColor = uiState.settings.tintColor) {

@@ -140,7 +140,7 @@ fun SettingsOverlay(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Scan the QR code or open this URL on your local network to edit account login, tint color, playback, rows, favorites, and Tailscale.",
+                                text = "Scan the QR code or open this URL on your local network to use the web remote control or edit all app settings.",
                                 color = TvColors.TextMuted,
                                 fontSize = 12.sp
                             )

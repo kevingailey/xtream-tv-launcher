@@ -320,6 +320,153 @@ object WebSettingsHtml {
   }
   .toast.ok { color: #86EFAC; }
   .toast.err { color: #FCA5A5; }
+  .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 5px;
+    margin-bottom: 18px;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 700;
+    padding: 10px 14px;
+    border-radius: 9px;
+    justify-content: center;
+  }
+  .tab-btn.active {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .np-card {
+    background: linear-gradient(125deg, color-mix(in srgb, var(--glow) 90%, transparent), var(--surface));
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  }
+  .np-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .np-eyebrow {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  .np-title {
+    font-size: 17px;
+    font-weight: 800;
+    margin-top: 2px;
+  }
+  .np-sub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .quick-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  @media (max-width: 480px) {
+    .quick-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  .quick-grid button {
+    justify-content: center;
+    padding: 10px 8px;
+    font-size: 12px;
+  }
+  .dpad-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 0;
+  }
+  .dpad {
+    display: grid;
+    grid-template-columns: 74px 74px 74px;
+    grid-template-rows: 74px 74px 74px;
+    gap: 10px;
+    justify-content: center;
+    align-items: center;
+  }
+  .dpad-btn {
+    width: 74px;
+    height: 74px;
+    border-radius: 50%;
+    justify-content: center;
+    font-size: 22px;
+    padding: 0;
+    user-select: none;
+    touch-action: manipulation;
+    background: var(--surface-2);
+    border: 1px solid rgba(255,255,255,0.14);
+  }
+  .dpad-ok {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-color: var(--accent);
+    font-size: 16px;
+    font-weight: 900;
+    box-shadow: 0 0 24px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  .dpad-side {
+    display: flex;
+    gap: 14px;
+    width: 100%;
+    max-width: 270px;
+    justify-content: space-between;
+  }
+  .dpad-side button {
+    flex: 1;
+    justify-content: center;
+    padding: 11px 12px;
+    touch-action: manipulation;
+  }
+  .ctrl-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .ctrl-grid.vol {
+    grid-template-columns: repeat(5, 1fr);
+    margin-bottom: 0;
+  }
+  @media (max-width: 520px) {
+    .ctrl-grid { grid-template-columns: repeat(2, 1fr); }
+    .ctrl-grid.vol { grid-template-columns: repeat(3, 1fr); }
+  }
+  .ctrl-grid button {
+    justify-content: center;
+    padding: 12px 8px;
+    font-size: 12px;
+    touch-action: manipulation;
+  }
+  .kb-hint {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 8px;
+    text-align: center;
+  }
+  .remote-toast {
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted);
+    min-height: 18px;
+    margin-top: 8px;
+  }
+  .remote-toast.ok { color: #86EFAC; }
+  .remote-toast.err { color: #FCA5A5; }
 </style>
 </head>
 <body>
@@ -328,12 +475,98 @@ object WebSettingsHtml {
     <div class="brand">
       <div class="logo">X</div>
       <div>
-        <h1>Xtream TV Settings</h1>
-        <p class="sub">Remote control panel synced live with your TV</p>
+        <h1>Xtream TV</h1>
+        <p class="sub">Web remote &amp; settings synced live with your TV</p>
       </div>
     </div>
     <div class="badge" id="connBadge"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></div>
   </header>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab-btn active" id="tabBtnSettings" role="tab">⚙ Settings</button>
+    <button type="button" class="tab-btn" id="tabBtnRemote" role="tab">🎮 Remote</button>
+  </nav>
+
+  <div id="panel-remote" style="display:none">
+    <section class="card np-card">
+      <div class="np-row">
+        <div>
+          <div class="np-eyebrow" id="npScreen">HOME</div>
+          <div class="np-title" id="npTitle">Ready</div>
+          <div class="np-sub" id="npSub">Tap any button below to control your TV</div>
+        </div>
+        <button type="button" class="danger small" id="btnRemoteStop" data-remote-action="stop" style="display:none">■ Stop</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="dpad-wrap">
+        <div class="dpad">
+          <div></div>
+          <button type="button" class="dpad-btn" data-remote-action="up" aria-label="Up">▲</button>
+          <div></div>
+          <button type="button" class="dpad-btn" data-remote-action="left" aria-label="Left">◀</button>
+          <button type="button" class="dpad-btn dpad-ok" data-remote-action="select" aria-label="OK">OK</button>
+          <button type="button" class="dpad-btn" data-remote-action="right" aria-label="Right">▶</button>
+          <div></div>
+          <button type="button" class="dpad-btn" data-remote-action="down" aria-label="Down">▼</button>
+          <div></div>
+        </div>
+        <div class="dpad-side">
+          <button type="button" data-remote-action="back">← Back</button>
+          <button type="button" data-remote-action="home">⌂ Home</button>
+        </div>
+      </div>
+      <div class="remote-toast" id="remoteToast"></div>
+    </section>
+
+    <section class="card">
+      <h2>Playback, Channels &amp; Volume</h2>
+      <p class="hint">Control live TV zapping, catch-up restart, seek, and TV volume.</p>
+      <div class="ctrl-grid">
+        <button type="button" data-remote-action="rewind">⏪ −15s</button>
+        <button type="button" class="primary" data-remote-action="play_pause">⏯ Play/Pause</button>
+        <button type="button" data-remote-action="fast_forward">⏩ +30s</button>
+        <button type="button" data-remote-action="restart_show">↺ Restart</button>
+      </div>
+      <div class="ctrl-grid vol">
+        <button type="button" data-remote-action="channel_down">CH −</button>
+        <button type="button" data-remote-action="channel_up">CH +</button>
+        <button type="button" data-remote-action="volume_mute">🔇 Mute</button>
+        <button type="button" data-remote-action="volume_down">🔉 Vol −</button>
+        <button type="button" data-remote-action="volume_up">🔊 Vol +</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Quick Jump</h2>
+      <div class="quick-grid">
+        <button type="button" data-remote-action="home">Home</button>
+        <button type="button" data-remote-action="live_tv">Live Guide</button>
+        <button type="button" data-remote-action="movies">Movies</button>
+        <button type="button" data-remote-action="series">TV Shows</button>
+        <button type="button" data-remote-action="search">Search</button>
+        <button type="button" data-remote-action="apps">Apps</button>
+        <button type="button" data-remote-action="settings">Settings</button>
+        <button type="button" data-remote-action="tailscale">Tailscale</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Remote Keyboard &amp; Search</h2>
+      <p class="hint">Type a query to jump straight to Search on TV, or send keystrokes into the focused text box.</p>
+      <div class="input-group">
+        <input type="text" id="remoteTextInput" placeholder="Search shows, channels, movies…">
+      </div>
+      <div class="btn-row">
+        <button type="button" class="primary small" id="btnRemoteSearch" data-remote-action="search_text">Search on TV</button>
+        <button type="button" class="small" id="btnRemoteType" data-remote-action="type_text">Type into Box</button>
+      </div>
+      <p class="kb-hint">Desktop keys: Arrows = D-pad · Enter = OK · Esc/Backspace = Back · Space = Play/Pause · +/− = Volume</p>
+    </section>
+  </div>
+
+  <div id="panel-settings">
 
   <section class="card" id="card-account">
     <h2>Xtream Codes Account</h2>
@@ -448,9 +681,10 @@ object WebSettingsHtml {
     <p class="hint">Auto-generated controls for newly added schema fields.</p>
     <div id="extraFields"></div>
   </section>
+  </div>
 </div>
 
-<div class="save-bar">
+<div class="save-bar" id="saveBar">
   <div class="save-bar-inner">
     <span class="toast" id="toast">All changes synced</span>
     <button type="button" class="primary" id="btnSaveAll">Save All Changes</button>
@@ -904,7 +1138,129 @@ window.__INITIAL_STATE__ = $safeState;
     patchSettings(draft);
   };
 
+  // --- Web Remote Control ---
+  let activeTab = (location.hash === "#remote") ? "remote" : "settings";
+  let statusPollTimer = null;
+
+  function setRemoteToast(msg, kind) {
+    const el = document.getElementById("remoteToast");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.className = "remote-toast" + (kind ? " " + kind : "");
+  }
+
+  function renderNowPlaying(np) {
+    if (!np) return;
+    const screenEl = document.getElementById("npScreen");
+    const titleEl = document.getElementById("npTitle");
+    const subEl = document.getElementById("npSub");
+    const stopBtn = document.getElementById("btnRemoteStop");
+    if (screenEl) screenEl.textContent = (np.screen || "Home").toUpperCase() + (np.isPlaying ? " · PLAYING" : "");
+    if (titleEl) titleEl.textContent = np.title || np.screen || "Ready";
+    if (subEl) subEl.textContent = np.subtitle || (np.isPlaying ? "Use playback & channel buttons below" : "Tap any button below to control your TV");
+    if (stopBtn) stopBtn.style.display = np.isPlaying ? "inline-flex" : "none";
+  }
+
+  async function pollRemoteStatus() {
+    if (activeTab !== "remote") return;
+    try {
+      const res = await fetch("/api/remote/status");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.nowPlaying) renderNowPlaying(data.nowPlaying);
+    } catch (_) {}
+  }
+
+  function switchTab(tab) {
+    activeTab = tab === "remote" ? "remote" : "settings";
+    const isRemote = activeTab === "remote";
+    document.getElementById("panel-settings").style.display = isRemote ? "none" : "block";
+    document.getElementById("panel-remote").style.display = isRemote ? "block" : "none";
+    document.getElementById("saveBar").style.display = isRemote ? "none" : "block";
+    document.getElementById("tabBtnSettings").className = "tab-btn" + (isRemote ? "" : " active");
+    document.getElementById("tabBtnRemote").className = "tab-btn" + (isRemote ? " active" : "");
+    if (location.hash !== "#" + activeTab) history.replaceState(null, "", "#" + activeTab);
+    if (statusPollTimer) { clearInterval(statusPollTimer); statusPollTimer = null; }
+    if (isRemote) {
+      pollRemoteStatus();
+      statusPollTimer = setInterval(pollRemoteStatus, 2500);
+    }
+  }
+
+  async function sendRemote(action, text) {
+    if (navigator.vibrate) { try { navigator.vibrate(12); } catch (_) {} }
+    try {
+      const payload = text != null ? { action, text } : { action };
+      const res = await fetch("/api/remote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (data.nowPlaying) renderNowPlaying(data.nowPlaying);
+      setRemoteToast("Sent: " + action.replace(/_/g, " "), "ok");
+    } catch (err) {
+      setRemoteToast("Error: " + err.message, "err");
+    }
+  }
+
+  document.getElementById("tabBtnSettings").onclick = () => switchTab("settings");
+  document.getElementById("tabBtnRemote").onclick = () => switchTab("remote");
+
+  document.querySelectorAll("[data-remote-action]").forEach(btn => {
+    const act = btn.getAttribute("data-remote-action");
+    if (act === "search_text" || act === "type_text") return;
+    btn.addEventListener("click", () => sendRemote(act));
+  });
+
+  document.getElementById("btnRemoteSearch").onclick = () => {
+    const inp = document.getElementById("remoteTextInput");
+    sendRemote("search_text", inp.value.trim());
+  };
+
+  document.getElementById("btnRemoteType").onclick = () => {
+    const inp = document.getElementById("remoteTextInput");
+    const val = inp.value;
+    if (!val) { setRemoteToast("Enter text first", "err"); return; }
+    sendRemote("type_text", val);
+    inp.value = "";
+  };
+
+  document.getElementById("remoteTextInput").addEventListener("keydown", e => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      sendRemote("search_text", e.target.value.trim());
+    }
+  });
+
+  document.addEventListener("keydown", e => {
+    if (activeTab !== "remote") return;
+    const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea") return;
+    const keyMap = {
+      ArrowUp: "up",
+      ArrowDown: "down",
+      ArrowLeft: "left",
+      ArrowRight: "right",
+      Enter: "select",
+      Backspace: "back",
+      Escape: "back",
+      " ": "play_pause",
+      "+": "volume_up",
+      "=": "volume_up",
+      "-": "volume_down"
+    };
+    const mapped = keyMap[e.key];
+    if (mapped) {
+      e.preventDefault();
+      sendRemote(mapped);
+    }
+  });
+
   renderAll();
+  renderNowPlaying(appState.nowPlaying);
+  switchTab(activeTab);
 })();
 </script>
 </body>

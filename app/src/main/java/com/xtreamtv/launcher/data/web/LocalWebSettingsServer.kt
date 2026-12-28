@@ -38,7 +38,8 @@ data class WebSettingsSnapshot(
     val tailscale: EmbeddedTailscaleState = EmbeddedTailscaleState(),
     val connectionLabel: String = "",
     val activeBaseUrl: String = "",
-    val favoriteChannelNames: Map<String, String> = emptyMap()
+    val favoriteChannelNames: Map<String, String> = emptyMap(),
+    val nowPlaying: RemoteNowPlaying = RemoteNowPlaying()
 )
 
 class LocalWebSettingsServer(
@@ -53,7 +54,8 @@ class LocalWebSettingsServer(
         )
     },
     private val onRefreshCatalog: () -> Unit = {},
-    private val onTailscaleAction: (action: String, authKey: String?) -> Unit = { _, _ -> }
+    private val onTailscaleAction: (action: String, authKey: String?) -> Unit = { _, _ -> },
+    private val onRemoteCommand: (RemoteCommand) -> Unit = {}
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
@@ -213,6 +215,40 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", body)
                     }
 
+                    routeMethod == "GET" && path == "/api/remote/status" -> {
+                        val body = buildJsonObject {
+                            put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/remote" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val rawAction = parsedObj.stringOrNull("action").orEmpty()
+                        val action = RemoteAction.fromApiName(rawAction)
+                        if (action == null) {
+                            writeError(output, 400, "Bad Request", "Invalid remote action '$rawAction'")
+                            return
+                        }
+                        val text = parsedObj.stringOrNull("text")
+                        if (action == RemoteAction.TYPE_TEXT && text.isNullOrEmpty()) {
+                            writeError(output, 400, "Bad Request", "Field 'text' is required for type_text")
+                            return
+                        }
+                        onRemoteCommand(RemoteCommand(action = action, text = text))
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("action", action.apiName)
+                            put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                        }.toString()
+                        writeJson(output, 200, "OK", body)
+                    }
+
                     else -> {
                         writeError(output, 404, "Not Found", "Unknown endpoint: ${request.method} $path")
                     }
@@ -248,6 +284,16 @@ class LocalWebSettingsServer(
         put("favoriteChannelNames", buildJsonObject {
             snapshot.favoriteChannelNames.forEach { (id, name) -> put(id, name) }
         })
+        put("nowPlaying", nowPlayingToJson(snapshot.nowPlaying))
+    }
+
+    private fun nowPlayingToJson(np: RemoteNowPlaying): JsonObject = buildJsonObject {
+        put("screen", np.screen)
+        put("title", np.title)
+        put("subtitle", np.subtitle)
+        put("isPlaying", np.isPlaying)
+        put("isLive", np.isLive)
+        put("canRestart", np.canRestart)
     }
 
     private fun tailscaleToJson(ts: EmbeddedTailscaleState): JsonObject = buildJsonObject {

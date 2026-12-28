@@ -1,0 +1,59 @@
+package com.xtreamtv.launcher.data.web
+
+enum class RemoteAction(val apiName: String) {
+    // D-pad & navigation
+    UP("up"),
+    DOWN("down"),
+    LEFT("left"),
+    RIGHT("right"),
+    SELECT("select"),
+    BACK("back"),
+
+    // Media & channel controls
+    PLAY_PAUSE("play_pause"),
+    REWIND("rewind"),
+    FAST_FORWARD("fast_forward"),
+    CHANNEL_UP("channel_up"),
+    CHANNEL_DOWN("channel_down"),
+    RESTART_SHOW("restart_show"),
+    STOP("stop"),
+
+    // TV volume controls
+    VOLUME_UP("volume_up"),
+    VOLUME_DOWN("volume_down"),
+    VOLUME_MUTE("volume_mute"),
+
+    // Direct screen shortcuts
+    HOME("home"),
+    LIVE_TV("live_tv"),
+    MOVIES("movies"),
+    SERIES("series"),
+    SEARCH("search"),
+    APPS("apps"),
+    SETTINGS("settings"),
+    TAILSCALE("tailscale"),
+
+    // Text entry
+    SEARCH_TEXT("search_text"),
+    TYPE_TEXT("type_text");
+
+    companion object {
+        private val byName: Map<String, RemoteAction> = entries.associateBy { it.apiName }
+
+        fun fromApiName(raw: String): RemoteAction? = byName[raw.trim().lowercase()]
+    }
+}
+
+data class RemoteCommand(
+    val action: RemoteAction,
+    val text: String? = null
+)
+
+data class RemoteNowPlaying(
+    val screen: String = "Home",
+    val title: String = "",
+    val subtitle: String = "",
+    val isPlaying: Boolean = false,
+    val isLive: Boolean = false,
+    val canRestart: Boolean = false
+)
