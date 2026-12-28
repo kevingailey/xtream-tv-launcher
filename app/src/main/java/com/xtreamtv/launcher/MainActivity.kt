@@ -157,6 +157,7 @@ class MainActivity : ComponentActivity() {
                             onSelectPreviewDwellMs = viewModel::setPreviewDwellMs,
                             onToggleMutePreview = viewModel::setMutePreview,
                             onToggleDemoMode = viewModel::setDemoMode,
+                            onClearFavorites = viewModel::clearFavoriteChannels,
                             onOpenTailscaleLogin = viewModel::openTailscaleOverlay,
                             onOpenCustomizeRows = viewModel::openCustomizeRows,
                             onOpenHomeLauncherSettings = viewModel::openHomeLauncherSettings,

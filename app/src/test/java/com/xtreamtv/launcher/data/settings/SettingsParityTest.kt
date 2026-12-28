@@ -1,0 +1,291 @@
+package com.xtreamtv.launcher.data.settings
+
+import com.xtreamtv.launcher.data.model.AppTintColor
+import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
+import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
+import com.xtreamtv.launcher.data.model.HomeRowConfig
+import com.xtreamtv.launcher.data.model.HomeRowKind
+import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.data.web.LocalWebSettingsServer
+import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.lang.reflect.Modifier
+import java.net.HttpURLConnection
+import java.net.URL
+
+class SettingsParityTest {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun `every LauncherSettings and SettingsPatch field is in SettingKey`() {
+        val modelFields = LauncherSettings::class.java.declaredFields
+            .filter { !Modifier.isStatic(it.modifiers) && !it.isSynthetic }
+            .map { it.name }
+            .toSet()
+
+        val patchFields = SettingsPatch::class.java.declaredFields
+            .filter { !Modifier.isStatic(it.modifiers) && !it.isSynthetic }
+            .map { it.name }
+            .toSet()
+
+        val schemaKeys = SettingKey.entries.map { it.jsonKey }.toSet()
+        val descriptorKeys = SettingsSchema.descriptors().map { it.key }.toSet()
+
+        assertEquals("LauncherSettings fields drifted from SettingKey", modelFields, schemaKeys)
+        assertEquals("SettingsPatch fields drifted from SettingKey", patchFields, schemaKeys)
+        assertEquals("SettingsSchema.descriptors() drifted from SettingKey", schemaKeys, descriptorKeys)
+    }
+
+    @Test
+    fun `schema descriptor options match enum entries and dwell options`() {
+        val descriptors = SettingsSchema.descriptors().associateBy { it.key }
+
+        val tintDesc = descriptors.getValue(SettingKey.TINT_COLOR.jsonKey)
+        assertEquals(
+            AppTintColor.entries.map { it.name },
+            tintDesc.options.map { it.value }
+        )
+        assertEquals(
+            AppTintColor.entries.map { SettingsSchema.formatHexColor(it.accentArgb) },
+            tintDesc.options.map { it.colorHex }
+        )
+
+        val streamDesc = descriptors.getValue(SettingKey.STREAM_FORMAT.jsonKey)
+        assertEquals(StreamFormat.entries.map { it.name }, streamDesc.options.map { it.value })
+
+        val catchUpDesc = descriptors.getValue(SettingKey.CATCH_UP_FORMAT.jsonKey)
+        assertEquals(StreamFormat.entries.map { it.name }, catchUpDesc.options.map { it.value })
+
+        val dwellDesc = descriptors.getValue(SettingKey.PREVIEW_DWELL_MS.jsonKey)
+        assertEquals(
+            SettingsSchema.PREVIEW_DWELL_OPTIONS.map { it.first.toString() },
+            dwellDesc.options.map { it.value }
+        )
+    }
+
+    @Test
+    fun `every SettingKey is declared in SettingsUiManifest and wired in TV UI sources`() {
+        assertEquals(
+            "SettingsUiManifest drifted from SettingKey",
+            SettingKey.entries.toSet(),
+            SettingsUiManifest.TV_UI_SETTING_KEYS
+        )
+
+        val settingsOverlay = readMainSource("ui/screens/SettingsOverlay.kt")
+        val customizeRows = readMainSource("ui/screens/CustomizeRowsOverlay.kt")
+        val heroPreview = readMainSource("ui/components/HeroLivePreview.kt")
+
+        val checks = mapOf(
+            SettingKey.SERVER_URL to (settingsOverlay.contains("state.settings.serverUrl") && settingsOverlay.contains("onSaveCredentials")),
+            SettingKey.USERNAME to (settingsOverlay.contains("state.settings.username") && settingsOverlay.contains("onSaveCredentials")),
+            SettingKey.PASSWORD to (settingsOverlay.contains("state.settings.password") && settingsOverlay.contains("onSaveCredentials")),
+            SettingKey.STREAM_FORMAT to (settingsOverlay.contains("state.settings.streamFormat") && settingsOverlay.contains("onSelectStreamFormat") && settingsOverlay.contains("StreamFormat.entries")),
+            SettingKey.CATCH_UP_FORMAT to (settingsOverlay.contains("state.settings.catchUpFormat") && settingsOverlay.contains("onSelectCatchUpFormat")),
+            SettingKey.TINT_COLOR to (settingsOverlay.contains("state.settings.tintColor") && settingsOverlay.contains("AppTintColor.entries") && settingsOverlay.contains("onSelectTintColor")),
+            SettingKey.PREVIEW_DWELL_MS to (settingsOverlay.contains("state.settings.previewDwellMs") && settingsOverlay.contains("SettingsSchema.PREVIEW_DWELL_OPTIONS") && settingsOverlay.contains("onSelectPreviewDwellMs")),
+            SettingKey.MUTE_PREVIEW to (settingsOverlay.contains("state.settings.mutePreview") && settingsOverlay.contains("onToggleMutePreview")),
+            SettingKey.DEMO_MODE to (settingsOverlay.contains("state.settings.demoMode") && settingsOverlay.contains("onToggleDemoMode")),
+            SettingKey.ROW_ORDER to (customizeRows.contains("onMoveUp") && customizeRows.contains("onMoveDown")),
+            SettingKey.HIDDEN_ROW_IDS to customizeRows.contains("onToggleVisibility"),
+            SettingKey.FAVORITE_CHANNEL_IDS to (settingsOverlay.contains("favoriteChannelIds") && settingsOverlay.contains("onClearFavorites") && heroPreview.contains("onToggleFavorite"))
+        )
+
+        checks.forEach { (key, present) ->
+            assertTrue("TV UI missing wiring for SettingKey.$key", present)
+        }
+    }
+
+    @Test
+    fun `web server schema HTML and API support round-trip updates for all 12 settings`() = runTest {
+        val store = InMemorySettingsStore()
+        val server = LocalWebSettingsServer(
+            settingsStore = store,
+            preferredPorts = 0..0,
+            snapshotProvider = {
+                WebSettingsSnapshot(
+                    rows = listOf(
+                        HomeRowConfig("favorites", "Favorites", HomeRowKind.FAVORITES, itemCount = 2),
+                        HomeRowConfig("live_sports", "Sports", HomeRowKind.LIVE_CATEGORY, categoryId = "10", itemCount = 12)
+                    ),
+                    tailscale = EmbeddedTailscaleState(
+                        status = EmbeddedTailscaleStatus.RUNNING,
+                        selfIp = "100.64.0.99",
+                        tailnetName = "example.ts.net"
+                    ),
+                    connectionLabel = "Connected",
+                    activeBaseUrl = "http://xtream.local:8080",
+                    favoriteChannelNames = mapOf("101" to "News HD", "202" to "Sports 1")
+                )
+            }
+        )
+
+        val port = server.start()
+        try {
+            val base = "http://127.0.0.1:$port"
+
+            // 1. HEAD / and /api/schema include every key
+            val headConn = (URL("$base/").openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+            }
+            assertEquals(200, headConn.responseCode)
+
+            val schemaResp = httpGet("$base/api/schema")
+            assertEquals(200, schemaResp.code)
+            val schemaKeys = json.parseToJsonElement(schemaResp.body).jsonArray
+                .map { it.jsonObject.getValue("key").jsonPrimitive.content }
+                .toSet()
+            assertEquals(SettingKey.entries.map { it.jsonKey }.toSet(), schemaKeys)
+
+            // 2. / serves offline HTML with a control marker for every key
+            val htmlResp = httpGet("$base/")
+            assertEquals(200, htmlResp.code)
+            assertTrue(htmlResp.contentType.contains("text/html"))
+            SettingKey.entries.forEach { key ->
+                assertTrue(
+                    "HTML missing data-setting-key=\"${key.jsonKey}\"",
+                    htmlResp.body.contains("data-setting-key=\"${key.jsonKey}\"")
+                )
+            }
+
+            // 3. Initial GET /api/settings includes every key
+            val initialResp = httpGet("$base/api/settings")
+            assertEquals(200, initialResp.code)
+            val initialSettingsJson = json.parseToJsonElement(initialResp.body).jsonObject.getValue("settings").jsonObject
+            assertEquals(SettingKey.entries.map { it.jsonKey }.toSet(), initialSettingsJson.keys)
+
+            // 4. POST /api/settings updates all 12 fields to non-default values
+            val payload = buildJsonObject {
+                put(SettingKey.SERVER_URL.jsonKey, "http://my-iptv.example:8080/")
+                put(SettingKey.USERNAME.jsonKey, "  alice  ")
+                put(SettingKey.PASSWORD.jsonKey, "  s3cr3t  ")
+                put(SettingKey.STREAM_FORMAT.jsonKey, StreamFormat.MPEG_TS.name)
+                put(SettingKey.CATCH_UP_FORMAT.jsonKey, StreamFormat.HLS.name)
+                put(SettingKey.TINT_COLOR.jsonKey, AppTintColor.ELECTRIC_BLUE.name)
+                put(SettingKey.PREVIEW_DWELL_MS.jsonKey, 1200L)
+                put(SettingKey.MUTE_PREVIEW.jsonKey, false)
+                put(SettingKey.DEMO_MODE.jsonKey, true)
+                put(SettingKey.ROW_ORDER.jsonKey, buildJsonArray {
+                    add(JsonPrimitive("live_sports"))
+                    add(JsonPrimitive("favorites"))
+                })
+                put(SettingKey.HIDDEN_ROW_IDS.jsonKey, buildJsonArray {
+                    add(JsonPrimitive("live_sports"))
+                })
+                put(SettingKey.FAVORITE_CHANNEL_IDS.jsonKey, buildJsonArray {
+                    add(JsonPrimitive("101"))
+                    add(JsonPrimitive("202"))
+                })
+            }
+
+            val postResp = httpPostJson("$base/api/settings", payload.toString())
+            assertEquals(200, postResp.code)
+
+            val expected = LauncherSettings(
+                serverUrl = "http://my-iptv.example:8080",
+                username = "alice",
+                password = "s3cr3t",
+                streamFormat = StreamFormat.MPEG_TS,
+                catchUpFormat = StreamFormat.HLS,
+                tintColor = AppTintColor.ELECTRIC_BLUE,
+                previewDwellMs = 1200L,
+                mutePreview = false,
+                demoMode = true,
+                rowOrder = listOf("live_sports", "favorites"),
+                hiddenRowIds = setOf("live_sports"),
+                favoriteChannelIds = setOf("101", "202")
+            )
+            assertEquals(expected, store.readCurrent())
+
+            // Follow-up GET echoes all 12 updated values
+            val afterResp = httpGet("$base/api/settings")
+            assertEquals(200, afterResp.code)
+            val afterSettings = json.parseToJsonElement(afterResp.body).jsonObject.getValue("settings").jsonObject
+            assertEquals(expected.serverUrl, afterSettings.getValue("serverUrl").jsonPrimitive.content)
+            assertEquals(expected.username, afterSettings.getValue("username").jsonPrimitive.content)
+            assertEquals(expected.password, afterSettings.getValue("password").jsonPrimitive.content)
+            assertEquals(expected.streamFormat.name, afterSettings.getValue("streamFormat").jsonPrimitive.content)
+            assertEquals(expected.catchUpFormat.name, afterSettings.getValue("catchUpFormat").jsonPrimitive.content)
+            assertEquals(expected.tintColor.name, afterSettings.getValue("tintColor").jsonPrimitive.content)
+            assertEquals(expected.previewDwellMs, afterSettings.getValue("previewDwellMs").jsonPrimitive.long)
+            assertEquals(expected.mutePreview, afterSettings.getValue("mutePreview").jsonPrimitive.boolean)
+            assertEquals(expected.demoMode, afterSettings.getValue("demoMode").jsonPrimitive.boolean)
+            assertEquals(expected.rowOrder, afterSettings.getValue("rowOrder").jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(expected.hiddenRowIds, afterSettings.getValue("hiddenRowIds").jsonArray.map { it.jsonPrimitive.content }.toSet())
+            assertEquals(expected.favoriteChannelIds, afterSettings.getValue("favoriteChannelIds").jsonArray.map { it.jsonPrimitive.content }.toSet())
+
+            // 5. Invalid enum value returns 400 and does NOT mutate store
+            val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""")
+            assertEquals(400, badTintResp.code)
+            assertEquals(expected, store.readCurrent())
+
+            // 6. Invalid dwell value returns 400 and does NOT mutate store
+            val badDwellResp = httpPostJson("$base/api/settings", """{"previewDwellMs":9999}""")
+            assertEquals(400, badDwellResp.code)
+            assertEquals(expected, store.readCurrent())
+
+            // 7. Wrong JSON type returns 400 and does NOT mutate store
+            val badTypeResp = httpPostJson("$base/api/settings", """{"mutePreview":"yes"}""")
+            assertEquals(400, badTypeResp.code)
+            assertEquals(expected, store.readCurrent())
+        } finally {
+            server.stop()
+        }
+    }
+
+    private fun readMainSource(relativePath: String): String {
+        val candidates = listOf(
+            File("src/main/java/com/xtreamtv/launcher/$relativePath"),
+            File("app/src/main/java/com/xtreamtv/launcher/$relativePath")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+            ?: error("Could not locate source file $relativePath from cwd=${File(".").absolutePath}")
+        return file.readText()
+    }
+
+    private data class HttpResp(val code: Int, val contentType: String, val body: String)
+
+    private fun httpGet(url: String): HttpResp {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5_000
+            readTimeout = 5_000
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        return HttpResp(code, conn.contentType.orEmpty(), body)
+    }
+
+    private fun httpPostJson(url: String, jsonBody: String): HttpResp {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 5_000
+            readTimeout = 5_000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        return HttpResp(code, conn.contentType.orEmpty(), body)
+    }
+}

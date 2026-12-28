@@ -14,11 +14,12 @@ import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "xtream_launcher_settings")
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository(private val context: Context) : SettingsStore {
 
     private object Keys {
         val SERVER_URL = stringPreferencesKey("server_url")
@@ -35,11 +36,17 @@ class SettingsRepository(private val context: Context) {
         val FAVORITE_CHANNELS = stringSetPreferencesKey("favorite_channels")
     }
 
-    val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map { prefs ->
-        val rowOrderRaw = prefs[Keys.ROW_ORDER].orEmpty()
-        val rowOrder = if (rowOrderRaw.isBlank()) emptyList() else rowOrderRaw.split(ROW_ORDER_DELIMITER).filter { it.isNotBlank() }
+    val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map(::mapPrefsToSettings)
 
-        LauncherSettings(
+    private fun mapPrefsToSettings(prefs: Preferences): LauncherSettings {
+        val rowOrderRaw = prefs[Keys.ROW_ORDER].orEmpty()
+        val rowOrder = if (rowOrderRaw.isBlank()) {
+            emptyList()
+        } else {
+            rowOrderRaw.split(ROW_ORDER_DELIMITER).filter { it.isNotBlank() }
+        }
+
+        return LauncherSettings(
             serverUrl = prefs[Keys.SERVER_URL].orEmpty(),
             username = prefs[Keys.USERNAME].orEmpty(),
             password = prefs[Keys.PASSWORD].orEmpty(),
@@ -53,6 +60,43 @@ class SettingsRepository(private val context: Context) {
             hiddenRowIds = prefs[Keys.HIDDEN_ROWS] ?: emptySet(),
             favoriteChannelIds = prefs[Keys.FAVORITE_CHANNELS] ?: emptySet()
         )
+    }
+
+    override suspend fun readCurrent(): LauncherSettings = settingsFlow.first()
+
+    override suspend fun applyPatch(patch: SettingsPatch): LauncherSettings {
+        var result = LauncherSettings()
+        context.dataStore.edit { prefs ->
+            val current = mapPrefsToSettings(prefs)
+            val updated = SettingsSchema.applyPatch(current, patch)
+            result = updated
+
+            if (patch.serverUrl != null) prefs[Keys.SERVER_URL] = updated.serverUrl
+            if (patch.username != null) prefs[Keys.USERNAME] = updated.username
+            if (patch.password != null) prefs[Keys.PASSWORD] = updated.password
+            if (patch.streamFormat != null) prefs[Keys.STREAM_FORMAT] = updated.streamFormat.name
+            if (patch.catchUpFormat != null) prefs[Keys.CATCHUP_FORMAT] = updated.catchUpFormat.name
+            if (patch.tintColor != null) prefs[Keys.TINT_COLOR] = updated.tintColor.name
+            if (patch.previewDwellMs != null) prefs[Keys.PREVIEW_DWELL_MS] = updated.previewDwellMs
+            if (patch.mutePreview != null) prefs[Keys.MUTE_PREVIEW] = updated.mutePreview
+            if (patch.demoMode != null || (patch.serverUrl != null || patch.username != null || patch.password != null)) {
+                prefs[Keys.DEMO_MODE] = updated.demoMode
+            }
+            if (patch.rowOrder != null) {
+                prefs[Keys.ROW_ORDER] = updated.rowOrder.joinToString(ROW_ORDER_DELIMITER)
+            }
+            if (patch.hiddenRowIds != null) {
+                prefs[Keys.HIDDEN_ROWS] = updated.hiddenRowIds
+            }
+            if (patch.favoriteChannelIds != null) {
+                prefs[Keys.FAVORITE_CHANNELS] = updated.favoriteChannelIds
+            }
+        }
+        return result
+    }
+
+    suspend fun clearFavoriteChannels() {
+        applyPatch(SettingsPatch(favoriteChannelIds = emptySet()))
     }
 
     suspend fun updateCredentials(serverUrl: String, username: String, password: String) {

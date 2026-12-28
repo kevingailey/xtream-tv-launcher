@@ -1,0 +1,323 @@
+package com.xtreamtv.launcher.data.settings
+
+import com.xtreamtv.launcher.data.model.AppTintColor
+import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+enum class SettingInputType {
+    TEXT,
+    PASSWORD,
+    SINGLE_SELECT,
+    TOGGLE,
+    STRING_LIST,
+    STRING_SET,
+    COLOR_SELECT
+}
+
+enum class SettingKey(
+    val jsonKey: String,
+    val label: String,
+    val section: String,
+    val inputType: SettingInputType
+) {
+    SERVER_URL("serverUrl", "Server URL", "Xtream Codes Account", SettingInputType.TEXT),
+    USERNAME("username", "Username", "Xtream Codes Account", SettingInputType.TEXT),
+    PASSWORD("password", "Password", "Xtream Codes Account", SettingInputType.PASSWORD),
+    STREAM_FORMAT("streamFormat", "Live TV Stream Format", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
+    CATCH_UP_FORMAT("catchUpFormat", "Catch-Up / Restart Format", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
+    TINT_COLOR("tintColor", "Tint Color", "Appearance & Tint Color", SettingInputType.COLOR_SELECT),
+    PREVIEW_DWELL_MS("previewDwellMs", "Hero Preview Dwell Delay", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
+    MUTE_PREVIEW("mutePreview", "Mute Hero Preview", "Playback & Catch-Up", SettingInputType.TOGGLE),
+    DEMO_MODE("demoMode", "Demo Mode", "Tailscale, Rows & Launcher", SettingInputType.TOGGLE),
+    ROW_ORDER("rowOrder", "Home Row Order", "Tailscale, Rows & Launcher", SettingInputType.STRING_LIST),
+    HIDDEN_ROW_IDS("hiddenRowIds", "Hidden Home Rows", "Tailscale, Rows & Launcher", SettingInputType.STRING_SET),
+    FAVORITE_CHANNEL_IDS("favoriteChannelIds", "Favorite Channels", "Tailscale, Rows & Launcher", SettingInputType.STRING_SET)
+}
+
+@Serializable
+data class SettingOption(
+    val value: String,
+    val label: String,
+    val colorHex: String? = null
+)
+
+@Serializable
+data class SettingDescriptor(
+    val key: String,
+    val label: String,
+    val section: String,
+    val inputType: String,
+    val options: List<SettingOption> = emptyList()
+)
+
+data class SettingsPatch(
+    val serverUrl: String? = null,
+    val username: String? = null,
+    val password: String? = null,
+    val streamFormat: StreamFormat? = null,
+    val catchUpFormat: StreamFormat? = null,
+    val tintColor: AppTintColor? = null,
+    val previewDwellMs: Long? = null,
+    val mutePreview: Boolean? = null,
+    val demoMode: Boolean? = null,
+    val rowOrder: List<String>? = null,
+    val hiddenRowIds: Set<String>? = null,
+    val favoriteChannelIds: Set<String>? = null
+)
+
+object SettingsSchema {
+
+    val PREVIEW_DWELL_OPTIONS: List<Pair<Long, String>> = listOf(
+        400L to "400ms",
+        700L to "700ms",
+        1200L to "1200ms",
+        0L to "Off"
+    )
+
+    private val allowedDwellValues: Set<Long> = PREVIEW_DWELL_OPTIONS.map { it.first }.toSet()
+
+    fun descriptors(): List<SettingDescriptor> = SettingKey.entries.map { key ->
+        val options = when (key) {
+            SettingKey.STREAM_FORMAT,
+            SettingKey.CATCH_UP_FORMAT -> StreamFormat.entries.map {
+                SettingOption(value = it.name, label = it.label)
+            }
+
+            SettingKey.TINT_COLOR -> AppTintColor.entries.map {
+                SettingOption(
+                    value = it.name,
+                    label = it.label,
+                    colorHex = formatHexColor(it.accentArgb)
+                )
+            }
+
+            SettingKey.PREVIEW_DWELL_MS -> PREVIEW_DWELL_OPTIONS.map { (ms, label) ->
+                SettingOption(value = ms.toString(), label = label)
+            }
+
+            else -> emptyList()
+        }
+        SettingDescriptor(
+            key = key.jsonKey,
+            label = key.label,
+            section = key.section,
+            inputType = key.inputType.name,
+            options = options
+        )
+    }
+
+    fun toJsonObject(settings: LauncherSettings): JsonObject = buildJsonObject {
+        put(SettingKey.SERVER_URL.jsonKey, settings.serverUrl)
+        put(SettingKey.USERNAME.jsonKey, settings.username)
+        put(SettingKey.PASSWORD.jsonKey, settings.password)
+        put(SettingKey.STREAM_FORMAT.jsonKey, settings.streamFormat.name)
+        put(SettingKey.CATCH_UP_FORMAT.jsonKey, settings.catchUpFormat.name)
+        put(SettingKey.TINT_COLOR.jsonKey, settings.tintColor.name)
+        put(SettingKey.PREVIEW_DWELL_MS.jsonKey, settings.previewDwellMs)
+        put(SettingKey.MUTE_PREVIEW.jsonKey, settings.mutePreview)
+        put(SettingKey.DEMO_MODE.jsonKey, settings.demoMode)
+        put(SettingKey.ROW_ORDER.jsonKey, buildJsonArray {
+            settings.rowOrder.forEach { add(JsonPrimitive(it)) }
+        })
+        put(SettingKey.HIDDEN_ROW_IDS.jsonKey, buildJsonArray {
+            settings.hiddenRowIds.sorted().forEach { add(JsonPrimitive(it)) }
+        })
+        put(SettingKey.FAVORITE_CHANNEL_IDS.jsonKey, buildJsonArray {
+            settings.favoriteChannelIds.sorted().forEach { add(JsonPrimitive(it)) }
+        })
+    }
+
+    fun parsePatch(body: JsonObject): SettingsPatch {
+        val serverUrl = body[SettingKey.SERVER_URL.jsonKey]?.let {
+            requireString(SettingKey.SERVER_URL, it)
+        }
+        val username = body[SettingKey.USERNAME.jsonKey]?.let {
+            requireString(SettingKey.USERNAME, it)
+        }
+        val password = body[SettingKey.PASSWORD.jsonKey]?.let {
+            requireString(SettingKey.PASSWORD, it)
+        }
+        val streamFormat = body[SettingKey.STREAM_FORMAT.jsonKey]?.let {
+            requireEnum(SettingKey.STREAM_FORMAT, it, StreamFormat.entries)
+        }
+        val catchUpFormat = body[SettingKey.CATCH_UP_FORMAT.jsonKey]?.let {
+            requireEnum(SettingKey.CATCH_UP_FORMAT, it, StreamFormat.entries)
+        }
+        val tintColor = body[SettingKey.TINT_COLOR.jsonKey]?.let {
+            requireEnum(SettingKey.TINT_COLOR, it, AppTintColor.entries)
+        }
+        val previewDwellMs = body[SettingKey.PREVIEW_DWELL_MS.jsonKey]?.let { elem ->
+            val value = requireLong(SettingKey.PREVIEW_DWELL_MS, elem)
+            if (value !in allowedDwellValues) {
+                throw IllegalArgumentException(
+                    "Invalid value '$value' for ${SettingKey.PREVIEW_DWELL_MS.jsonKey}. Allowed: ${allowedDwellValues.sorted()}"
+                )
+            }
+            value
+        }
+        val mutePreview = body[SettingKey.MUTE_PREVIEW.jsonKey]?.let {
+            requireBoolean(SettingKey.MUTE_PREVIEW, it)
+        }
+        val demoMode = body[SettingKey.DEMO_MODE.jsonKey]?.let {
+            requireBoolean(SettingKey.DEMO_MODE, it)
+        }
+        val rowOrder = body[SettingKey.ROW_ORDER.jsonKey]?.let {
+            requireStringList(SettingKey.ROW_ORDER, it)
+        }
+        val hiddenRowIds = body[SettingKey.HIDDEN_ROW_IDS.jsonKey]?.let {
+            requireStringList(SettingKey.HIDDEN_ROW_IDS, it).toSet()
+        }
+        val favoriteChannelIds = body[SettingKey.FAVORITE_CHANNEL_IDS.jsonKey]?.let {
+            requireStringList(SettingKey.FAVORITE_CHANNEL_IDS, it).toSet()
+        }
+
+        return SettingsPatch(
+            serverUrl = serverUrl,
+            username = username,
+            password = password,
+            streamFormat = streamFormat,
+            catchUpFormat = catchUpFormat,
+            tintColor = tintColor,
+            previewDwellMs = previewDwellMs,
+            mutePreview = mutePreview,
+            demoMode = demoMode,
+            rowOrder = rowOrder,
+            hiddenRowIds = hiddenRowIds,
+            favoriteChannelIds = favoriteChannelIds
+        )
+    }
+
+    fun applyPatch(current: LauncherSettings, patch: SettingsPatch): LauncherSettings {
+        val nextServerUrl = patch.serverUrl?.let { XtreamUrlBuilder.normalizeServerUrl(it) } ?: current.serverUrl
+        val nextUsername = patch.username?.trim() ?: current.username
+        val nextPassword = patch.password?.trim() ?: current.password
+        val credentialsPatched = patch.serverUrl != null || patch.username != null || patch.password != null
+        val completeCredentials = nextServerUrl.isNotBlank() && nextUsername.isNotBlank() && nextPassword.isNotBlank()
+        val nextDemoMode = patch.demoMode ?: if (credentialsPatched && completeCredentials) false else current.demoMode
+
+        return current.copy(
+            serverUrl = nextServerUrl,
+            username = nextUsername,
+            password = nextPassword,
+            streamFormat = patch.streamFormat ?: current.streamFormat,
+            catchUpFormat = patch.catchUpFormat ?: current.catchUpFormat,
+            tintColor = patch.tintColor ?: current.tintColor,
+            previewDwellMs = patch.previewDwellMs ?: current.previewDwellMs,
+            mutePreview = patch.mutePreview ?: current.mutePreview,
+            demoMode = nextDemoMode,
+            rowOrder = patch.rowOrder?.filter { it.isNotBlank() } ?: current.rowOrder,
+            hiddenRowIds = patch.hiddenRowIds?.filter { it.isNotBlank() }?.toSet() ?: current.hiddenRowIds,
+            favoriteChannelIds = patch.favoriteChannelIds?.filter { it.isNotBlank() }?.toSet() ?: current.favoriteChannelIds
+        )
+    }
+
+    fun formatHexColor(argb: Long): String = String.format("#%06X", argb and 0xFFFFFFL)
+
+    private fun requireString(key: SettingKey, element: JsonElement): String {
+        val prim = element as? JsonPrimitive
+            ?: throw IllegalArgumentException("Expected string for '${key.jsonKey}'")
+        if (!prim.isString) {
+            throw IllegalArgumentException("Expected string for '${key.jsonKey}'")
+        }
+        return prim.content
+    }
+
+    private fun requireBoolean(key: SettingKey, element: JsonElement): Boolean {
+        val prim = element as? JsonPrimitive
+            ?: throw IllegalArgumentException("Expected boolean for '${key.jsonKey}'")
+        if (prim.isString) {
+            throw IllegalArgumentException("Expected boolean for '${key.jsonKey}'")
+        }
+        return prim.booleanOrNull
+            ?: throw IllegalArgumentException("Expected boolean for '${key.jsonKey}'")
+    }
+
+    private fun requireLong(key: SettingKey, element: JsonElement): Long {
+        val prim = element as? JsonPrimitive
+            ?: throw IllegalArgumentException("Expected integer for '${key.jsonKey}'")
+        if (prim.isString) {
+            throw IllegalArgumentException("Expected integer for '${key.jsonKey}'")
+        }
+        return prim.longOrNull
+            ?: throw IllegalArgumentException("Expected integer for '${key.jsonKey}'")
+    }
+
+    private fun requireStringList(key: SettingKey, element: JsonElement): List<String> {
+        val arr = element as? JsonArray
+            ?: throw IllegalArgumentException("Expected string array for '${key.jsonKey}'")
+        return arr.mapIndexed { idx, item ->
+            val prim = item as? JsonPrimitive
+                ?: throw IllegalArgumentException("Expected string at '${key.jsonKey}[$idx]'")
+            if (!prim.isString) {
+                throw IllegalArgumentException("Expected string at '${key.jsonKey}[$idx]'")
+            }
+            prim.content
+        }
+    }
+
+    private fun <T : Enum<T>> requireEnum(
+        key: SettingKey,
+        element: JsonElement,
+        entries: List<T>
+    ): T {
+        val raw = requireString(key, element)
+        return entries.firstOrNull { it.name == raw }
+            ?: throw IllegalArgumentException(
+                "Invalid value '$raw' for '${key.jsonKey}'. Allowed: ${entries.map { it.name }}"
+            )
+    }
+}
+
+interface SettingsStore {
+    suspend fun readCurrent(): LauncherSettings
+    suspend fun applyPatch(patch: SettingsPatch): LauncherSettings
+}
+
+class InMemorySettingsStore(initial: LauncherSettings = LauncherSettings()) : SettingsStore {
+    private val mutex = Mutex()
+    private var current: LauncherSettings = initial
+
+    override suspend fun readCurrent(): LauncherSettings = mutex.withLock { current }
+
+    override suspend fun applyPatch(patch: SettingsPatch): LauncherSettings = mutex.withLock {
+        current = SettingsSchema.applyPatch(current, patch)
+        current
+    }
+}
+
+/**
+ * Documents every TV UI surface exposing each [SettingKey].
+ * Enforced by SettingsParityTest so new LauncherSettings fields cannot silently drift
+ * from the TV UI, JSON API, or Web Settings SPA.
+ */
+object SettingsUiManifest {
+    val TV_UI_SURFACE_BY_KEY: Map<SettingKey, String> = mapOf(
+        SettingKey.SERVER_URL to "SettingsOverlay.kt",
+        SettingKey.USERNAME to "SettingsOverlay.kt",
+        SettingKey.PASSWORD to "SettingsOverlay.kt",
+        SettingKey.STREAM_FORMAT to "SettingsOverlay.kt",
+        SettingKey.CATCH_UP_FORMAT to "SettingsOverlay.kt",
+        SettingKey.TINT_COLOR to "SettingsOverlay.kt",
+        SettingKey.PREVIEW_DWELL_MS to "SettingsOverlay.kt",
+        SettingKey.MUTE_PREVIEW to "SettingsOverlay.kt",
+        SettingKey.DEMO_MODE to "SettingsOverlay.kt",
+        SettingKey.ROW_ORDER to "CustomizeRowsOverlay.kt",
+        SettingKey.HIDDEN_ROW_IDS to "CustomizeRowsOverlay.kt",
+        SettingKey.FAVORITE_CHANNEL_IDS to "SettingsOverlay.kt / HeroLivePreview.kt"
+    )
+
+    val TV_UI_SETTING_KEYS: Set<SettingKey> = TV_UI_SURFACE_BY_KEY.keys
+}

@@ -73,6 +73,7 @@ data class LauncherUiState(
     val isCustomizeRowsOpen: Boolean = false,
     val isTailscaleOverlayOpen: Boolean = false,
     val embeddedTailscaleState: EmbeddedTailscaleState = EmbeddedTailscaleState(),
+    val webSettingsUrl: String = "",
     val isRefreshing: Boolean = false,
     val connectionTestResult: ConnectionTestResult? = null,
     val statusBannerMessage: String? = null

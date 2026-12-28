@@ -48,7 +48,9 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.data.settings.SettingsSchema
 import com.xtreamtv.launcher.ui.LauncherUiState
+import com.xtreamtv.launcher.ui.components.QrCodeImage
 import com.xtreamtv.launcher.ui.theme.TvColors
 
 @kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalTvMaterial3Api::class)
@@ -64,6 +66,7 @@ fun SettingsOverlay(
     onSelectPreviewDwellMs: (Long) -> Unit,
     onToggleMutePreview: (Boolean) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
+    onClearFavorites: () -> Unit,
     onOpenTailscaleLogin: () -> Unit,
     onOpenCustomizeRows: () -> Unit,
     onOpenHomeLauncherSettings: () -> Unit,
@@ -113,6 +116,37 @@ fun SettingsOverlay(
                     ),
                     modifier = Modifier.focusRequester(initialFocus)
                 ) { Text("Done") }
+            }
+
+            if (state.webSettingsUrl.isNotBlank()) {
+                SettingsCard("Web Remote Settings") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        QrCodeImage(content = state.webSettingsUrl, size = 96.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Configure everything from your phone or computer",
+                                color = TvColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = state.webSettingsUrl,
+                                color = TvColors.Accent,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Scan the QR code or open this URL on your local network to edit account login, tint color, playback, rows, favorites, and Tailscale.",
+                                color = TvColors.TextMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
             }
 
             SettingsCard("Xtream Codes Account") {
@@ -181,7 +215,7 @@ fun SettingsOverlay(
                 Text("Hero Preview Dwell Delay", color = TvColors.TextMuted, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(400L to "400ms", 700L to "700ms", 1200L to "1200ms", 0L to "Off").forEach { (ms, label) ->
+                    SettingsSchema.PREVIEW_DWELL_OPTIONS.forEach { (ms, label) ->
                         SettingsPill(label, state.settings.previewDwellMs == ms) { onSelectPreviewDwellMs(ms) }
                     }
                 }
@@ -252,6 +286,10 @@ fun SettingsOverlay(
                         onClick = onOpenTailscaleLogin
                     )
                     SettingsBtn("Customize Home Rows", onClick = onOpenCustomizeRows)
+                    SettingsBtn(
+                        "Clear Favorites (${state.settings.favoriteChannelIds.size})",
+                        onClick = onClearFavorites
+                    )
                     SettingsPill(if (state.settings.demoMode) "Demo Mode: ON" else "Demo Mode: OFF", state.settings.demoMode) {
                         onToggleDemoMode(!state.settings.demoMode)
                     }

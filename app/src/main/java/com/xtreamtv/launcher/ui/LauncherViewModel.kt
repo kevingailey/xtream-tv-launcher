@@ -31,6 +31,8 @@ import com.xtreamtv.launcher.data.settings.WatchHistoryReducer
 import com.xtreamtv.launcher.data.settings.WatchHistoryRepository
 import com.xtreamtv.launcher.data.vpn.EmbeddedTailscaleManager
 import com.xtreamtv.launcher.data.vpn.TailscaleController
+import com.xtreamtv.launcher.data.web.LocalWebSettingsServer
+import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
 import com.xtreamtv.launcher.data.xtream.XtreamApi
 import com.xtreamtv.launcher.data.xtream.XtreamDemoDataProvider
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
@@ -55,6 +57,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val appsRepository = InstalledAppsRepository(application)
     private val api = XtreamApi()
     private val embeddedTailscale = EmbeddedTailscaleManager.forContext(application)
+    private val webSettingsServer = LocalWebSettingsServer(
+        settingsStore = settingsRepository,
+        snapshotProvider = ::buildWebSettingsSnapshot,
+        onTestConnection = { serverUrl, username, password ->
+            val effective = resolveEffectiveBaseUrl(serverUrl) ?: XtreamUrlBuilder.normalizeServerUrl(serverUrl)
+            api.authenticate(effective, username, password)
+        },
+        onRefreshCatalog = {
+            viewModelScope.launch { refreshCatalog(showLoading = false) }
+        },
+        onTailscaleAction = { action, authKey ->
+            when (action) {
+                "connect" -> embeddedTailscale.start()
+                "disconnect" -> embeddedTailscale.disconnect()
+                "logout" -> embeddedTailscale.logout()
+                "auth_key" -> if (!authKey.isNullOrBlank()) embeddedTailscale.loginWithAuthKey(authKey.trim())
+            }
+        }
+    )
 
     private val _uiState = MutableStateFlow(LauncherUiState())
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
@@ -69,10 +90,55 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     init {
         embeddedTailscale.refreshSavedStateFlag()
+        startWebSettingsServer()
         loadInstalledApps()
         observeWatchHistory()
         observeEmbeddedTailscale()
         observeSettings()
+    }
+
+    private fun startWebSettingsServer() {
+        runCatching {
+            val port = webSettingsServer.start()
+            refreshWebSettingsUrl(port = port)
+            Log.i(TAG, "Web settings server started on port $port (${_uiState.value.webSettingsUrl})")
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to start web settings server: ${err.message}", err)
+        }
+    }
+
+    private fun refreshWebSettingsUrl(
+        port: Int = webSettingsServer.port,
+        tailscaleIp: String? = _uiState.value.embeddedTailscaleState.selfIp
+    ) {
+        if (port <= 0) return
+        val urls = LocalWebSettingsServer.resolveLocalUrls(port = port, tailscaleIp = tailscaleIp)
+        val primary = urls.firstOrNull().orEmpty()
+        if (primary != _uiState.value.webSettingsUrl) {
+            _uiState.update { it.copy(webSettingsUrl = primary) }
+        }
+    }
+
+    private fun buildWebSettingsSnapshot(): WebSettingsSnapshot {
+        val state = _uiState.value
+        val connLabel = when (val cs = state.connectionState) {
+            is ConnectionState.Connected -> "Connected"
+            ConnectionState.Demo -> "Demo Mode"
+            ConnectionState.Loading -> "Connecting…"
+            ConnectionState.Unconfigured -> "Not Configured"
+            is ConnectionState.Error -> "Error: ${cs.message}"
+        }
+        val favNames = state.liveChannels
+            .asSequence()
+            .filter { it.streamId in state.settings.favoriteChannelIds }
+            .associate { it.streamId to it.name }
+        return WebSettingsSnapshot(
+            rows = state.allRows,
+            tailscale = state.embeddedTailscaleState,
+            connectionLabel = connLabel,
+            activeBaseUrl = state.activeBaseUrl,
+            favoriteChannelNames = favNames
+        )
     }
 
     private fun observeWatchHistory() {
@@ -106,6 +172,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             var wasConnected = false
             embeddedTailscale.state.collectLatest { tsState ->
                 _uiState.update { it.copy(embeddedTailscaleState = tsState) }
+                refreshWebSettingsUrl(tailscaleIp = tsState.selfIp)
                 if (tsState.isConnected && !wasConnected) {
                     val s = _uiState.value
                     if (!s.settings.demoMode &&
@@ -895,6 +962,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun openSettings() {
         cancelLivePreview()
+        refreshWebSettingsUrl()
         _uiState.update {
             it.copy(
                 isSettingsOpen = true,
@@ -1006,6 +1074,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepository.resetRowCustomization() }
     }
 
+    fun clearFavoriteChannels() {
+        viewModelScope.launch { settingsRepository.clearFavoriteChannels() }
+    }
+
     fun openHomeLauncherSettings() {
         val ctx = getApplication<Application>()
         val homeSettings = Intent(Settings.ACTION_HOME_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
@@ -1064,6 +1136,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         dwellPreviewJob?.cancel()
         refreshJob?.cancel()
         bannerAutoHideJob?.cancel()
+        webSettingsServer.stop()
         embeddedTailscale.disconnect()
     }
 
