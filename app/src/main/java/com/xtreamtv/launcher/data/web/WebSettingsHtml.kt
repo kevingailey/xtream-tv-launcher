@@ -322,8 +322,8 @@ object WebSettingsHtml {
   .toast.err { color: #FCA5A5; }
   .tabs {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -334,15 +334,80 @@ object WebSettingsHtml {
     border: none;
     background: transparent;
     color: var(--muted);
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 700;
-    padding: 10px 14px;
+    padding: 9px 6px;
     border-radius: 9px;
     justify-content: center;
+    white-space: nowrap;
   }
   .tab-btn.active {
     background: var(--accent);
     color: var(--on-accent);
+  }
+  .diag-pill {
+    font-size: 10px;
+    font-weight: 800;
+    padding: 3px 8px;
+    border-radius: 999px;
+    letter-spacing: 0.04em;
+    flex-shrink: 0;
+  }
+  .diag-pill.OK { background: rgba(34,197,94,0.18); color: #86EFAC; border: 1px solid rgba(34,197,94,0.45); }
+  .diag-pill.WARN { background: rgba(251,191,36,0.18); color: #FDE68A; border: 1px solid rgba(251,191,36,0.45); }
+  .diag-pill.FAIL { background: rgba(239,68,68,0.18); color: #FCA5A5; border: 1px solid rgba(239,68,68,0.45); }
+  .portal-banner {
+    background: rgba(251,191,36,0.12);
+    border: 1px solid rgba(251,191,36,0.5);
+    border-radius: 11px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .ch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .ch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .ch-num {
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--accent);
+    min-width: 34px;
+  }
+  .ch-main { flex: 1; min-width: 0; }
+  .ch-name { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ch-meta { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ch-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  select.sel {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 10px;
+    font-size: 13px;
+  }
+  .file-btn {
+    position: relative;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+  }
+  .file-btn input[type="file"] {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
   }
   .np-card {
     background: linear-gradient(125deg, color-mix(in srgb, var(--glow) 90%, transparent), var(--surface));
@@ -483,8 +548,10 @@ object WebSettingsHtml {
   </header>
 
   <nav class="tabs" role="tablist">
-    <button type="button" class="tab-btn active" id="tabBtnSettings" role="tab">⚙ Settings</button>
-    <button type="button" class="tab-btn" id="tabBtnRemote" role="tab">🎮 Remote</button>
+    <button type="button" class="tab-btn active" id="tabBtnSettings" role="tab">Settings</button>
+    <button type="button" class="tab-btn" id="tabBtnRemote" role="tab">Remote</button>
+    <button type="button" class="tab-btn" id="tabBtnChannels" role="tab">Channels</button>
+    <button type="button" class="tab-btn" id="tabBtnNetwork" role="tab">Network</button>
   </nav>
 
   <div id="panel-remote" style="display:none">
@@ -547,6 +614,7 @@ object WebSettingsHtml {
         <button type="button" data-remote-action="series">TV Shows</button>
         <button type="button" data-remote-action="search">Search</button>
         <button type="button" data-remote-action="apps">Apps</button>
+        <button type="button" data-remote-action="wifi">Wi-Fi</button>
         <button type="button" data-remote-action="settings">Settings</button>
         <button type="button" data-remote-action="tailscale">Tailscale</button>
       </div>
@@ -563,6 +631,96 @@ object WebSettingsHtml {
         <button type="button" class="small" id="btnRemoteType" data-remote-action="type_text">Type into Box</button>
       </div>
       <p class="kb-hint">Desktop keys: Arrows = D-pad · Enter = OK · Esc/Backspace = Back · Space = Play/Pause · +/− = Volume</p>
+    </section>
+  </div>
+
+  <div id="panel-channels" style="display:none">
+    <section class="card">
+      <h2>Live Channel Switcher</h2>
+      <p class="hint">Search or filter channels and tune the TV straight from your phone.</p>
+      <div class="input-group" style="margin-bottom:10px">
+        <input type="text" id="chSearchInput" placeholder="Search channel name, number, or show…">
+        <button type="button" class="small" id="btnChReload">Refresh</button>
+      </div>
+      <div class="pills" id="chFilterPills" style="margin-bottom:6px">
+        <button type="button" class="pill active" data-ch-filter="all">All</button>
+        <button type="button" class="pill" data-ch-filter="favorites">★ Favorites</button>
+        <button type="button" class="pill" data-ch-filter="catchup">↺ Catch-Up</button>
+      </div>
+      <div class="field" style="margin-top:8px">
+        <select class="sel" id="chCategorySelect" style="width:100%">
+          <option value="all">All Categories</option>
+        </select>
+      </div>
+      <div class="list-meta" id="chCountText">Loading channels…</div>
+      <div class="ch-list" id="chList"></div>
+    </section>
+  </div>
+
+  <div id="panel-network" style="display:none">
+    <section class="card">
+      <h2>Wi-Fi Manager</h2>
+      <p class="hint">Swap Wi-Fi networks, type long hotel passwords from your phone, or open captive portal sign-in on TV.</p>
+      <div id="portalAlert" class="portal-banner" style="display:none">
+        <div class="list-title" style="color:#FDE68A">Hotel / Captive Portal Login Detected</div>
+        <div class="list-meta" id="portalAlertUrl" style="margin:4px 0 8px"></div>
+        <button type="button" class="primary small" id="btnOpenPortalTv">Open Login Page on TV</button>
+      </div>
+      <div id="netWifiStatus" class="list-item" style="margin-bottom:10px"></div>
+      <div class="btn-row" style="margin-top:0;margin-bottom:12px">
+        <button type="button" class="primary small" id="btnNetScan">Scan Nearby</button>
+        <button type="button" class="small" id="btnNetTravelFallback">Try Travel Wi-Fi</button>
+        <button type="button" class="small" id="btnNetSystemWifi">System Wi-Fi on TV</button>
+        <button type="button" class="small" id="btnNetRefresh">Refresh</button>
+      </div>
+      <div id="netWifiMsg"></div>
+
+      <div class="field" style="margin-top:12px">
+        <label class="lbl">Join / Connect Network</label>
+        <div class="row2" style="margin-bottom:8px">
+          <input type="text" id="netSsidInput" placeholder="Network Name (SSID)">
+          <select class="sel" id="netSecuritySelect">
+            <option value="WPA2">WPA2</option>
+            <option value="WPA3">WPA3</option>
+            <option value="OPEN">Open (No Password)</option>
+          </select>
+        </div>
+        <div class="input-group">
+          <input type="password" id="netPassInput" placeholder="Wi-Fi Password">
+          <button type="button" class="primary small" id="btnNetConnect">Connect</button>
+        </div>
+      </div>
+
+      <div id="netSavedWrap" style="margin-top:14px;display:none">
+        <label class="lbl">Saved Networks</label>
+        <div id="netSavedList"></div>
+      </div>
+
+      <div id="netScannedWrap" style="margin-top:14px;display:none">
+        <label class="lbl">Nearby Networks</label>
+        <div id="netScannedList"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Connection Health Check</h2>
+      <p class="hint">Checks Wi-Fi → Internet/Captive Portal → Tailscale → Xtream Server reachability.</p>
+      <div class="btn-row" style="margin-top:0;margin-bottom:10px">
+        <button type="button" class="primary small" id="btnRunDiag">Run Health Check</button>
+        <span class="list-meta" id="diagSummary" style="align-self:center"></span>
+      </div>
+      <div id="diagSteps"></div>
+    </section>
+
+    <section class="card">
+      <h2>Tailscale VPN</h2>
+      <p class="hint">Quick status and actions for the built-in Tailscale node.</p>
+      <div id="netTsBox" class="list-item" style="margin-bottom:10px"></div>
+      <div class="btn-row" style="margin-top:0">
+        <button type="button" class="primary small" id="btnNetTsConnect">Connect</button>
+        <button type="button" class="small" id="btnNetTsDisconnect">Disconnect</button>
+        <button type="button" class="small danger" id="btnNetTsLogout">Sign Out</button>
+      </div>
     </section>
   </div>
 
@@ -612,6 +770,10 @@ object WebSettingsHtml {
     <div class="field">
       <label class="lbl">Catch-Up / Restart Format</label>
       <div class="pills" id="f-catchUpFormat" data-setting-key="catchUpFormat"></div>
+    </div>
+    <div class="field">
+      <label class="lbl">Stream Buffer Profile</label>
+      <div class="pills" id="f-bufferProfile" data-setting-key="bufferProfile"></div>
     </div>
     <div class="field">
       <label class="lbl">Hero Preview Dwell Delay</label>
@@ -676,6 +838,52 @@ object WebSettingsHtml {
     </div>
   </section>
 
+  <section class="card" id="card-travel">
+    <h2>Travel &amp; Startup</h2>
+    <p class="hint">Hands-off hotel boot behavior and fallback Wi-Fi priority.</p>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">Auto-Connect Tailscale on Boot</div>
+        <div class="list-meta">Automatically connect embedded Tailscale when Wi-Fi comes online</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-autoStartTailscale" data-setting-key="autoStartTailscale">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px">
+      <div>
+        <div class="list-title">Boot to Last Watched Channel</div>
+        <div class="list-meta">Auto-tune your last live channel 3 seconds after launch</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-bootToLastChannel" data-setting-key="bootToLastChannel">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="field" style="border-top:1px solid var(--border);padding-top:12px;margin-top:8px">
+      <label class="lbl">Travel Wi-Fi Priority SSIDs</label>
+      <div class="chips" id="f-travelWifiPriority" data-setting-key="travelWifiPriority"></div>
+      <div class="input-group">
+        <input type="text" id="travelSsidInput" placeholder="e.g. GL-MT3000-Travel or MyPhoneHotspot">
+        <button type="button" class="small" id="btnAddTravelSsid">Add</button>
+        <button type="button" class="small danger" id="btnClearTravelSsids">Clear</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="card-backup">
+    <h2>Backup &amp; Restore</h2>
+    <p class="hint">Export all settings to JSON or restore them onto a fresh travel stick.</p>
+    <div class="btn-row" style="margin-top:0">
+      <a class="btn primary small" href="/api/backup" download="xtream-tv-settings-backup.json">Download Backup JSON</a>
+      <label class="btn small file-btn">Restore from JSON
+        <input type="file" id="restoreFileInput" accept=".json,application/json">
+      </label>
+    </div>
+    <div id="backupResult"></div>
+  </section>
+
   <section class="card" id="card-extra" style="display:none">
     <h2>Additional Settings</h2>
     <p class="hint">Auto-generated controls for newly added schema fields.</p>
@@ -702,8 +910,9 @@ window.__INITIAL_STATE__ = $safeState;
   let draft = deepClone(appState.settings || {});
   const HANDLED_KEYS = new Set([
     "serverUrl", "username", "password", "tintColor", "streamFormat",
-    "catchUpFormat", "previewDwellMs", "mutePreview", "rowOrder",
-    "hiddenRowIds", "favoriteChannelIds", "demoMode"
+    "catchUpFormat", "bufferProfile", "previewDwellMs", "mutePreview", "rowOrder",
+    "hiddenRowIds", "favoriteChannelIds", "demoMode",
+    "autoStartTailscale", "bootToLastChannel", "travelWifiPriority"
   ]);
 
   const TINT_GLOW = {
@@ -972,6 +1181,37 @@ window.__INITIAL_STATE__ = $safeState;
     });
   }
 
+  function renderTravelWifi() {
+    const box = document.getElementById("f-travelWifiPriority");
+    if (!box) return;
+    box.innerHTML = "";
+    const list = Array.isArray(draft.travelWifiPriority) ? draft.travelWifiPriority : [];
+    if (list.length === 0) {
+      const m = document.createElement("span");
+      m.className = "list-meta";
+      m.textContent = "No priority travel networks added yet.";
+      box.appendChild(m);
+      return;
+    }
+    list.forEach(ssid => {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      const lbl = document.createElement("span");
+      lbl.textContent = ssid;
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.textContent = "×";
+      rm.onclick = () => {
+        draft.travelWifiPriority = list.filter(x => x !== ssid);
+        renderTravelWifi();
+        patchSettings({ travelWifiPriority: draft.travelWifiPriority });
+      };
+      chip.appendChild(lbl);
+      chip.appendChild(rm);
+      box.appendChild(chip);
+    });
+  }
+
   function renderAll() {
     applyTheme(draft.tintColor);
     renderConnectionBadge();
@@ -980,12 +1220,16 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-password").value = draft.password || "";
     document.getElementById("f-mutePreview").checked = Boolean(draft.mutePreview);
     document.getElementById("f-demoMode").checked = Boolean(draft.demoMode);
+    document.getElementById("f-autoStartTailscale").checked = Boolean(draft.autoStartTailscale);
+    document.getElementById("f-bootToLastChannel").checked = Boolean(draft.bootToLastChannel);
     renderPills("f-tintColor", "tintColor");
     renderPills("f-streamFormat", "streamFormat");
     renderPills("f-catchUpFormat", "catchUpFormat");
+    renderPills("f-bufferProfile", "bufferProfile");
     renderPills("f-previewDwellMs", "previewDwellMs", v => Number(v));
     renderRows();
     renderFavorites();
+    renderTravelWifi();
     renderTailscale();
     renderExtraSchemaFields();
   }
@@ -1135,12 +1379,73 @@ window.__INITIAL_STATE__ = $safeState;
     draft.password = document.getElementById("f-password").value;
     draft.mutePreview = document.getElementById("f-mutePreview").checked;
     draft.demoMode = document.getElementById("f-demoMode").checked;
+    draft.autoStartTailscale = document.getElementById("f-autoStartTailscale").checked;
+    draft.bootToLastChannel = document.getElementById("f-bootToLastChannel").checked;
     patchSettings(draft);
   };
 
-  // --- Web Remote Control ---
-  let activeTab = (location.hash === "#remote") ? "remote" : "settings";
+  document.getElementById("f-autoStartTailscale").onchange = (e) => {
+    draft.autoStartTailscale = e.target.checked;
+    patchSettings({ autoStartTailscale: draft.autoStartTailscale });
+  };
+  document.getElementById("f-bootToLastChannel").onchange = (e) => {
+    draft.bootToLastChannel = e.target.checked;
+    patchSettings({ bootToLastChannel: draft.bootToLastChannel });
+  };
+  document.getElementById("btnAddTravelSsid").onclick = () => {
+    const inp = document.getElementById("travelSsidInput");
+    const val = inp.value.trim();
+    if (!val) return;
+    const list = Array.isArray(draft.travelWifiPriority) ? draft.travelWifiPriority.slice() : [];
+    if (!list.includes(val)) list.push(val);
+    draft.travelWifiPriority = list;
+    inp.value = "";
+    renderTravelWifi();
+    patchSettings({ travelWifiPriority: list });
+  };
+  document.getElementById("btnClearTravelSsids").onclick = () => {
+    draft.travelWifiPriority = [];
+    renderTravelWifi();
+    patchSettings({ travelWifiPriority: [] });
+  };
+
+  document.getElementById("restoreFileInput").onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const box = document.getElementById("backupResult");
+    box.innerHTML = '<div class="msg">Restoring backup…</div>';
+    try {
+      const text = await file.text();
+      const res = await fetch("/api/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: text
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      appState = data;
+      draft = deepClone(data.settings || {});
+      renderAll();
+      box.innerHTML = '<div class="msg ok">Settings restored successfully!</div>';
+      setToast("Backup restored", "ok");
+    } catch (err) {
+      box.innerHTML = "";
+      const div = document.createElement("div");
+      div.className = "msg err";
+      div.textContent = "Restore failed: " + err.message;
+      box.appendChild(div);
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  // --- Multi-Tab Control Center (Settings | Remote | Channels | Network) ---
+  const VALID_TABS = new Set(["settings", "remote", "channels", "network"]);
+  const initHash = (location.hash || "").replace("#", "");
+  let activeTab = VALID_TABS.has(initHash) ? initHash : "settings";
   let statusPollTimer = null;
+  let chFilterMode = "all";
+  let chSearchTimer = null;
 
   function setRemoteToast(msg, kind) {
     const el = document.getElementById("remoteToast");
@@ -1171,19 +1476,325 @@ window.__INITIAL_STATE__ = $safeState;
     } catch (_) {}
   }
 
+  // --- Channels Tab ---
+  async function loadChannels() {
+    const q = document.getElementById("chSearchInput").value.trim();
+    const cat = document.getElementById("chCategorySelect").value || "all";
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (cat && cat !== "all") params.set("category", cat);
+    if (chFilterMode === "favorites") params.set("favorites", "1");
+    if (chFilterMode === "catchup") params.set("catchup", "1");
+    try {
+      const res = await fetch("/api/channels?" + params.toString());
+      if (!res.ok) return;
+      const data = await res.json();
+      const sel = document.getElementById("chCategorySelect");
+      if (sel.options.length <= 1 && Array.isArray(data.categories)) {
+        data.categories.forEach(c => {
+          const opt = document.createElement("option");
+          opt.value = c.id;
+          opt.textContent = c.name;
+          sel.appendChild(opt);
+        });
+      }
+      document.getElementById("chCountText").textContent =
+        "Showing " + (data.channels ? data.channels.length : 0) + " of " + (data.total || 0) + " channel(s)";
+      const list = document.getElementById("chList");
+      list.innerHTML = "";
+      (data.channels || []).forEach(ch => {
+        const row = document.createElement("div");
+        row.className = "ch-row";
+        const num = document.createElement("div");
+        num.className = "ch-num";
+        num.textContent = ch.number || "—";
+        const main = document.createElement("div");
+        main.className = "ch-main";
+        const name = document.createElement("div");
+        name.className = "ch-name";
+        name.textContent = ch.name;
+        const meta = document.createElement("div");
+        meta.className = "ch-meta";
+        const parts = [];
+        if (ch.currentProgramTitle) parts.push(ch.currentProgramTitle);
+        if (ch.remainingMinutes > 0) parts.push(ch.remainingMinutes + "m left");
+        if (parts.length === 0 && ch.categoryName) parts.push(ch.categoryName);
+        meta.textContent = parts.join(" · ") || "Live";
+        main.appendChild(name);
+        main.appendChild(meta);
+
+        const acts = document.createElement("div");
+        acts.className = "ch-actions";
+        const watchBtn = document.createElement("button");
+        watchBtn.type = "button";
+        watchBtn.className = "primary small";
+        watchBtn.textContent = "Watch";
+        watchBtn.onclick = () => tuneChannel(ch.streamId, "live");
+        acts.appendChild(watchBtn);
+
+        if (ch.hasCatchUp) {
+          const cuBtn = document.createElement("button");
+          cuBtn.type = "button";
+          cuBtn.className = "small";
+          cuBtn.textContent = "↺";
+          cuBtn.title = "Restart Show";
+          cuBtn.onclick = () => tuneChannel(ch.streamId, "restart");
+          acts.appendChild(cuBtn);
+        }
+
+        const favBtn = document.createElement("button");
+        favBtn.type = "button";
+        favBtn.className = "small";
+        favBtn.textContent = ch.isFavorite ? "★" : "☆";
+        favBtn.title = "Toggle Favorite";
+        favBtn.onclick = async () => { await tuneChannel(ch.streamId, "favorite"); loadChannels(); };
+        acts.appendChild(favBtn);
+
+        row.appendChild(num);
+        row.appendChild(main);
+        row.appendChild(acts);
+        list.appendChild(row);
+      });
+    } catch (_) {}
+  }
+
+  async function tuneChannel(streamId, action) {
+    try {
+      const res = await fetch("/api/channels/tune", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ streamId, action })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (data.nowPlaying) renderNowPlaying(data.nowPlaying);
+      setToast("Channel command sent: " + action, "ok");
+    } catch (err) {
+      setToast("Error: " + err.message, "err");
+    }
+  }
+
+  // --- Network Tab ---
+  function renderWifiPanel(wifi) {
+    if (!wifi) return;
+    const st = wifi.status || {};
+    const statusBox = document.getElementById("netWifiStatus");
+    statusBox.innerHTML = "";
+    const left = document.createElement("div");
+    const t = document.createElement("div");
+    t.className = "list-title";
+    t.textContent = st.isConnected
+      ? ("Connected to " + (st.connectedSsid || "Wi-Fi"))
+      : (st.isWifiEnabled ? "Not connected" : "Wi-Fi turned off");
+    const m = document.createElement("div");
+    m.className = "list-meta";
+    const parts = [];
+    if (st.ipAddress) parts.push(st.ipAddress);
+    if (st.frequencyMhz >= 5000) parts.push("5 GHz");
+    else if (st.frequencyMhz >= 2400) parts.push("2.4 GHz");
+    if (st.linkSpeedMbps > 0) parts.push(st.linkSpeedMbps + " Mbps");
+    if (wifi.hasRootWifiControl) parts.push("Root Control Active");
+    m.textContent = parts.join(" · ") || "Ready";
+    left.appendChild(t);
+    left.appendChild(m);
+    const dot = document.createElement("span");
+    dot.className = "dot" + (st.isConnected ? " on" : " err");
+    statusBox.appendChild(left);
+    statusBox.appendChild(dot);
+
+    const portalEl = document.getElementById("portalAlert");
+    if (st.captivePortalDetected) {
+      portalEl.style.display = "block";
+      document.getElementById("portalAlertUrl").textContent = st.captivePortalUrl || "Captive portal detected";
+    } else {
+      portalEl.style.display = "none";
+    }
+
+    const savedWrap = document.getElementById("netSavedWrap");
+    const savedList = document.getElementById("netSavedList");
+    const saved = wifi.savedNetworks || [];
+    if (saved.length > 0) {
+      savedWrap.style.display = "block";
+      savedList.innerHTML = "";
+      saved.forEach(n => {
+        const isConn = st.isConnected && n.ssid === st.connectedSsid;
+        const item = document.createElement("div");
+        item.className = "list-item";
+        const l = document.createElement("div");
+        l.innerHTML = "";
+        const nt = document.createElement("div");
+        nt.className = "list-title";
+        nt.textContent = n.ssid;
+        const nm = document.createElement("div");
+        nm.className = "list-meta";
+        nm.textContent = (isConn ? "CONNECTED · " : "Saved · ") + n.security;
+        l.appendChild(nt);
+        l.appendChild(nm);
+        const ctrls = document.createElement("div");
+        ctrls.style.display = "flex";
+        ctrls.style.gap = "6px";
+        if (!isConn) {
+          const sw = document.createElement("button");
+          sw.type = "button";
+          sw.className = "small";
+          sw.textContent = "Select";
+          sw.onclick = () => {
+            document.getElementById("netSsidInput").value = n.ssid;
+            document.getElementById("netSecuritySelect").value = n.security;
+          };
+          ctrls.appendChild(sw);
+        }
+        const fg = document.createElement("button");
+        fg.type = "button";
+        fg.className = "small danger";
+        fg.textContent = "Forget";
+        fg.onclick = () => wifiAction({ action: "forget", networkId: n.networkId });
+        ctrls.appendChild(fg);
+        item.appendChild(l);
+        item.appendChild(ctrls);
+        savedList.appendChild(item);
+      });
+    } else {
+      savedWrap.style.display = "none";
+    }
+
+    const scannedWrap = document.getElementById("netScannedWrap");
+    const scannedList = document.getElementById("netScannedList");
+    const scanned = wifi.scannedNetworks || [];
+    if (scanned.length > 0) {
+      scannedWrap.style.display = "block";
+      scannedList.innerHTML = "";
+      scanned.forEach(n => {
+        const item = document.createElement("div");
+        item.className = "list-item";
+        const l = document.createElement("div");
+        const nt = document.createElement("div");
+        nt.className = "list-title";
+        nt.textContent = n.ssid;
+        const nm = document.createElement("div");
+        nm.className = "list-meta";
+        nm.textContent = (n.frequencyMhz >= 5000 ? "5 GHz" : "2.4 GHz") + " · " + n.security + " · " + (n.signalBars || 0) + "/4 bars" + (n.isConnected ? " · Connected" : (n.isSaved ? " · Saved" : ""));
+        l.appendChild(nt);
+        l.appendChild(nm);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "small";
+        btn.textContent = "Use";
+        btn.onclick = () => {
+          document.getElementById("netSsidInput").value = n.ssid;
+          document.getElementById("netSecuritySelect").value = n.security;
+        };
+        item.appendChild(l);
+        item.appendChild(btn);
+        scannedList.appendChild(item);
+      });
+    } else {
+      scannedWrap.style.display = "none";
+    }
+
+    // Mirror Tailscale status inside Network tab
+    const ts = appState.tailscale || {};
+    const tsBox = document.getElementById("netTsBox");
+    tsBox.innerHTML = "";
+    const tl = document.createElement("div");
+    const tt = document.createElement("div");
+    tt.className = "list-title";
+    tt.textContent = "Tailscale: " + (ts.statusLabel || ts.status || "Unknown");
+    const tm = document.createElement("div");
+    tm.className = "list-meta";
+    tm.textContent = [ts.selfIp ? ("IP " + ts.selfIp) : "", ts.tailnetName || "", ts.errorMessage || ""].filter(Boolean).join(" · ") || "Not connected";
+    tl.appendChild(tt);
+    tl.appendChild(tm);
+    const tdot = document.createElement("span");
+    tdot.className = "dot" + (ts.isConnected ? " on" : (ts.status === "ERROR" ? " err" : ""));
+    tsBox.appendChild(tl);
+    tsBox.appendChild(tdot);
+  }
+
+  function renderDiagnostics(report) {
+    if (!report) return;
+    document.getElementById("diagSummary").textContent = report.summary || "";
+    const box = document.getElementById("diagSteps");
+    box.innerHTML = "";
+    (report.steps || []).forEach(step => {
+      const item = document.createElement("div");
+      item.className = "list-item";
+      const l = document.createElement("div");
+      const t = document.createElement("div");
+      t.className = "list-title";
+      t.textContent = step.name + (step.latencyMs ? (" (" + step.latencyMs + "ms)") : "");
+      const m = document.createElement("div");
+      m.className = "list-meta";
+      m.textContent = step.detail || "";
+      l.appendChild(t);
+      l.appendChild(m);
+      const pill = document.createElement("span");
+      pill.className = "diag-pill " + step.status;
+      pill.textContent = step.status;
+      item.appendChild(l);
+      item.appendChild(pill);
+      box.appendChild(item);
+    });
+  }
+
+  async function refreshWifiPanel() {
+    try {
+      const res = await fetch("/api/wifi");
+      if (!res.ok) return;
+      const wifi = await res.json();
+      appState.wifi = wifi;
+      renderWifiPanel(wifi);
+    } catch (_) {}
+  }
+
+  async function wifiAction(payload) {
+    const msgBox = document.getElementById("netWifiMsg");
+    msgBox.innerHTML = '<div class="msg">Working…</div>';
+    try {
+      const res = await fetch("/api/wifi", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (data.wifi) {
+        appState.wifi = data.wifi;
+        renderWifiPanel(data.wifi);
+      }
+      msgBox.innerHTML = "";
+      const div = document.createElement("div");
+      div.className = "msg ok";
+      div.textContent = data.message || "Done";
+      msgBox.appendChild(div);
+    } catch (err) {
+      msgBox.innerHTML = "";
+      const div = document.createElement("div");
+      div.className = "msg err";
+      div.textContent = err.message;
+      msgBox.appendChild(div);
+    }
+  }
+
   function switchTab(tab) {
-    activeTab = tab === "remote" ? "remote" : "settings";
-    const isRemote = activeTab === "remote";
-    document.getElementById("panel-settings").style.display = isRemote ? "none" : "block";
-    document.getElementById("panel-remote").style.display = isRemote ? "block" : "none";
-    document.getElementById("saveBar").style.display = isRemote ? "none" : "block";
-    document.getElementById("tabBtnSettings").className = "tab-btn" + (isRemote ? "" : " active");
-    document.getElementById("tabBtnRemote").className = "tab-btn" + (isRemote ? " active" : "");
+    activeTab = VALID_TABS.has(tab) ? tab : "settings";
+    ["settings", "remote", "channels", "network"].forEach(name => {
+      const panel = document.getElementById("panel-" + name);
+      const btn = document.getElementById("tabBtn" + name.charAt(0).toUpperCase() + name.slice(1));
+      if (panel) panel.style.display = (activeTab === name) ? "block" : "none";
+      if (btn) btn.className = "tab-btn" + (activeTab === name ? " active" : "");
+    });
+    document.getElementById("saveBar").style.display = (activeTab === "settings") ? "block" : "none";
     if (location.hash !== "#" + activeTab) history.replaceState(null, "", "#" + activeTab);
     if (statusPollTimer) { clearInterval(statusPollTimer); statusPollTimer = null; }
-    if (isRemote) {
+    if (activeTab === "remote") {
       pollRemoteStatus();
       statusPollTimer = setInterval(pollRemoteStatus, 2500);
+    } else if (activeTab === "channels") {
+      loadChannels();
+    } else if (activeTab === "network") {
+      refreshWifiPanel();
+      if (appState.diagnostics) renderDiagnostics(appState.diagnostics);
     }
   }
 
@@ -1207,6 +1818,51 @@ window.__INITIAL_STATE__ = $safeState;
 
   document.getElementById("tabBtnSettings").onclick = () => switchTab("settings");
   document.getElementById("tabBtnRemote").onclick = () => switchTab("remote");
+  document.getElementById("tabBtnChannels").onclick = () => switchTab("channels");
+  document.getElementById("tabBtnNetwork").onclick = () => switchTab("network");
+
+  document.getElementById("chSearchInput").addEventListener("input", () => {
+    if (chSearchTimer) clearTimeout(chSearchTimer);
+    chSearchTimer = setTimeout(loadChannels, 200);
+  });
+  document.getElementById("chCategorySelect").onchange = loadChannels;
+  document.getElementById("btnChReload").onclick = loadChannels;
+  document.querySelectorAll("[data-ch-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      chFilterMode = btn.getAttribute("data-ch-filter");
+      document.querySelectorAll("[data-ch-filter]").forEach(b => b.className = "pill" + (b === btn ? " active" : ""));
+      loadChannels();
+    });
+  });
+
+  document.getElementById("btnNetScan").onclick = () => wifiAction({ action: "scan" });
+  document.getElementById("btnNetTravelFallback").onclick = () => wifiAction({ action: "try_travel_fallback" });
+  document.getElementById("btnNetSystemWifi").onclick = () => wifiAction({ action: "open_system" });
+  document.getElementById("btnNetRefresh").onclick = refreshWifiPanel;
+  document.getElementById("btnOpenPortalTv").onclick = () => wifiAction({ action: "open_portal" });
+  document.getElementById("btnNetConnect").onclick = () => {
+    wifiAction({
+      action: "connect",
+      ssid: document.getElementById("netSsidInput").value.trim(),
+      security: document.getElementById("netSecuritySelect").value,
+      passphrase: document.getElementById("netPassInput").value
+    });
+  };
+  document.getElementById("btnRunDiag").onclick = async () => {
+    document.getElementById("diagSummary").textContent = "Running checks…";
+    try {
+      const res = await fetch("/api/diagnostics", { method: "POST" });
+      const report = await res.json();
+      if (!res.ok) throw new Error(report.error || ("HTTP " + res.status));
+      appState.diagnostics = report;
+      renderDiagnostics(report);
+    } catch (err) {
+      document.getElementById("diagSummary").textContent = "Error: " + err.message;
+    }
+  };
+  document.getElementById("btnNetTsConnect").onclick = () => tailscaleAction("connect").then(() => renderWifiPanel(appState.wifi));
+  document.getElementById("btnNetTsDisconnect").onclick = () => tailscaleAction("disconnect").then(() => renderWifiPanel(appState.wifi));
+  document.getElementById("btnNetTsLogout").onclick = () => tailscaleAction("logout").then(() => renderWifiPanel(appState.wifi));
 
   document.querySelectorAll("[data-remote-action]").forEach(btn => {
     const act = btn.getAttribute("data-remote-action");
@@ -1260,6 +1916,8 @@ window.__INITIAL_STATE__ = $safeState;
 
   renderAll();
   renderNowPlaying(appState.nowPlaying);
+  if (appState.wifi) renderWifiPanel(appState.wifi);
+  if (appState.diagnostics) renderDiagnostics(appState.diagnostics);
   switchTab(activeTab);
 })();
 </script>

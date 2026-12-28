@@ -47,6 +47,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.model.AppTintColor
+import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.settings.SettingsSchema
 import com.xtreamtv.launcher.ui.LauncherUiState
@@ -62,10 +63,16 @@ fun SettingsOverlay(
     onRefreshNow: () -> Unit,
     onSelectStreamFormat: (StreamFormat) -> Unit,
     onSelectCatchUpFormat: (StreamFormat) -> Unit,
+    onSelectBufferProfile: (BufferProfile) -> Unit,
     onSelectTintColor: (AppTintColor) -> Unit,
     onSelectPreviewDwellMs: (Long) -> Unit,
     onToggleMutePreview: (Boolean) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
+    onToggleAutoStartTailscale: (Boolean) -> Unit,
+    onToggleBootToLastChannel: (Boolean) -> Unit,
+    onAddTravelWifiSsid: (String) -> Unit,
+    onClearTravelWifiPriority: () -> Unit,
+    onRunDiagnostics: () -> Unit,
     onClearFavorites: () -> Unit,
     onOpenTailscaleLogin: () -> Unit,
     onOpenCustomizeRows: () -> Unit,
@@ -212,6 +219,14 @@ fun SettingsOverlay(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                Text("Stream Buffer Profile (use Travel Mode on flaky hotel Wi-Fi)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BufferProfile.entries.forEach { profile ->
+                        SettingsPill(profile.label, state.settings.bufferProfile == profile) { onSelectBufferProfile(profile) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Text("Hero Preview Dwell Delay", color = TvColors.TextMuted, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -274,6 +289,53 @@ fun SettingsOverlay(
                             }
                         }
                     }
+                }
+            }
+
+            SettingsCard("Travel & Startup") {
+                val lastChName = state.liveChannels.firstOrNull { it.streamId == state.lastWatchedChannelId }?.name
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsPill(
+                        if (state.settings.autoStartTailscale) "Auto-Connect Tailscale: ON" else "Auto-Connect Tailscale: OFF",
+                        state.settings.autoStartTailscale
+                    ) { onToggleAutoStartTailscale(!state.settings.autoStartTailscale) }
+                    SettingsPill(
+                        if (state.settings.bootToLastChannel) {
+                            "Boot to Last Channel: ON${if (!lastChName.isNullOrBlank()) " ($lastChName)" else ""}"
+                        } else {
+                            "Boot to Last Channel: OFF"
+                        },
+                        state.settings.bootToLastChannel
+                    ) { onToggleBootToLastChannel(!state.settings.bootToLastChannel) }
+                    SettingsBtn(
+                        if (state.isRunningDiagnostics) "Checking Health…" else "Run Health Check",
+                        onClick = onRunDiagnostics
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                val priorityText = if (state.settings.travelWifiPriority.isEmpty()) {
+                    "No travel Wi-Fi priority SSIDs set (edit from the Web Settings page or add current Wi-Fi)"
+                } else {
+                    "Travel Wi-Fi Priority: ${state.settings.travelWifiPriority.joinToString(" → ")}"
+                }
+                Text(priorityText, color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val currentSsid = state.wifiState.status.connectedSsid
+                    if (currentSsid.isNotBlank() && currentSsid !in state.settings.travelWifiPriority) {
+                        SettingsBtn("Add '$currentSsid'") { onAddTravelWifiSsid(currentSsid) }
+                    }
+                    if (state.settings.travelWifiPriority.isNotEmpty()) {
+                        SettingsBtn("Clear Priority", onClick = onClearTravelWifiPriority)
+                    }
+                }
+                state.diagnosticsReport?.let { report ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Health Check: ${report.summary} · " + report.steps.joinToString(" | ") { "${it.name}: ${it.status.name}" },
+                        color = TvColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
                 }
             }
 

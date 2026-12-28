@@ -55,6 +55,8 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.LocalContentColor as TvLocalContentColor
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
+import com.xtreamtv.launcher.data.network.DiagnosticStatus
 import com.xtreamtv.launcher.data.network.SavedWifiNetwork
 import com.xtreamtv.launcher.data.network.ScannedWifiNetwork
 import com.xtreamtv.launcher.data.network.WifiNetworkParser
@@ -66,10 +68,16 @@ import com.xtreamtv.launcher.ui.theme.TvColors
 @Composable
 fun WifiOverlay(
     wifiState: WifiUiState,
+    travelWifiPriority: List<String> = emptyList(),
+    diagnosticsReport: ConnectionDiagnosticsReport? = null,
+    isRunningDiagnostics: Boolean = false,
     onScan: () -> Unit,
     onPermissionGranted: () -> Unit,
     onConnect: (ssid: String, security: WifiSecurityType, passphrase: String) -> Unit,
     onForget: (networkId: Int) -> Unit,
+    onOpenCaptivePortal: (String) -> Unit = {},
+    onTryTravelFallback: () -> Unit = {},
+    onRunDiagnostics: () -> Unit = {},
     onOpenSystemWifi: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -168,6 +176,10 @@ fun WifiOverlay(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     WifiBtn(
+                        label = if (isRunningDiagnostics) "Checking…" else "Health Check",
+                        onClick = onRunDiagnostics
+                    )
+                    WifiBtn(
                         label = if (wifiState.isScanning) "Scanning…" else "Scan",
                         onClick = onScan
                     )
@@ -195,6 +207,61 @@ fun WifiOverlay(
             }
             wifiState.errorMessage?.let { msg ->
                 Text(msg, color = TvColors.ErrorRed, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+
+            // Captive Portal Alert
+            if (status.captivePortalDetected) {
+                WifiCard("Hotel / Captive Portal Sign-In Required") {
+                    Text(
+                        text = "This Wi-Fi network is redirecting traffic to a login page. Sign in once to unlock streaming and Tailscale.",
+                        color = TvColors.WarningAmber,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    WifiBtn("Open Hotel Login Page", primary = true) {
+                        onOpenCaptivePortal(status.captivePortalUrl)
+                    }
+                }
+            }
+
+            // Diagnostics Checklist
+            diagnosticsReport?.let { report ->
+                WifiCard("Connection Health Check · ${report.summary}") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        report.steps.forEach { step ->
+                            val badgeColor = when (step.status) {
+                                DiagnosticStatus.OK -> TvColors.Accent
+                                DiagnosticStatus.WARN -> TvColors.WarningAmber
+                                DiagnosticStatus.FAIL -> TvColors.ErrorRed
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(TvColors.SurfaceElevated.copy(alpha = 0.6f))
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = step.name + if (step.latencyMs != null) " (${step.latencyMs}ms)" else "",
+                                        color = TvColors.TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(step.detail, color = TvColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text(
+                                    text = step.status.name,
+                                    color = badgeColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Inline Connect Form
@@ -260,6 +327,9 @@ fun WifiOverlay(
                         passwordInput = ""
                         securityInput = WifiSecurityType.WPA2
                         showConnectForm = true
+                    }
+                    if (travelWifiPriority.isNotEmpty()) {
+                        WifiBtn("Try Travel Wi-Fi", onClick = onTryTravelFallback)
                     }
                 }
             }

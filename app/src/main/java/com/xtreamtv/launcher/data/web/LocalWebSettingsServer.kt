@@ -4,6 +4,11 @@ import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.HomeRowConfig
 import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
+import com.xtreamtv.launcher.data.network.WifiNetworkParser
+import com.xtreamtv.launcher.data.network.WifiSecurityType
+import com.xtreamtv.launcher.data.network.WifiUiState
 import com.xtreamtv.launcher.data.settings.SettingsSchema
 import com.xtreamtv.launcher.data.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
@@ -31,6 +36,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 data class WebSettingsSnapshot(
@@ -39,7 +45,11 @@ data class WebSettingsSnapshot(
     val connectionLabel: String = "",
     val activeBaseUrl: String = "",
     val favoriteChannelNames: Map<String, String> = emptyMap(),
-    val nowPlaying: RemoteNowPlaying = RemoteNowPlaying()
+    val nowPlaying: RemoteNowPlaying = RemoteNowPlaying(),
+    val wifiState: WifiUiState = WifiUiState(),
+    val diagnostics: ConnectionDiagnosticsReport? = null,
+    val liveCategories: List<MediaCategory> = emptyList(),
+    val liveChannels: List<WebChannelSummary> = emptyList()
 )
 
 class LocalWebSettingsServer(
@@ -55,7 +65,18 @@ class LocalWebSettingsServer(
     },
     private val onRefreshCatalog: () -> Unit = {},
     private val onTailscaleAction: (action: String, authKey: String?) -> Unit = { _, _ -> },
-    private val onRemoteCommand: (RemoteCommand) -> Unit = {}
+    private val onRemoteCommand: (RemoteCommand) -> Unit = {},
+    private val onChannelAction: (streamId: String, action: String) -> Boolean = { _, _ -> false },
+    private val onWifiAction: suspend (
+        action: String,
+        ssid: String?,
+        security: WifiSecurityType?,
+        passphrase: String?,
+        networkId: Int?
+    ) -> Result<String> = { _, _, _, _, _ -> Result.failure(UnsupportedOperationException("Wi-Fi control unavailable")) },
+    private val onRunDiagnostics: suspend () -> ConnectionDiagnosticsReport = {
+        ConnectionDiagnosticsReport(summary = "Diagnostics unavailable")
+    }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
@@ -249,6 +270,177 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", body)
                     }
 
+                    routeMethod == "GET" && path == "/api/channels" -> {
+                        val params = parseQueryParams(request.path)
+                        val query = params["q"].orEmpty().trim().lowercase()
+                        val categoryFilter = params["category"].orEmpty().trim()
+                        val favOnly = params["favorites"] == "1" || params["favorites"].equals("true", ignoreCase = true)
+                        val catchUpOnly = params["catchup"] == "1" || params["catchup"].equals("true", ignoreCase = true)
+                        val snap = snapshotProvider()
+                        val matched = snap.liveChannels.filter { ch ->
+                            val matchesCat = categoryFilter.isBlank() || categoryFilter == "all" || ch.categoryId == categoryFilter
+                            val matchesFav = !favOnly || ch.isFavorite
+                            val matchesCu = !catchUpOnly || ch.hasCatchUp
+                            val matchesQ = query.isBlank() ||
+                                ch.name.lowercase().contains(query) ||
+                                ch.number.lowercase().contains(query) ||
+                                ch.currentProgramTitle.lowercase().contains(query)
+                            matchesCat && matchesFav && matchesCu && matchesQ
+                        }
+                        val body = buildJsonObject {
+                            put("total", matched.size)
+                            put("categories", buildJsonArray {
+                                snap.liveCategories.forEach { cat ->
+                                    add(buildJsonObject {
+                                        put("id", cat.id)
+                                        put("name", cat.name)
+                                    })
+                                }
+                            })
+                            put("channels", buildJsonArray {
+                                matched.take(MAX_CHANNEL_RESULTS).forEach { ch ->
+                                    add(buildJsonObject {
+                                        put("streamId", ch.streamId)
+                                        put("number", ch.number)
+                                        put("name", ch.name)
+                                        put("categoryId", ch.categoryId)
+                                        put("categoryName", ch.categoryName)
+                                        put("hasCatchUp", ch.hasCatchUp)
+                                        put("isFavorite", ch.isFavorite)
+                                        put("currentProgramTitle", ch.currentProgramTitle)
+                                        put("remainingMinutes", ch.remainingMinutes ?: -1)
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/channels/tune" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val streamId = parsedObj.stringOrNull("streamId").orEmpty().trim()
+                        val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase().ifBlank { "live" }
+                        if (streamId.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Field 'streamId' is required")
+                            return
+                        }
+                        if (action !in setOf("live", "restart", "favorite")) {
+                            writeError(output, 400, "Bad Request", "Invalid channel action '$action'")
+                            return
+                        }
+                        val ok = onChannelAction(streamId, action)
+                        if (!ok) {
+                            writeError(output, 404, "Not Found", "Channel '$streamId' not found")
+                            return
+                        }
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("streamId", streamId)
+                            put("action", action)
+                            put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                        }.toString()
+                        writeJson(output, 200, "OK", body)
+                    }
+
+                    routeMethod == "GET" && path == "/api/wifi" -> {
+                        val body = wifiToJson(snapshotProvider().wifiState).toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/wifi" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase()
+                        if (action !in setOf("scan", "connect", "forget", "open_portal", "open_system", "try_travel_fallback")) {
+                            writeError(output, 400, "Bad Request", "Invalid wifi action '$action'")
+                            return
+                        }
+                        val ssid = parsedObj.stringOrNull("ssid")
+                        val secRaw = parsedObj.stringOrNull("security").orEmpty().uppercase()
+                        val security = WifiSecurityType.entries.firstOrNull { it.name == secRaw } ?: WifiSecurityType.WPA2
+                        val passphrase = parsedObj.stringOrNull("passphrase")
+                        val networkId = (parsedObj["networkId"] as? JsonPrimitive)?.content?.toIntOrNull()
+                        val result = onWifiAction(action, ssid, security, passphrase, networkId)
+                        result.onSuccess { msg ->
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                                put("wifi", wifiToJson(snapshotProvider().wifiState))
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }.onFailure { err ->
+                            val code = if (err is IllegalArgumentException) 400 else 500
+                            val reason = if (code == 400) "Bad Request" else "Internal Server Error"
+                            writeError(output, code, reason, err.message ?: "Wi-Fi action failed")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/diagnostics" -> {
+                        val report = snapshotProvider().diagnostics
+                        val body = if (report != null) {
+                            diagnosticsToJson(report).toString()
+                        } else {
+                            buildJsonObject {
+                                put("summary", "Not run yet")
+                                put("timestampMs", 0L)
+                                put("steps", buildJsonArray {})
+                            }.toString()
+                        }
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/diagnostics" -> {
+                        val report = onRunDiagnostics()
+                        writeJson(output, 200, "OK", diagnosticsToJson(report).toString())
+                    }
+
+                    routeMethod == "GET" && path == "/api/backup" -> {
+                        val current = settingsStore.readCurrent()
+                        val body = buildJsonObject {
+                            put("formatVersion", 1)
+                            put("exportedAtMs", System.currentTimeMillis())
+                            put("settings", SettingsSchema.toJsonObject(current))
+                        }.toString()
+                        writeResponse(
+                            output = output,
+                            code = 200,
+                            reason = "OK",
+                            contentType = "application/json; charset=utf-8",
+                            body = body.toByteArray(StandardCharsets.UTF_8),
+                            headOnly = isHead,
+                            extraHeaders = mapOf(
+                                "Content-Disposition" to "attachment; filename=\"xtream-tv-settings-backup.json\""
+                            )
+                        )
+                    }
+
+                    request.method == "POST" && path == "/api/restore" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Backup file must be a valid JSON object")
+                            return
+                        }
+                        val settingsObj = (parsedObj["settings"] as? JsonObject) ?: parsedObj
+                        val patch = try {
+                            SettingsSchema.parsePatch(settingsObj)
+                        } catch (e: IllegalArgumentException) {
+                            writeError(output, 400, "Bad Request", e.message ?: "Invalid backup settings")
+                            return
+                        }
+                        val updated = settingsStore.applyPatch(patch)
+                        writeJson(output, 200, "OK", buildStateJson(updated, snapshotProvider()).toString())
+                    }
+
                     else -> {
                         writeError(output, 404, "Not Found", "Unknown endpoint: ${request.method} $path")
                     }
@@ -285,6 +477,81 @@ class LocalWebSettingsServer(
             snapshot.favoriteChannelNames.forEach { (id, name) -> put(id, name) }
         })
         put("nowPlaying", nowPlayingToJson(snapshot.nowPlaying))
+        put("wifi", wifiToJson(snapshot.wifiState))
+        snapshot.diagnostics?.let { put("diagnostics", diagnosticsToJson(it)) }
+    }
+
+    private fun wifiToJson(wifi: WifiUiState): JsonObject = buildJsonObject {
+        put("hasRootWifiControl", wifi.hasRootWifiControl)
+        put("hasLocationPermission", wifi.hasLocationPermission)
+        put("isScanning", wifi.isScanning)
+        put("isConnecting", wifi.isConnecting)
+        put("status", buildJsonObject {
+            put("isWifiEnabled", wifi.status.isWifiEnabled)
+            put("isConnected", wifi.status.isConnected)
+            put("connectedSsid", wifi.status.connectedSsid)
+            put("ipAddress", wifi.status.ipAddress)
+            put("rssi", wifi.status.rssi)
+            put("signalBars", WifiNetworkParser.signalBars(wifi.status.rssi))
+            put("linkSpeedMbps", wifi.status.linkSpeedMbps)
+            put("frequencyMhz", wifi.status.frequencyMhz)
+            put("captivePortalDetected", wifi.status.captivePortalDetected)
+            put("captivePortalUrl", wifi.status.captivePortalUrl)
+        })
+        put("savedNetworks", buildJsonArray {
+            wifi.savedNetworks.forEach { n ->
+                add(buildJsonObject {
+                    put("networkId", n.networkId)
+                    put("ssid", n.ssid)
+                    put("security", n.security.name)
+                })
+            }
+        })
+        put("scannedNetworks", buildJsonArray {
+            wifi.scannedNetworks.forEach { n ->
+                add(buildJsonObject {
+                    put("ssid", n.ssid)
+                    put("rssi", n.rssi)
+                    put("signalBars", WifiNetworkParser.signalBars(n.rssi))
+                    put("frequencyMhz", n.frequencyMhz)
+                    put("security", n.security.name)
+                    put("isSaved", n.isSaved)
+                    put("isConnected", n.isConnected)
+                })
+            }
+        })
+    }
+
+    private fun diagnosticsToJson(report: ConnectionDiagnosticsReport): JsonObject = buildJsonObject {
+        put("timestampMs", report.timestampMs)
+        put("summary", report.summary)
+        put("steps", buildJsonArray {
+            report.steps.forEach { step ->
+                add(buildJsonObject {
+                    put("name", step.name)
+                    put("status", step.status.name)
+                    put("detail", step.detail)
+                    step.latencyMs?.let { put("latencyMs", it) }
+                })
+            }
+        })
+    }
+
+    private fun parseQueryParams(rawPath: String): Map<String, String> {
+        val qIdx = rawPath.indexOf('?')
+        if (qIdx == -1 || qIdx == rawPath.lastIndex) return emptyMap()
+        val query = rawPath.substring(qIdx + 1)
+        val out = mutableMapOf<String, String>()
+        query.split('&').forEach { pair ->
+            if (pair.isBlank()) return@forEach
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                val k = runCatching { URLDecoder.decode(pair.substring(0, eq), "UTF-8") }.getOrDefault(pair.substring(0, eq))
+                val v = runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault(pair.substring(eq + 1))
+                out[k] = v
+            }
+        }
+        return out
     }
 
     private fun nowPlayingToJson(np: RemoteNowPlaying): JsonObject = buildJsonObject {
@@ -382,7 +649,8 @@ class LocalWebSettingsServer(
         reason: String,
         contentType: String,
         body: ByteArray,
-        headOnly: Boolean = false
+        headOnly: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap()
     ) {
         val headers = buildString {
             append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
@@ -392,6 +660,9 @@ class LocalWebSettingsServer(
             append("Access-Control-Allow-Origin: *\r\n")
             append("Access-Control-Allow-Methods: GET, HEAD, POST, PATCH, OPTIONS\r\n")
             append("Access-Control-Allow-Headers: Content-Type\r\n")
+            extraHeaders.forEach { (k, v) ->
+                append(k).append(": ").append(v).append("\r\n")
+            }
             append("Connection: close\r\n")
             append("\r\n")
         }.toByteArray(StandardCharsets.ISO_8859_1)
@@ -415,6 +686,7 @@ class LocalWebSettingsServer(
     companion object {
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 256 * 1024
+        private const val MAX_CHANNEL_RESULTS = 250
 
         fun resolveLocalUrls(port: Int, tailscaleIp: String? = null): List<String> {
             if (port <= 0) return emptyList()

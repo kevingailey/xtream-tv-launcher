@@ -106,4 +106,22 @@ class WifiNetworkParserTest {
         assertEquals(1, WifiNetworkParser.signalBars(-84))
         assertEquals(0, WifiNetworkParser.signalBars(-95))
     }
+
+    @Test
+    fun `interpretCaptivePortalResponse classifies 204 redirect and 200 correctly`() {
+        val ok = WifiNetworkParser.interpretCaptivePortalResponse(204, null, latencyMs = 28L)
+        assertFalse(ok.isCaptivePortal)
+        assertTrue(ok.internetReachable)
+        assertEquals(28L, ok.latencyMs)
+
+        val redirect = WifiNetworkParser.interpretCaptivePortalResponse(302, "http://hotel.wifi/login", latencyMs = 42L)
+        assertTrue(redirect.isCaptivePortal)
+        assertFalse(redirect.internetReachable)
+        assertEquals("http://hotel.wifi/login", redirect.portalUrl)
+
+        val intercepted = WifiNetworkParser.interpretCaptivePortalResponse(200, null, latencyMs = 55L)
+        assertTrue(intercepted.isCaptivePortal)
+        assertFalse(intercepted.internetReachable)
+        assertEquals(WifiNetworkParser.DEFAULT_PORTAL_PROBE_URL, intercepted.portalUrl)
+    }
 }

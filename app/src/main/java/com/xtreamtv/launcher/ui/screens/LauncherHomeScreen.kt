@@ -102,6 +102,7 @@ fun LauncherHomeScreen(
     onOpenCustomizeRows: () -> Unit,
     onOpenSettings: () -> Unit,
     onEnableDemoMode: () -> Unit,
+    onCancelAutoTune: () -> Unit = {},
     onDismissBanner: () -> Unit
 ) {
     val rowsListState = rememberLazyListState()
@@ -117,7 +118,8 @@ fun LauncherHomeScreen(
         !state.isSettingsOpen &&
         !state.isCustomizeRowsOpen &&
         !state.isTailscaleOverlayOpen &&
-        !state.isWifiOverlayOpen
+        !state.isWifiOverlayOpen &&
+        state.captivePortalUrl == null
 
     LaunchedEffect(state.liveChannels.isNotEmpty()) {
         if (!initialFocusRequested && state.liveChannels.isNotEmpty() && noOverlayOpen) {
@@ -128,7 +130,9 @@ fun LauncherHomeScreen(
     }
 
     BackHandler(enabled = noOverlayOpen) {
-        if (state.activeSection != HomeNavSection.HOME) {
+        if (state.pendingAutoTuneChannel != null) {
+            onCancelAutoTune()
+        } else if (state.activeSection != HomeNavSection.HOME) {
             onSelectSection(HomeNavSection.HOME)
         } else {
             scope.launch {
@@ -379,7 +383,30 @@ fun LauncherHomeScreen(
                     .padding(top = 18.dp, end = 28.dp)
             )
 
-            if (!state.statusBannerMessage.isNullOrBlank()) {
+            state.pendingAutoTuneChannel?.let { ch ->
+                Surface(
+                    onClick = onCancelAutoTune,
+                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
+                    colors = ClickableSurfaceDefaults.colors(
+                        containerColor = TvColors.Accent.copy(alpha = 0.94f),
+                        contentColor = TvColors.OnAccent,
+                        focusedContainerColor = TvColors.FocusRing,
+                        focusedContentColor = TvColors.Background
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 22.dp)
+                ) {
+                    Text(
+                        text = "Booting to ${ch.name} in ${state.pendingAutoTuneSecondsLeft}s…  ·  Press Back or OK to Cancel",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            if (state.pendingAutoTuneChannel == null && !state.statusBannerMessage.isNullOrBlank()) {
                 Surface(
                     onClick = onDismissBanner,
                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),

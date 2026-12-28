@@ -203,6 +203,19 @@ enum class StreamFormat(val label: String, val extension: String) {
     HLS("HLS (Adaptive)", "m3u8")
 }
 
+enum class BufferProfile(
+    val label: String,
+    val minBufferMs: Int,
+    val maxBufferMs: Int,
+    val playbackBufferMs: Int,
+    val rebufferMs: Int,
+    val retryDelayMs: Long,
+    val maxAutoRetries: Int
+) {
+    FAST_ZAP("Fast Zap (Low Latency)", 2_500, 15_000, 1_000, 2_000, 1_500L, 2),
+    TRAVEL_HIGH("Travel Mode (High Buffer)", 15_000, 45_000, 3_500, 6_000, 2_500L, 5)
+}
+
 enum class HomeRowKind {
     CONTINUE_WATCHING,
     FAVORITES,
@@ -242,10 +255,14 @@ data class LauncherSettings(
     val password: String = "",
     val streamFormat: StreamFormat = StreamFormat.HLS,
     val catchUpFormat: StreamFormat = StreamFormat.MPEG_TS,
+    val bufferProfile: BufferProfile = BufferProfile.FAST_ZAP,
     val tintColor: AppTintColor = AppTintColor.MAGENTA,
     val previewDwellMs: Long = 700L,
     val mutePreview: Boolean = true,
     val demoMode: Boolean = false,
+    val autoStartTailscale: Boolean = true,
+    val bootToLastChannel: Boolean = false,
+    val travelWifiPriority: List<String> = emptyList(),
     val rowOrder: List<String> = emptyList(),
     val hiddenRowIds: Set<String> = emptySet(),
     val favoriteChannelIds: Set<String> = emptySet()

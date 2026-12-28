@@ -1,6 +1,7 @@
 package com.xtreamtv.launcher.data.settings
 
 import com.xtreamtv.launcher.data.model.AppTintColor
+import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
@@ -38,10 +39,14 @@ enum class SettingKey(
     PASSWORD("password", "Password", "Xtream Codes Account", SettingInputType.PASSWORD),
     STREAM_FORMAT("streamFormat", "Live TV Stream Format", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     CATCH_UP_FORMAT("catchUpFormat", "Catch-Up / Restart Format", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
+    BUFFER_PROFILE("bufferProfile", "Stream Buffer Profile", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     TINT_COLOR("tintColor", "Tint Color", "Appearance & Tint Color", SettingInputType.COLOR_SELECT),
     PREVIEW_DWELL_MS("previewDwellMs", "Hero Preview Dwell Delay", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     MUTE_PREVIEW("mutePreview", "Mute Hero Preview", "Playback & Catch-Up", SettingInputType.TOGGLE),
     DEMO_MODE("demoMode", "Demo Mode", "Tailscale, Rows & Launcher", SettingInputType.TOGGLE),
+    AUTO_START_TAILSCALE("autoStartTailscale", "Auto-Connect Tailscale on Boot", "Travel & Startup", SettingInputType.TOGGLE),
+    BOOT_TO_LAST_CHANNEL("bootToLastChannel", "Boot to Last Watched Channel", "Travel & Startup", SettingInputType.TOGGLE),
+    TRAVEL_WIFI_PRIORITY("travelWifiPriority", "Travel Wi-Fi Priority SSIDs", "Travel & Startup", SettingInputType.STRING_LIST),
     ROW_ORDER("rowOrder", "Home Row Order", "Tailscale, Rows & Launcher", SettingInputType.STRING_LIST),
     HIDDEN_ROW_IDS("hiddenRowIds", "Hidden Home Rows", "Tailscale, Rows & Launcher", SettingInputType.STRING_SET),
     FAVORITE_CHANNEL_IDS("favoriteChannelIds", "Favorite Channels", "Tailscale, Rows & Launcher", SettingInputType.STRING_SET)
@@ -69,10 +74,14 @@ data class SettingsPatch(
     val password: String? = null,
     val streamFormat: StreamFormat? = null,
     val catchUpFormat: StreamFormat? = null,
+    val bufferProfile: BufferProfile? = null,
     val tintColor: AppTintColor? = null,
     val previewDwellMs: Long? = null,
     val mutePreview: Boolean? = null,
     val demoMode: Boolean? = null,
+    val autoStartTailscale: Boolean? = null,
+    val bootToLastChannel: Boolean? = null,
+    val travelWifiPriority: List<String>? = null,
     val rowOrder: List<String>? = null,
     val hiddenRowIds: Set<String>? = null,
     val favoriteChannelIds: Set<String>? = null
@@ -93,6 +102,10 @@ object SettingsSchema {
         val options = when (key) {
             SettingKey.STREAM_FORMAT,
             SettingKey.CATCH_UP_FORMAT -> StreamFormat.entries.map {
+                SettingOption(value = it.name, label = it.label)
+            }
+
+            SettingKey.BUFFER_PROFILE -> BufferProfile.entries.map {
                 SettingOption(value = it.name, label = it.label)
             }
 
@@ -125,10 +138,16 @@ object SettingsSchema {
         put(SettingKey.PASSWORD.jsonKey, settings.password)
         put(SettingKey.STREAM_FORMAT.jsonKey, settings.streamFormat.name)
         put(SettingKey.CATCH_UP_FORMAT.jsonKey, settings.catchUpFormat.name)
+        put(SettingKey.BUFFER_PROFILE.jsonKey, settings.bufferProfile.name)
         put(SettingKey.TINT_COLOR.jsonKey, settings.tintColor.name)
         put(SettingKey.PREVIEW_DWELL_MS.jsonKey, settings.previewDwellMs)
         put(SettingKey.MUTE_PREVIEW.jsonKey, settings.mutePreview)
         put(SettingKey.DEMO_MODE.jsonKey, settings.demoMode)
+        put(SettingKey.AUTO_START_TAILSCALE.jsonKey, settings.autoStartTailscale)
+        put(SettingKey.BOOT_TO_LAST_CHANNEL.jsonKey, settings.bootToLastChannel)
+        put(SettingKey.TRAVEL_WIFI_PRIORITY.jsonKey, buildJsonArray {
+            settings.travelWifiPriority.forEach { add(JsonPrimitive(it)) }
+        })
         put(SettingKey.ROW_ORDER.jsonKey, buildJsonArray {
             settings.rowOrder.forEach { add(JsonPrimitive(it)) }
         })
@@ -156,6 +175,9 @@ object SettingsSchema {
         val catchUpFormat = body[SettingKey.CATCH_UP_FORMAT.jsonKey]?.let {
             requireEnum(SettingKey.CATCH_UP_FORMAT, it, StreamFormat.entries)
         }
+        val bufferProfile = body[SettingKey.BUFFER_PROFILE.jsonKey]?.let {
+            requireEnum(SettingKey.BUFFER_PROFILE, it, BufferProfile.entries)
+        }
         val tintColor = body[SettingKey.TINT_COLOR.jsonKey]?.let {
             requireEnum(SettingKey.TINT_COLOR, it, AppTintColor.entries)
         }
@@ -174,6 +196,15 @@ object SettingsSchema {
         val demoMode = body[SettingKey.DEMO_MODE.jsonKey]?.let {
             requireBoolean(SettingKey.DEMO_MODE, it)
         }
+        val autoStartTailscale = body[SettingKey.AUTO_START_TAILSCALE.jsonKey]?.let {
+            requireBoolean(SettingKey.AUTO_START_TAILSCALE, it)
+        }
+        val bootToLastChannel = body[SettingKey.BOOT_TO_LAST_CHANNEL.jsonKey]?.let {
+            requireBoolean(SettingKey.BOOT_TO_LAST_CHANNEL, it)
+        }
+        val travelWifiPriority = body[SettingKey.TRAVEL_WIFI_PRIORITY.jsonKey]?.let {
+            requireStringList(SettingKey.TRAVEL_WIFI_PRIORITY, it)
+        }
         val rowOrder = body[SettingKey.ROW_ORDER.jsonKey]?.let {
             requireStringList(SettingKey.ROW_ORDER, it)
         }
@@ -190,10 +221,14 @@ object SettingsSchema {
             password = password,
             streamFormat = streamFormat,
             catchUpFormat = catchUpFormat,
+            bufferProfile = bufferProfile,
             tintColor = tintColor,
             previewDwellMs = previewDwellMs,
             mutePreview = mutePreview,
             demoMode = demoMode,
+            autoStartTailscale = autoStartTailscale,
+            bootToLastChannel = bootToLastChannel,
+            travelWifiPriority = travelWifiPriority,
             rowOrder = rowOrder,
             hiddenRowIds = hiddenRowIds,
             favoriteChannelIds = favoriteChannelIds
@@ -214,10 +249,15 @@ object SettingsSchema {
             password = nextPassword,
             streamFormat = patch.streamFormat ?: current.streamFormat,
             catchUpFormat = patch.catchUpFormat ?: current.catchUpFormat,
+            bufferProfile = patch.bufferProfile ?: current.bufferProfile,
             tintColor = patch.tintColor ?: current.tintColor,
             previewDwellMs = patch.previewDwellMs ?: current.previewDwellMs,
             mutePreview = patch.mutePreview ?: current.mutePreview,
             demoMode = nextDemoMode,
+            autoStartTailscale = patch.autoStartTailscale ?: current.autoStartTailscale,
+            bootToLastChannel = patch.bootToLastChannel ?: current.bootToLastChannel,
+            travelWifiPriority = patch.travelWifiPriority?.map { it.trim() }?.filter { it.isNotBlank() }?.distinct()
+                ?: current.travelWifiPriority,
             rowOrder = patch.rowOrder?.filter { it.isNotBlank() } ?: current.rowOrder,
             hiddenRowIds = patch.hiddenRowIds?.filter { it.isNotBlank() }?.toSet() ?: current.hiddenRowIds,
             favoriteChannelIds = patch.favoriteChannelIds?.filter { it.isNotBlank() }?.toSet() ?: current.favoriteChannelIds
@@ -310,10 +350,14 @@ object SettingsUiManifest {
         SettingKey.PASSWORD to "SettingsOverlay.kt",
         SettingKey.STREAM_FORMAT to "SettingsOverlay.kt",
         SettingKey.CATCH_UP_FORMAT to "SettingsOverlay.kt",
+        SettingKey.BUFFER_PROFILE to "SettingsOverlay.kt",
         SettingKey.TINT_COLOR to "SettingsOverlay.kt",
         SettingKey.PREVIEW_DWELL_MS to "SettingsOverlay.kt",
         SettingKey.MUTE_PREVIEW to "SettingsOverlay.kt",
         SettingKey.DEMO_MODE to "SettingsOverlay.kt",
+        SettingKey.AUTO_START_TAILSCALE to "SettingsOverlay.kt",
+        SettingKey.BOOT_TO_LAST_CHANNEL to "SettingsOverlay.kt",
+        SettingKey.TRAVEL_WIFI_PRIORITY to "SettingsOverlay.kt",
         SettingKey.ROW_ORDER to "CustomizeRowsOverlay.kt",
         SettingKey.HIDDEN_ROW_IDS to "CustomizeRowsOverlay.kt",
         SettingKey.FAVORITE_CHANNEL_IDS to "SettingsOverlay.kt / HeroLivePreview.kt"

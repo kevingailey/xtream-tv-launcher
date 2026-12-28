@@ -5,6 +5,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
@@ -13,8 +16,10 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.URL
 import java.util.concurrent.TimeUnit
 
 enum class WifiSecurityType(val label: String, val cmdWifiArg: String) {
@@ -45,7 +50,17 @@ data class WifiConnectionStatus(
     val ipAddress: String = "",
     val rssi: Int = 0,
     val linkSpeedMbps: Int = 0,
-    val frequencyMhz: Int = 0
+    val frequencyMhz: Int = 0,
+    val captivePortalDetected: Boolean = false,
+    val captivePortalUrl: String = ""
+)
+
+data class CaptivePortalCheckResult(
+    val isCaptivePortal: Boolean,
+    val portalUrl: String = "",
+    val internetReachable: Boolean = false,
+    val latencyMs: Long = 0L,
+    val detail: String = ""
 )
 
 data class WifiUiState(
@@ -162,6 +177,44 @@ object WifiNetworkParser {
         rssi >= -88 -> 1
         else -> 0
     }
+
+    const val DEFAULT_PORTAL_PROBE_URL = "http://connectivitycheck.gstatic.com/generate_204"
+
+    fun interpretCaptivePortalResponse(
+        httpCode: Int,
+        locationHeader: String?,
+        latencyMs: Long = 0L
+    ): CaptivePortalCheckResult = when {
+        httpCode == 204 -> CaptivePortalCheckResult(
+            isCaptivePortal = false,
+            internetReachable = true,
+            latencyMs = latencyMs,
+            detail = "Online (${latencyMs}ms)"
+        )
+        httpCode in listOf(301, 302, 303, 307, 308) -> {
+            val target = locationHeader?.trim().takeUnless { it.isNullOrBlank() } ?: DEFAULT_PORTAL_PROBE_URL
+            CaptivePortalCheckResult(
+                isCaptivePortal = true,
+                portalUrl = target,
+                internetReachable = false,
+                latencyMs = latencyMs,
+                detail = "Captive portal login detected"
+            )
+        }
+        httpCode == 200 -> CaptivePortalCheckResult(
+            isCaptivePortal = true,
+            portalUrl = DEFAULT_PORTAL_PROBE_URL,
+            internetReachable = false,
+            latencyMs = latencyMs,
+            detail = "Captive portal intercepted connectivity check"
+        )
+        else -> CaptivePortalCheckResult(
+            isCaptivePortal = false,
+            internetReachable = false,
+            latencyMs = latencyMs,
+            detail = "Unexpected HTTP $httpCode"
+        )
+    }
 }
 
 class WifiNetworkManager(private val context: Context) {
@@ -213,6 +266,17 @@ class WifiNetworkManager(private val context: Context) {
         }
 
         val savedSsids = saved.map { it.ssid }.toSet()
+        val portalCheck = if (status.isConnected) {
+            runCatching { probeCaptivePortal() }.getOrNull()
+        } else {
+            null
+        }
+        if (portalCheck != null) {
+            status = status.copy(
+                captivePortalDetected = portalCheck.isCaptivePortal,
+                captivePortalUrl = portalCheck.portalUrl
+            )
+        }
         val scanned = if (hasLoc) {
             runCatching {
                 @Suppress("DEPRECATION")
@@ -300,6 +364,94 @@ class WifiNetworkManager(private val context: Context) {
         } else {
             Result.failure(IllegalStateException(res?.output?.ifBlank { "Could not forget network." } ?: "Root Wi-Fi control unavailable."))
         }
+    }
+
+    suspend fun probeCaptivePortal(): CaptivePortalCheckResult = withContext(Dispatchers.IO) {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val systemPortalFlag = runCatching {
+            val network = cm?.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+        }.getOrDefault(false)
+
+        val startMs = System.currentTimeMillis()
+        val httpResult = runCatching {
+            val conn = (URL(WifiNetworkParser.DEFAULT_PORTAL_PROBE_URL).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 3_000
+                readTimeout = 3_000
+                requestMethod = "GET"
+                useCaches = false
+            }
+            val code = conn.responseCode
+            val loc = conn.getHeaderField("Location")
+            conn.disconnect()
+            val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            WifiNetworkParser.interpretCaptivePortalResponse(code, loc, latency)
+        }.getOrElse { err ->
+            val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            CaptivePortalCheckResult(
+                isCaptivePortal = systemPortalFlag,
+                portalUrl = if (systemPortalFlag) WifiNetworkParser.DEFAULT_PORTAL_PROBE_URL else "",
+                internetReachable = false,
+                latencyMs = latency,
+                detail = err.message ?: "Internet unreachable"
+            )
+        }
+
+        if (systemPortalFlag && !httpResult.isCaptivePortal) {
+            httpResult.copy(
+                isCaptivePortal = true,
+                portalUrl = WifiNetworkParser.DEFAULT_PORTAL_PROBE_URL,
+                internetReachable = false,
+                detail = "Captive portal flagged by system"
+            )
+        } else {
+            httpResult
+        }
+    }
+
+    suspend fun tryConnectTravelPriority(prioritySsids: List<String>): Result<String> = withContext(Dispatchers.IO) {
+        val cleaned = prioritySsids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleaned.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Add at least one Travel Wi-Fi SSID first."))
+        }
+        val state = refreshState()
+        if (state.status.isConnected && state.status.connectedSsid in cleaned) {
+            return@withContext Result.success("Already connected to priority network ${state.status.connectedSsid}.")
+        }
+        val scannedBySsid = state.scannedNetworks.associateBy { it.ssid }
+        val savedBySsid = state.savedNetworks.associateBy { it.ssid }
+
+        for (ssid in cleaned) {
+            if (ssid == state.status.connectedSsid) continue
+            val scanned = scannedBySsid[ssid]
+            val saved = savedBySsid[ssid]
+            val isOpen = scanned?.security == WifiSecurityType.OPEN || saved?.security == WifiSecurityType.OPEN
+            if (state.hasRootWifiControl && isOpen && (scanned != null || saved != null)) {
+                val cmd = WifiNetworkParser.buildConnectCommand(ssid, WifiSecurityType.OPEN, null)
+                val res = runSuCommand(cmd, timeoutSec = 6L)
+                if (res != null && res.exitCode == 0) {
+                    return@withContext Result.success("Connecting to priority open network $ssid…")
+                }
+            }
+            if (saved != null) {
+                if (state.hasRootWifiControl) {
+                    runSuCommand("cmd wifi start-scan", timeoutSec = 2L)
+                }
+                return@withContext Result.success("Found saved priority network '$ssid'. Open System Wi-Fi to switch without re-entering its password.")
+            }
+            if (scanned != null) {
+                return@withContext Result.success("Detected priority network '$ssid'. Tap it to enter its password and connect.")
+            }
+        }
+        Result.failure(IllegalStateException("None of your ${cleaned.size} priority network(s) are currently saved or in range."))
+    }
+
+    fun openUrlInBrowser(url: String): Boolean {
+        val safeUrl = url.trim().ifBlank { WifiNetworkParser.DEFAULT_PORTAL_PROBE_URL }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(intent); true }.getOrDefault(false)
     }
 
     fun openSystemWifiSettings(): Boolean {

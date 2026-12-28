@@ -56,6 +56,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -64,6 +65,7 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.SeriesEpisode
@@ -77,6 +79,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun FullscreenPlayerOverlay(
     target: FullscreenPlaybackTarget,
+    bufferProfile: BufferProfile = BufferProfile.FAST_ZAP,
+    onToggleBufferProfile: () -> Unit = {},
     onTuneAdjacentChannel: (Int) -> Unit,
     onRestartCurrentShow: (LiveChannel) -> Unit,
     onOpenCatchUp: (LiveChannel) -> Unit,
@@ -100,6 +104,8 @@ fun FullscreenPlayerOverlay(
     var triedFallback by remember(target) { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var retryCount by remember(target, activeUrl) { mutableIntStateOf(0) }
+    var reconnectingText by remember { mutableStateOf<String?>(null) }
     var showOsd by remember { mutableStateOf(true) }
     var osdTick by remember { mutableIntStateOf(0) }
     var reloadNonce by remember { mutableIntStateOf(0) }
@@ -117,13 +123,22 @@ fun FullscreenPlayerOverlay(
         )
     }
 
-    val exoPlayer = remember(context) {
+    val exoPlayer = remember(context, bufferProfile) {
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(XtreamApi.USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(18_000)
+            .setConnectTimeoutMs(if (bufferProfile == BufferProfile.TRAVEL_HIGH) 18_000 else 12_000)
+            .setReadTimeoutMs(if (bufferProfile == BufferProfile.TRAVEL_HIGH) 28_000 else 18_000)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                bufferProfile.minBufferMs,
+                bufferProfile.maxBufferMs,
+                bufferProfile.playbackBufferMs,
+                bufferProfile.rebufferMs
+            )
+            .build()
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
@@ -136,6 +151,10 @@ fun FullscreenPlayerOverlay(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    reconnectingText = null
+                    retryCount = 0
+                }
                 if (playbackState == Player.STATE_READY && pendingSeekMs > 0L) {
                     val seekTarget = pendingSeekMs
                     pendingSeekMs = 0L
@@ -152,6 +171,13 @@ fun FullscreenPlayerOverlay(
                     activeUrl = target.fallbackStreamUrl
                     return
                 }
+                if (retryCount < bufferProfile.maxAutoRetries) {
+                    retryCount++
+                    reconnectingText = "Reconnecting ($retryCount/${bufferProfile.maxAutoRetries})…"
+                    isBuffering = true
+                    return
+                }
+                reconnectingText = null
                 isBuffering = false
                 errorMessage = error.localizedMessage ?: "Unable to play stream"
                 showOsd = true
@@ -184,6 +210,13 @@ fun FullscreenPlayerOverlay(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(reconnectingText) {
+        if (reconnectingText != null) {
+            delay(bufferProfile.retryDelayMs)
+            reloadNonce++
+        }
     }
 
     LaunchedEffect(activeUrl, reloadNonce) {
@@ -307,13 +340,20 @@ fun FullscreenPlayerOverlay(
         )
 
         if (isBuffering && errorMessage == null) {
-            CircularProgressIndicator(
-                color = TvColors.HuluGreen,
-                strokeWidth = 3.dp,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(42.dp)
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                CircularProgressIndicator(
+                    color = TvColors.HuluGreen,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(42.dp)
+                )
+                reconnectingText?.let { msg ->
+                    Text(msg, color = TvColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
 
         if (errorMessage != null) {
@@ -332,6 +372,10 @@ fun FullscreenPlayerOverlay(
                     if (target is FullscreenPlaybackTarget.CatchUp) {
                         PlayerPillButton("Go Live") { onGoLive(target.channel) }
                     }
+                    PlayerPillButton(
+                        label = if (bufferProfile == BufferProfile.TRAVEL_HIGH) "Buffer: Travel" else "Buffer: Fast",
+                        accent = bufferProfile == BufferProfile.TRAVEL_HIGH
+                    ) { onToggleBufferProfile() }
                     PlayerPillButton("Exit") { onClose() }
                 }
             }
@@ -379,6 +423,10 @@ fun FullscreenPlayerOverlay(
                         }
                         is FullscreenPlaybackTarget.Movie -> Unit
                     }
+                    PlayerPillButton(
+                        label = if (bufferProfile == BufferProfile.TRAVEL_HIGH) "Buffer: Travel" else "Buffer: Fast",
+                        accent = bufferProfile == BufferProfile.TRAVEL_HIGH
+                    ) { onToggleBufferProfile() }
                     PlayerPillButton("Exit") { onClose() }
                 }
 

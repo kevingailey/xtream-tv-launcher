@@ -1,6 +1,7 @@
 package com.xtreamtv.launcher.data.settings
 
 import com.xtreamtv.launcher.data.model.AppTintColor
+import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
 import com.xtreamtv.launcher.data.model.HomeRowConfig
@@ -72,6 +73,9 @@ class SettingsParityTest {
         val catchUpDesc = descriptors.getValue(SettingKey.CATCH_UP_FORMAT.jsonKey)
         assertEquals(StreamFormat.entries.map { it.name }, catchUpDesc.options.map { it.value })
 
+        val bufferDesc = descriptors.getValue(SettingKey.BUFFER_PROFILE.jsonKey)
+        assertEquals(BufferProfile.entries.map { it.name }, bufferDesc.options.map { it.value })
+
         val dwellDesc = descriptors.getValue(SettingKey.PREVIEW_DWELL_MS.jsonKey)
         assertEquals(
             SettingsSchema.PREVIEW_DWELL_OPTIONS.map { it.first.toString() },
@@ -97,10 +101,14 @@ class SettingsParityTest {
             SettingKey.PASSWORD to (settingsOverlay.contains("state.settings.password") && settingsOverlay.contains("onSaveCredentials")),
             SettingKey.STREAM_FORMAT to (settingsOverlay.contains("state.settings.streamFormat") && settingsOverlay.contains("onSelectStreamFormat") && settingsOverlay.contains("StreamFormat.entries")),
             SettingKey.CATCH_UP_FORMAT to (settingsOverlay.contains("state.settings.catchUpFormat") && settingsOverlay.contains("onSelectCatchUpFormat")),
+            SettingKey.BUFFER_PROFILE to (settingsOverlay.contains("state.settings.bufferProfile") && settingsOverlay.contains("BufferProfile.entries") && settingsOverlay.contains("onSelectBufferProfile")),
             SettingKey.TINT_COLOR to (settingsOverlay.contains("state.settings.tintColor") && settingsOverlay.contains("AppTintColor.entries") && settingsOverlay.contains("onSelectTintColor")),
             SettingKey.PREVIEW_DWELL_MS to (settingsOverlay.contains("state.settings.previewDwellMs") && settingsOverlay.contains("SettingsSchema.PREVIEW_DWELL_OPTIONS") && settingsOverlay.contains("onSelectPreviewDwellMs")),
             SettingKey.MUTE_PREVIEW to (settingsOverlay.contains("state.settings.mutePreview") && settingsOverlay.contains("onToggleMutePreview")),
             SettingKey.DEMO_MODE to (settingsOverlay.contains("state.settings.demoMode") && settingsOverlay.contains("onToggleDemoMode")),
+            SettingKey.AUTO_START_TAILSCALE to (settingsOverlay.contains("state.settings.autoStartTailscale") && settingsOverlay.contains("onToggleAutoStartTailscale")),
+            SettingKey.BOOT_TO_LAST_CHANNEL to (settingsOverlay.contains("state.settings.bootToLastChannel") && settingsOverlay.contains("onToggleBootToLastChannel")),
+            SettingKey.TRAVEL_WIFI_PRIORITY to (settingsOverlay.contains("state.settings.travelWifiPriority") && settingsOverlay.contains("onAddTravelWifiSsid") && settingsOverlay.contains("onClearTravelWifiPriority")),
             SettingKey.ROW_ORDER to (customizeRows.contains("onMoveUp") && customizeRows.contains("onMoveDown")),
             SettingKey.HIDDEN_ROW_IDS to customizeRows.contains("onToggleVisibility"),
             SettingKey.FAVORITE_CHANNEL_IDS to (settingsOverlay.contains("favoriteChannelIds") && settingsOverlay.contains("onClearFavorites") && heroPreview.contains("onToggleFavorite"))
@@ -178,10 +186,17 @@ class SettingsParityTest {
                 put(SettingKey.PASSWORD.jsonKey, "  s3cr3t  ")
                 put(SettingKey.STREAM_FORMAT.jsonKey, StreamFormat.MPEG_TS.name)
                 put(SettingKey.CATCH_UP_FORMAT.jsonKey, StreamFormat.HLS.name)
+                put(SettingKey.BUFFER_PROFILE.jsonKey, BufferProfile.TRAVEL_HIGH.name)
                 put(SettingKey.TINT_COLOR.jsonKey, AppTintColor.ELECTRIC_BLUE.name)
                 put(SettingKey.PREVIEW_DWELL_MS.jsonKey, 1200L)
                 put(SettingKey.MUTE_PREVIEW.jsonKey, false)
                 put(SettingKey.DEMO_MODE.jsonKey, true)
+                put(SettingKey.AUTO_START_TAILSCALE.jsonKey, false)
+                put(SettingKey.BOOT_TO_LAST_CHANNEL.jsonKey, true)
+                put(SettingKey.TRAVEL_WIFI_PRIORITY.jsonKey, buildJsonArray {
+                    add(JsonPrimitive("GL-MT3000-Travel"))
+                    add(JsonPrimitive("iPhone Hotspot"))
+                })
                 put(SettingKey.ROW_ORDER.jsonKey, buildJsonArray {
                     add(JsonPrimitive("live_sports"))
                     add(JsonPrimitive("favorites"))
@@ -204,10 +219,14 @@ class SettingsParityTest {
                 password = "s3cr3t",
                 streamFormat = StreamFormat.MPEG_TS,
                 catchUpFormat = StreamFormat.HLS,
+                bufferProfile = BufferProfile.TRAVEL_HIGH,
                 tintColor = AppTintColor.ELECTRIC_BLUE,
                 previewDwellMs = 1200L,
                 mutePreview = false,
                 demoMode = true,
+                autoStartTailscale = false,
+                bootToLastChannel = true,
+                travelWifiPriority = listOf("GL-MT3000-Travel", "iPhone Hotspot"),
                 rowOrder = listOf("live_sports", "favorites"),
                 hiddenRowIds = setOf("live_sports"),
                 favoriteChannelIds = setOf("101", "202")
@@ -223,10 +242,14 @@ class SettingsParityTest {
             assertEquals(expected.password, afterSettings.getValue("password").jsonPrimitive.content)
             assertEquals(expected.streamFormat.name, afterSettings.getValue("streamFormat").jsonPrimitive.content)
             assertEquals(expected.catchUpFormat.name, afterSettings.getValue("catchUpFormat").jsonPrimitive.content)
+            assertEquals(expected.bufferProfile.name, afterSettings.getValue("bufferProfile").jsonPrimitive.content)
             assertEquals(expected.tintColor.name, afterSettings.getValue("tintColor").jsonPrimitive.content)
             assertEquals(expected.previewDwellMs, afterSettings.getValue("previewDwellMs").jsonPrimitive.long)
             assertEquals(expected.mutePreview, afterSettings.getValue("mutePreview").jsonPrimitive.boolean)
             assertEquals(expected.demoMode, afterSettings.getValue("demoMode").jsonPrimitive.boolean)
+            assertEquals(expected.autoStartTailscale, afterSettings.getValue("autoStartTailscale").jsonPrimitive.boolean)
+            assertEquals(expected.bootToLastChannel, afterSettings.getValue("bootToLastChannel").jsonPrimitive.boolean)
+            assertEquals(expected.travelWifiPriority, afterSettings.getValue("travelWifiPriority").jsonArray.map { it.jsonPrimitive.content })
             assertEquals(expected.rowOrder, afterSettings.getValue("rowOrder").jsonArray.map { it.jsonPrimitive.content })
             assertEquals(expected.hiddenRowIds, afterSettings.getValue("hiddenRowIds").jsonArray.map { it.jsonPrimitive.content }.toSet())
             assertEquals(expected.favoriteChannelIds, afterSettings.getValue("favoriteChannelIds").jsonArray.map { it.jsonPrimitive.content }.toSet())

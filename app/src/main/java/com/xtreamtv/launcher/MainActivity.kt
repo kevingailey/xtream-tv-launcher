@@ -22,6 +22,7 @@ import coil.ImageLoader
 import coil.memory.MemoryCache
 import com.xtreamtv.launcher.ui.LauncherViewModel
 import com.xtreamtv.launcher.ui.RemoteUiEvent
+import com.xtreamtv.launcher.ui.screens.CaptivePortalOverlay
 import com.xtreamtv.launcher.ui.screens.CatchUpOverlay
 import com.xtreamtv.launcher.ui.screens.CustomizeRowsOverlay
 import com.xtreamtv.launcher.ui.screens.FullscreenPlayerOverlay
@@ -118,6 +119,7 @@ class MainActivity : ComponentActivity() {
                         onOpenCustomizeRows = viewModel::openCustomizeRows,
                         onOpenSettings = viewModel::openSettings,
                         onEnableDemoMode = { viewModel.setDemoMode(true) },
+                        onCancelAutoTune = viewModel::cancelPendingAutoTune,
                         onDismissBanner = viewModel::dismissBanner
                     )
 
@@ -142,6 +144,8 @@ class MainActivity : ComponentActivity() {
                     uiState.fullscreenPlayback?.let { target ->
                         FullscreenPlayerOverlay(
                             target = target,
+                            bufferProfile = uiState.settings.bufferProfile,
+                            onToggleBufferProfile = viewModel::toggleBufferProfile,
                             onTuneAdjacentChannel = viewModel::tuneAdjacentChannel,
                             onRestartCurrentShow = viewModel::restartCurrentProgram,
                             onOpenCatchUp = viewModel::openCatchUpOverlay,
@@ -155,12 +159,31 @@ class MainActivity : ComponentActivity() {
                     if (uiState.isWifiOverlayOpen) {
                         WifiOverlay(
                             wifiState = uiState.wifiState,
+                            travelWifiPriority = uiState.settings.travelWifiPriority,
+                            diagnosticsReport = uiState.diagnosticsReport,
+                            isRunningDiagnostics = uiState.isRunningDiagnostics,
                             onScan = viewModel::scanWifiNetworks,
                             onPermissionGranted = viewModel::scanWifiNetworks,
                             onConnect = viewModel::connectToWifi,
                             onForget = viewModel::forgetWifiNetwork,
+                            onOpenCaptivePortal = viewModel::openCaptivePortal,
+                            onTryTravelFallback = viewModel::tryTravelWifiFallback,
+                            onRunDiagnostics = viewModel::runConnectionDiagnostics,
                             onOpenSystemWifi = viewModel::openSystemWifiSettings,
                             onClose = viewModel::closeWifiOverlay
+                        )
+                    }
+
+                    uiState.captivePortalUrl?.let { portalUrl ->
+                        CaptivePortalOverlay(
+                            portalUrl = portalUrl,
+                            onRecheck = {
+                                viewModel.closeCaptivePortal()
+                                viewModel.openWifiOverlay()
+                                viewModel.runConnectionDiagnostics()
+                            },
+                            onOpenInBrowser = { viewModel.openCaptivePortalInBrowser(portalUrl) },
+                            onClose = viewModel::closeCaptivePortal
                         )
                     }
 
@@ -195,10 +218,16 @@ class MainActivity : ComponentActivity() {
                             onRefreshNow = { viewModel.refreshCatalog(showLoading = false) },
                             onSelectStreamFormat = viewModel::setStreamFormat,
                             onSelectCatchUpFormat = viewModel::setCatchUpFormat,
+                            onSelectBufferProfile = viewModel::setBufferProfile,
                             onSelectTintColor = viewModel::setTintColor,
                             onSelectPreviewDwellMs = viewModel::setPreviewDwellMs,
                             onToggleMutePreview = viewModel::setMutePreview,
                             onToggleDemoMode = viewModel::setDemoMode,
+                            onToggleAutoStartTailscale = viewModel::setAutoStartTailscale,
+                            onToggleBootToLastChannel = viewModel::setBootToLastChannel,
+                            onAddTravelWifiSsid = viewModel::addTravelWifiSsid,
+                            onClearTravelWifiPriority = viewModel::clearTravelWifiPriority,
+                            onRunDiagnostics = viewModel::runConnectionDiagnostics,
                             onClearFavorites = viewModel::clearFavoriteChannels,
                             onOpenTailscaleLogin = viewModel::openTailscaleOverlay,
                             onOpenCustomizeRows = viewModel::openCustomizeRows,

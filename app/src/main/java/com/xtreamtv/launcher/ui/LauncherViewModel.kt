@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
@@ -12,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import com.xtreamtv.launcher.data.apps.AppArtwork
 import com.xtreamtv.launcher.data.apps.InstalledAppsRepository
 import com.xtreamtv.launcher.data.model.AppTintColor
+import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
 import com.xtreamtv.launcher.data.model.EpgProgram
@@ -29,6 +33,7 @@ import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.model.WatchHistoryItem
 import com.xtreamtv.launcher.data.model.WatchHistoryKind
 import com.xtreamtv.launcher.data.model.XtreamCatalogPayload
+import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsRunner
 import com.xtreamtv.launcher.data.network.WifiNetworkManager
 import com.xtreamtv.launcher.data.network.WifiSecurityType
 import com.xtreamtv.launcher.data.settings.SettingsRepository
@@ -40,6 +45,7 @@ import com.xtreamtv.launcher.data.web.LocalWebSettingsServer
 import com.xtreamtv.launcher.data.web.RemoteAction
 import com.xtreamtv.launcher.data.web.RemoteCommand
 import com.xtreamtv.launcher.data.web.RemoteNowPlaying
+import com.xtreamtv.launcher.data.web.WebChannelSummary
 import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
 import com.xtreamtv.launcher.data.xtream.XtreamApi
 import com.xtreamtv.launcher.data.xtream.XtreamDemoDataProvider
@@ -93,7 +99,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 "auth_key" -> if (!authKey.isNullOrBlank()) embeddedTailscale.loginWithAuthKey(authKey.trim())
             }
         },
-        onRemoteCommand = ::handleRemoteCommand
+        onRemoteCommand = ::handleRemoteCommand,
+        onChannelAction = ::handleWebChannelAction,
+        onWifiAction = ::handleWebWifiAction,
+        onRunDiagnostics = { runConnectionDiagnosticsInternal() }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -109,16 +118,76 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var dwellPreviewJob: Job? = null
     private var refreshJob: Job? = null
     private var bannerAutoHideJob: Job? = null
+    private var autoTuneJob: Job? = null
+    private var travelFallbackJob: Job? = null
+    private var bootAutoTuneAttempted: Boolean = false
     private var isForeground: Boolean = true
+    private var networkCallbackRegistered: Boolean = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            travelFallbackJob?.cancel()
+            viewModelScope.launch {
+                val freshWifi = wifiManager.refreshState()
+                _uiState.update { it.copy(wifiState = freshWifi) }
+                refreshWebSettingsUrl()
+                val s = _uiState.value
+                if (s.settings.autoStartTailscale &&
+                    embeddedTailscale.state.value.hasSavedState &&
+                    !embeddedTailscale.state.value.isConnected &&
+                    !freshWifi.status.captivePortalDetected
+                ) {
+                    embeddedTailscale.start()
+                }
+                if (s.liveChannels.isEmpty() || s.connectionState is ConnectionState.Error) {
+                    refreshCatalog(showLoading = s.liveChannels.isEmpty())
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            travelFallbackJob?.cancel()
+            travelFallbackJob = viewModelScope.launch {
+                val freshWifi = wifiManager.refreshState()
+                _uiState.update { it.copy(wifiState = freshWifi) }
+                delay(6_000L)
+                val latest = _uiState.value
+                if (!latest.wifiState.status.isConnected && latest.settings.travelWifiPriority.isNotEmpty()) {
+                    wifiManager.tryConnectTravelPriority(latest.settings.travelWifiPriority)
+                    refreshWifi()
+                }
+            }
+        }
+    }
 
     init {
         embeddedTailscale.refreshSavedStateFlag()
         startWebSettingsServer()
+        registerNetworkCallback()
         refreshWifi()
         loadInstalledApps()
         observeWatchHistory()
+        observeLastWatchedChannel()
         observeEmbeddedTailscale()
         observeSettings()
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            cm.registerNetworkCallback(NetworkRequest.Builder().build(), networkCallback)
+            networkCallbackRegistered = true
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to register network callback: ${err.message}")
+        }
+    }
+
+    private fun observeLastWatchedChannel() {
+        viewModelScope.launch {
+            settingsRepository.lastWatchedChannelIdFlow.collectLatest { id ->
+                _uiState.update { it.copy(lastWatchedChannelId = id) }
+            }
+        }
     }
 
     private fun startWebSettingsServer() {
@@ -157,14 +226,116 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             .filter { it.streamId in state.settings.favoriteChannelIds }
             .associate { it.streamId to it.name }
         val nowPlaying = buildNowPlaying(state)
+        val catNames = state.liveCategories.associate { it.id to it.name }
+        val webChannels = state.liveChannels.map { ch ->
+            WebChannelSummary(
+                streamId = ch.streamId,
+                number = ch.number,
+                name = ch.name,
+                categoryId = ch.categoryId,
+                categoryName = catNames[ch.categoryId].orEmpty(),
+                hasCatchUp = ch.hasCatchUp,
+                isFavorite = ch.streamId in state.settings.favoriteChannelIds,
+                currentProgramTitle = ch.currentProgram?.title.orEmpty(),
+                remainingMinutes = ch.currentProgram?.remainingMinutes()
+            )
+        }
         return WebSettingsSnapshot(
             rows = state.allRows,
             tailscale = state.embeddedTailscaleState,
             connectionLabel = connLabel,
             activeBaseUrl = state.activeBaseUrl,
             favoriteChannelNames = favNames,
-            nowPlaying = nowPlaying
+            nowPlaying = nowPlaying,
+            wifiState = state.wifiState,
+            diagnostics = state.diagnosticsReport,
+            liveCategories = state.liveCategories,
+            liveChannels = webChannels
         )
+    }
+
+    private fun handleWebChannelAction(streamId: String, action: String): Boolean {
+        val channel = _uiState.value.liveChannels.firstOrNull { it.streamId == streamId } ?: return false
+        when (action) {
+            "live" -> viewModelScope.launch {
+                closeTransientOverlays()
+                playLiveChannel(channel)
+            }
+            "restart" -> viewModelScope.launch {
+                closeTransientOverlays()
+                restartCurrentProgram(channel)
+            }
+            "favorite" -> toggleFavoriteChannel(streamId)
+            else -> return false
+        }
+        return true
+    }
+
+    private suspend fun handleWebWifiAction(
+        action: String,
+        ssid: String?,
+        security: WifiSecurityType?,
+        passphrase: String?,
+        networkId: Int?
+    ): Result<String> {
+        return when (action) {
+            "scan" -> {
+                val fresh = wifiManager.triggerScan()
+                _uiState.update { it.copy(wifiState = fresh) }
+                Result.success("Scan complete (${fresh.scannedNetworks.size} nearby).")
+            }
+            "connect" -> {
+                val targetSsid = ssid.orEmpty().trim()
+                val res = wifiManager.connectToNetwork(targetSsid, security ?: WifiSecurityType.WPA2, passphrase)
+                if (res.isSuccess) {
+                    delay(2_500L)
+                    val fresh = wifiManager.refreshState()
+                    _uiState.update { it.copy(wifiState = fresh) }
+                    refreshWebSettingsUrl()
+                }
+                res
+            }
+            "forget" -> {
+                val id = networkId ?: return Result.failure(IllegalArgumentException("networkId is required"))
+                val res = wifiManager.forgetSavedNetwork(id)
+                if (res.isSuccess) {
+                    _uiState.update { it.copy(wifiState = wifiManager.refreshState()) }
+                }
+                res
+            }
+            "open_portal" -> {
+                val url = _uiState.value.wifiState.status.captivePortalUrl.ifBlank {
+                    "http://connectivitycheck.gstatic.com/generate_204"
+                }
+                openCaptivePortal(url)
+                Result.success("Opened captive portal login page on TV.")
+            }
+            "open_system" -> {
+                val ok = wifiManager.openSystemWifiSettings()
+                if (ok) Result.success("Opened System Wi-Fi Settings on TV.")
+                else Result.failure(IllegalStateException("Could not open System Wi-Fi Settings."))
+            }
+            "try_travel_fallback" -> {
+                val res = wifiManager.tryConnectTravelPriority(_uiState.value.settings.travelWifiPriority)
+                _uiState.update { it.copy(wifiState = wifiManager.refreshState()) }
+                res
+            }
+            else -> Result.failure(IllegalArgumentException("Unknown wifi action '$action'"))
+        }
+    }
+
+    private suspend fun runConnectionDiagnosticsInternal(): com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport {
+        _uiState.update { it.copy(isRunningDiagnostics = true) }
+        val s = _uiState.value
+        val report = ConnectionDiagnosticsRunner.run(
+            wifiManager = wifiManager,
+            tailscaleState = embeddedTailscale.state.value,
+            settings = s.settings,
+            api = api,
+            resolveBaseUrl = ::resolveEffectiveBaseUrl
+        )
+        _uiState.update { it.copy(diagnosticsReport = report, isRunningDiagnostics = false) }
+        return report
     }
 
     private fun buildNowPlaying(state: LauncherUiState): RemoteNowPlaying {
@@ -287,6 +458,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 RemoteAction.SERIES -> jumpToSection(HomeNavSection.SERIES)
                 RemoteAction.SEARCH -> jumpToSection(HomeNavSection.SEARCH)
                 RemoteAction.APPS -> jumpToSection(HomeNavSection.APPS)
+                RemoteAction.WIFI -> {
+                    closeTransientOverlays()
+                    openWifiOverlay()
+                }
                 RemoteAction.SETTINGS -> {
                     closeTransientOverlays()
                     openSettings()
@@ -317,6 +492,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         closeCustomizeRows()
         closeTailscaleOverlay()
         closeWifiOverlay()
+        closeCaptivePortal()
     }
 
     private fun jumpToSection(section: HomeNavSection) {
@@ -410,6 +586,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     if (credsChanged) {
                         epgCache.clear()
                         refreshCatalog(showLoading = _uiState.value.liveChannels.isEmpty())
+                    }
+                    if (settings.autoStartTailscale &&
+                        embeddedTailscale.state.value.hasSavedState &&
+                        !embeddedTailscale.state.value.isConnected &&
+                        embeddedTailscale.state.value.status == EmbeddedTailscaleStatus.STOPPED
+                    ) {
+                        embeddedTailscale.start()
                     }
                 }
         }
@@ -580,6 +763,38 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 isRefreshing = false
             )
         }
+        maybeScheduleBootAutoTune(payload.liveChannels, settings)
+    }
+
+    private fun maybeScheduleBootAutoTune(channels: List<LiveChannel>, settings: LauncherSettings) {
+        if (bootAutoTuneAttempted || !settings.bootToLastChannel || channels.isEmpty()) return
+        val state = _uiState.value
+        if (state.fullscreenPlayback != null || state.isSettingsOpen || state.isWifiOverlayOpen ||
+            state.isTailscaleOverlayOpen || state.isCustomizeRowsOpen || state.captivePortalUrl != null
+        ) return
+        bootAutoTuneAttempted = true
+        val target = channels.firstOrNull { it.streamId == state.lastWatchedChannelId }
+            ?: channels.firstOrNull { it.streamId in settings.favoriteChannelIds }
+            ?: channels.firstOrNull()
+            ?: return
+        autoTuneJob?.cancel()
+        autoTuneJob = viewModelScope.launch {
+            for (sec in 3 downTo 1) {
+                _uiState.update { it.copy(pendingAutoTuneChannel = target, pendingAutoTuneSecondsLeft = sec) }
+                delay(1_000L)
+            }
+            _uiState.update { it.copy(pendingAutoTuneChannel = null, pendingAutoTuneSecondsLeft = 0) }
+            val latest = _uiState.value
+            if (latest.fullscreenPlayback == null && !latest.isSettingsOpen && !latest.isWifiOverlayOpen && !latest.isTailscaleOverlayOpen) {
+                playLiveChannel(target)
+            }
+        }
+    }
+
+    fun cancelPendingAutoTune() {
+        autoTuneJob?.cancel()
+        autoTuneJob = null
+        _uiState.update { it.copy(pendingAutoTuneChannel = null, pendingAutoTuneSecondsLeft = 0) }
     }
 
     private fun prefetchInitialEpg(channels: List<LiveChannel>) {
@@ -785,6 +1000,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun playLiveChannel(channel: LiveChannel, channelList: List<LiveChannel> = _uiState.value.liveChannels) {
         cancelLivePreview()
+        cancelPendingAutoTune()
         val state = _uiState.value
         val streamUrl = when (state.settings.streamFormat) {
             StreamFormat.HLS -> channel.streamUrlHls.ifBlank { channel.streamUrlTs }
@@ -793,6 +1009,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (streamUrl.isBlank()) {
             showTemporaryBanner("Connect an Xtream server to play live channels.")
             return
+        }
+        viewModelScope.launch {
+            settingsRepository.updateLastWatchedChannelId(channel.streamId)
         }
         _uiState.update {
             it.copy(
@@ -1367,6 +1586,90 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepository.updateMutePreview(muted) }
     }
 
+    fun setBufferProfile(profile: BufferProfile) {
+        viewModelScope.launch { settingsRepository.updateBufferProfile(profile) }
+    }
+
+    fun toggleBufferProfile() {
+        val next = if (_uiState.value.settings.bufferProfile == BufferProfile.FAST_ZAP) {
+            BufferProfile.TRAVEL_HIGH
+        } else {
+            BufferProfile.FAST_ZAP
+        }
+        setBufferProfile(next)
+        showTemporaryBanner("Switched to ${next.label}")
+    }
+
+    fun setAutoStartTailscale(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updateAutoStartTailscale(enabled) }
+    }
+
+    fun setBootToLastChannel(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updateBootToLastChannel(enabled) }
+    }
+
+    fun addTravelWifiSsid(ssid: String) {
+        val clean = ssid.trim()
+        if (clean.isBlank()) return
+        val next = (_uiState.value.settings.travelWifiPriority + clean).distinct()
+        viewModelScope.launch { settingsRepository.updateTravelWifiPriority(next) }
+    }
+
+    fun removeTravelWifiSsid(ssid: String) {
+        val next = _uiState.value.settings.travelWifiPriority.filterNot { it == ssid }
+        viewModelScope.launch { settingsRepository.updateTravelWifiPriority(next) }
+    }
+
+    fun clearTravelWifiPriority() {
+        viewModelScope.launch { settingsRepository.updateTravelWifiPriority(emptyList()) }
+    }
+
+    fun openCaptivePortal(url: String? = null) {
+        cancelLivePreview()
+        cancelPendingAutoTune()
+        val target = url?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.wifiState.status.captivePortalUrl.ifBlank {
+                "http://connectivitycheck.gstatic.com/generate_204"
+            }
+        _uiState.update {
+            it.copy(
+                captivePortalUrl = target,
+                isWifiOverlayOpen = false,
+                isSettingsOpen = false,
+                isTailscaleOverlayOpen = false,
+                isCustomizeRowsOpen = false
+            )
+        }
+    }
+
+    fun closeCaptivePortal() {
+        _uiState.update { it.copy(captivePortalUrl = null) }
+    }
+
+    fun openCaptivePortalInBrowser(url: String) {
+        if (!wifiManager.openUrlInBrowser(url)) {
+            showTemporaryBanner("Could not open browser on this device.")
+        }
+    }
+
+    fun tryTravelWifiFallback() {
+        viewModelScope.launch {
+            val res = wifiManager.tryConnectTravelPriority(_uiState.value.settings.travelWifiPriority)
+            val fresh = wifiManager.refreshState()
+            res.onSuccess { msg ->
+                _uiState.update { it.copy(wifiState = fresh.copy(statusMessage = msg, errorMessage = null)) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(wifiState = fresh.copy(errorMessage = err.message ?: "No travel Wi-Fi found")) }
+            }
+        }
+    }
+
+    fun runConnectionDiagnostics() {
+        viewModelScope.launch {
+            runConnectionDiagnosticsInternal()
+        }
+    }
+
     fun setDemoMode(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.updateDemoMode(enabled) }
     }
@@ -1456,6 +1759,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         dwellPreviewJob?.cancel()
         refreshJob?.cancel()
         bannerAutoHideJob?.cancel()
+        autoTuneJob?.cancel()
+        travelFallbackJob?.cancel()
+        if (networkCallbackRegistered) {
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(networkCallback) }
+            networkCallbackRegistered = false
+        }
         webSettingsServer.stop()
         embeddedTailscale.disconnect()
     }

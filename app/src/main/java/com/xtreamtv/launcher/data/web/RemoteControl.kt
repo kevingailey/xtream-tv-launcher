@@ -30,6 +30,7 @@ enum class RemoteAction(val apiName: String) {
     SERIES("series"),
     SEARCH("search"),
     APPS("apps"),
+    WIFI("wifi"),
     SETTINGS("settings"),
     TAILSCALE("tailscale"),
 
@@ -56,4 +57,16 @@ data class RemoteNowPlaying(
     val isPlaying: Boolean = false,
     val isLive: Boolean = false,
     val canRestart: Boolean = false
+)
+
+data class WebChannelSummary(
+    val streamId: String,
+    val number: String,
+    val name: String,
+    val categoryId: String,
+    val categoryName: String,
+    val hasCatchUp: Boolean,
+    val isFavorite: Boolean,
+    val currentProgramTitle: String = "",
+    val remainingMinutes: Int? = null
 )

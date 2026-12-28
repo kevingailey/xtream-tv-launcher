@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.xtreamtv.launcher.data.model.AppTintColor
+import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
@@ -27,16 +28,25 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val PASSWORD = stringPreferencesKey("password")
         val STREAM_FORMAT = stringPreferencesKey("stream_format")
         val CATCHUP_FORMAT = stringPreferencesKey("catchup_format")
+        val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
         val TINT_COLOR = stringPreferencesKey("tint_color")
         val PREVIEW_DWELL_MS = longPreferencesKey("preview_dwell_ms")
         val MUTE_PREVIEW = booleanPreferencesKey("mute_preview")
         val DEMO_MODE = booleanPreferencesKey("demo_mode")
+        val AUTO_START_TAILSCALE = booleanPreferencesKey("auto_start_tailscale")
+        val BOOT_TO_LAST_CHANNEL = booleanPreferencesKey("boot_to_last_channel")
+        val TRAVEL_WIFI_PRIORITY = stringPreferencesKey("travel_wifi_priority")
+        val LAST_WATCHED_CHANNEL_ID = stringPreferencesKey("last_watched_channel_id")
         val ROW_ORDER = stringPreferencesKey("row_order")
         val HIDDEN_ROWS = stringSetPreferencesKey("hidden_rows")
         val FAVORITE_CHANNELS = stringSetPreferencesKey("favorite_channels")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map(::mapPrefsToSettings)
+
+    val lastWatchedChannelIdFlow: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LAST_WATCHED_CHANNEL_ID].orEmpty()
+    }
 
     private fun mapPrefsToSettings(prefs: Preferences): LauncherSettings {
         val rowOrderRaw = prefs[Keys.ROW_ORDER].orEmpty()
@@ -45,6 +55,12 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         } else {
             rowOrderRaw.split(ROW_ORDER_DELIMITER).filter { it.isNotBlank() }
         }
+        val travelWifiRaw = prefs[Keys.TRAVEL_WIFI_PRIORITY].orEmpty()
+        val travelWifi = if (travelWifiRaw.isBlank()) {
+            emptyList()
+        } else {
+            travelWifiRaw.split(ROW_ORDER_DELIMITER).filter { it.isNotBlank() }
+        }
 
         return LauncherSettings(
             serverUrl = prefs[Keys.SERVER_URL].orEmpty(),
@@ -52,10 +68,14 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             password = prefs[Keys.PASSWORD].orEmpty(),
             streamFormat = enumOrDefault(prefs[Keys.STREAM_FORMAT], StreamFormat.HLS),
             catchUpFormat = enumOrDefault(prefs[Keys.CATCHUP_FORMAT], StreamFormat.MPEG_TS),
+            bufferProfile = enumOrDefault(prefs[Keys.BUFFER_PROFILE], BufferProfile.FAST_ZAP),
             tintColor = enumOrDefault(prefs[Keys.TINT_COLOR], AppTintColor.MAGENTA),
             previewDwellMs = prefs[Keys.PREVIEW_DWELL_MS] ?: 700L,
             mutePreview = prefs[Keys.MUTE_PREVIEW] ?: true,
             demoMode = prefs[Keys.DEMO_MODE] ?: false,
+            autoStartTailscale = prefs[Keys.AUTO_START_TAILSCALE] ?: true,
+            bootToLastChannel = prefs[Keys.BOOT_TO_LAST_CHANNEL] ?: false,
+            travelWifiPriority = travelWifi,
             rowOrder = rowOrder,
             hiddenRowIds = prefs[Keys.HIDDEN_ROWS] ?: emptySet(),
             favoriteChannelIds = prefs[Keys.FAVORITE_CHANNELS] ?: emptySet()
@@ -76,11 +96,17 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.password != null) prefs[Keys.PASSWORD] = updated.password
             if (patch.streamFormat != null) prefs[Keys.STREAM_FORMAT] = updated.streamFormat.name
             if (patch.catchUpFormat != null) prefs[Keys.CATCHUP_FORMAT] = updated.catchUpFormat.name
+            if (patch.bufferProfile != null) prefs[Keys.BUFFER_PROFILE] = updated.bufferProfile.name
             if (patch.tintColor != null) prefs[Keys.TINT_COLOR] = updated.tintColor.name
             if (patch.previewDwellMs != null) prefs[Keys.PREVIEW_DWELL_MS] = updated.previewDwellMs
             if (patch.mutePreview != null) prefs[Keys.MUTE_PREVIEW] = updated.mutePreview
             if (patch.demoMode != null || (patch.serverUrl != null || patch.username != null || patch.password != null)) {
                 prefs[Keys.DEMO_MODE] = updated.demoMode
+            }
+            if (patch.autoStartTailscale != null) prefs[Keys.AUTO_START_TAILSCALE] = updated.autoStartTailscale
+            if (patch.bootToLastChannel != null) prefs[Keys.BOOT_TO_LAST_CHANNEL] = updated.bootToLastChannel
+            if (patch.travelWifiPriority != null) {
+                prefs[Keys.TRAVEL_WIFI_PRIORITY] = updated.travelWifiPriority.joinToString(ROW_ORDER_DELIMITER)
             }
             if (patch.rowOrder != null) {
                 prefs[Keys.ROW_ORDER] = updated.rowOrder.joinToString(ROW_ORDER_DELIMITER)
@@ -97,6 +123,26 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun clearFavoriteChannels() {
         applyPatch(SettingsPatch(favoriteChannelIds = emptySet()))
+    }
+
+    suspend fun updateBufferProfile(profile: BufferProfile) {
+        applyPatch(SettingsPatch(bufferProfile = profile))
+    }
+
+    suspend fun updateAutoStartTailscale(enabled: Boolean) {
+        applyPatch(SettingsPatch(autoStartTailscale = enabled))
+    }
+
+    suspend fun updateBootToLastChannel(enabled: Boolean) {
+        applyPatch(SettingsPatch(bootToLastChannel = enabled))
+    }
+
+    suspend fun updateTravelWifiPriority(ssids: List<String>) {
+        applyPatch(SettingsPatch(travelWifiPriority = ssids))
+    }
+
+    suspend fun updateLastWatchedChannelId(streamId: String) {
+        context.dataStore.edit { it[Keys.LAST_WATCHED_CHANNEL_ID] = streamId.trim() }
     }
 
     suspend fun updateCredentials(serverUrl: String, username: String, password: String) {
