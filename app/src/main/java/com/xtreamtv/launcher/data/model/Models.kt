@@ -220,12 +220,28 @@ data class HomeRowConfig(
     val isHidden: Boolean = false
 )
 
+enum class AppTintColor(
+    val label: String,
+    val accentArgb: Long,
+    val backdropGlowArgb: Long,
+    val onAccentArgb: Long
+) {
+    MAGENTA("Magenta", 0xFFE8389BL, 0xFF2E0F24L, 0xFFFFFFFFL),
+    EMERALD("Emerald", 0xFF1CE783L, 0xFF102A22L, 0xFF0B0C0FL),
+    ELECTRIC_BLUE("Electric Blue", 0xFF38BDF8L, 0xFF0F2233L, 0xFF0B0C0FL),
+    VIOLET("Violet", 0xFFA855F7L, 0xFF211233L, 0xFFFFFFFFL),
+    CORAL("Coral", 0xFFFF5C5CL, 0xFF331416L, 0xFFFFFFFFL),
+    AMBER("Amber", 0xFFF59E0BL, 0xFF2E200BL, 0xFF0B0C0FL),
+    WHITE("White", 0xFFF8FAFCL, 0xFF1B202BL, 0xFF0B0C0FL)
+}
+
 data class LauncherSettings(
     val serverUrl: String = "",
     val username: String = "",
     val password: String = "",
     val streamFormat: StreamFormat = StreamFormat.HLS,
     val catchUpFormat: StreamFormat = StreamFormat.MPEG_TS,
+    val tintColor: AppTintColor = AppTintColor.MAGENTA,
     val previewDwellMs: Long = 700L,
     val mutePreview: Boolean = true,
     val demoMode: Boolean = false,

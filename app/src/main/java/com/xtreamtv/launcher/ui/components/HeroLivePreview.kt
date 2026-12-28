@@ -194,7 +194,7 @@ fun HeroBackdropLayer(
             .height(350.dp)
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF102A22), TvColors.Background)
+                    colors = listOf(TvColors.BackdropGlow, TvColors.Background)
                 )
             )
     ) {
@@ -309,11 +309,11 @@ fun HeroMetadataOverlay(
                             modifier = Modifier
                                 .size(5.dp)
                                 .clip(CircleShape)
-                                .background(TvColors.Background)
+                                .background(TvColors.OnAccent)
                         )
                         Text(
                             text = "LIVE",
-                            color = TvColors.Background,
+                            color = TvColors.OnAccent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Black,
                             letterSpacing = 0.8.sp
@@ -637,7 +637,7 @@ private fun HeroActionPill(
                 else -> TvColors.TextPrimary
             },
             focusedContainerColor = TvColors.HuluGreen,
-            focusedContentColor = TvColors.Background
+            focusedContentColor = TvColors.OnAccent
         ),
         border = ButtonDefaults.border(
             border = if (accent) Border(BorderStroke(1.dp, TvColors.HuluGreen.copy(alpha = 0.6f))) else Border.None,

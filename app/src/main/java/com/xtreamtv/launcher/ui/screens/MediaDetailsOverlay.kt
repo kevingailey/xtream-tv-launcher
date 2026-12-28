@@ -138,7 +138,7 @@ fun MediaDetailsOverlay(
                             onClick = { onPlayMovie(movie) },
                             colors = ButtonDefaults.colors(
                                 containerColor = TvColors.HuluGreen,
-                                contentColor = TvColors.Background,
+                                contentColor = TvColors.OnAccent,
                                 focusedContainerColor = TvColors.FocusRing,
                                 focusedContentColor = TvColors.Background
                             ),
@@ -226,7 +226,7 @@ fun MediaDetailsOverlay(
                                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
                                     colors = ClickableSurfaceDefaults.colors(
                                         containerColor = if (active) TvColors.HuluGreen else TvColors.SurfaceElevated,
-                                        contentColor = if (active) TvColors.Background else TvColors.TextPrimary,
+                                        contentColor = if (active) TvColors.OnAccent else TvColors.TextPrimary,
                                         focusedContainerColor = TvColors.FocusRing,
                                         focusedContentColor = TvColors.Background
                                     )

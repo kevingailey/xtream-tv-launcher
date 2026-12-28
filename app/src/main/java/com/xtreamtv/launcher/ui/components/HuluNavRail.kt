@@ -64,14 +64,14 @@ fun HuluNavRail(
 ) {
     var hasFocusWithin by remember { mutableStateOf(false) }
     val railWidth by animateDpAsState(
-        targetValue = if (hasFocusWithin) 186.dp else 72.dp,
+        targetValue = if (hasFocusWithin) 186.dp else 74.dp,
         animationSpec = tween(durationMillis = 160),
         label = "HuluNavRailWidth"
     )
 
     Column(
         verticalArrangement = Arrangement.SpaceBetween,
-        horizontalAlignment = Alignment.Start,
+        horizontalAlignment = if (hasFocusWithin) Alignment.Start else Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxHeight()
             .width(railWidth)
@@ -80,12 +80,16 @@ fun HuluNavRail(
             .padding(vertical = 20.dp, horizontal = 10.dp)
     ) {
         // Brand badge
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(
+            horizontalAlignment = if (hasFocusWithin) Alignment.Start else Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (hasFocusWithin) Arrangement.Start else Arrangement.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(horizontal = if (hasFocusWithin) 8.dp else 0.dp, vertical = 6.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -96,7 +100,7 @@ fun HuluNavRail(
                 ) {
                     Text(
                         text = "X",
-                        color = TvColors.Background,
+                        color = TvColors.OnAccent,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Black
                     )
@@ -220,9 +224,10 @@ private fun NavRailItem(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp)
+                .padding(horizontal = if (expanded) 12.dp else 0.dp)
         ) {
             Box {
                 Icon(

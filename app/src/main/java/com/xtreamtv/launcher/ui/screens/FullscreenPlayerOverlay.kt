@@ -538,7 +538,7 @@ private fun PlayerPillButton(
                 else -> TvColors.SurfaceElevated.copy(alpha = 0.88f)
             },
             contentColor = when {
-                primary -> TvColors.Background
+                primary -> TvColors.OnAccent
                 accent -> TvColors.HuluGreen
                 else -> TvColors.TextPrimary
             },

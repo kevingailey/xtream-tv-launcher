@@ -95,7 +95,7 @@ fun TailscaleOverlay(
                         containerColor = TvColors.SurfaceElevated,
                         contentColor = TvColors.TextPrimary,
                         focusedContainerColor = TvColors.HuluGreen,
-                        focusedContentColor = TvColors.Background
+                        focusedContentColor = TvColors.OnAccent
                     ),
                     modifier = Modifier.focusRequester(initialFocus)
                 ) { Text("Done") }
@@ -226,7 +226,7 @@ private fun TsBtn(label: String, primary: Boolean = false, onClick: () -> Unit) 
         onClick = onClick,
         colors = ButtonDefaults.colors(
             containerColor = if (primary) TvColors.HuluGreen else TvColors.SurfaceElevated,
-            contentColor = if (primary) TvColors.Background else TvColors.TextPrimary,
+            contentColor = if (primary) TvColors.OnAccent else TvColors.TextPrimary,
             focusedContainerColor = TvColors.FocusRing,
             focusedContentColor = TvColors.Background
         )

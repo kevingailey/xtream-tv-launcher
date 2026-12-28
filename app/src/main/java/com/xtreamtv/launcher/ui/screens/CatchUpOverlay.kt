@@ -113,7 +113,7 @@ fun CatchUpOverlay(
                         onClick = { onWatchLive(channel) },
                         colors = ButtonDefaults.colors(
                             containerColor = TvColors.HuluGreen,
-                            contentColor = TvColors.Background,
+                            contentColor = TvColors.OnAccent,
                             focusedContainerColor = TvColors.FocusRing,
                             focusedContentColor = TvColors.Background
                         )

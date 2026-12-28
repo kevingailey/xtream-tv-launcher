@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -31,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -42,6 +46,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.ui.LauncherUiState
 import com.xtreamtv.launcher.ui.theme.TvColors
@@ -55,6 +60,7 @@ fun SettingsOverlay(
     onRefreshNow: () -> Unit,
     onSelectStreamFormat: (StreamFormat) -> Unit,
     onSelectCatchUpFormat: (StreamFormat) -> Unit,
+    onSelectTintColor: (AppTintColor) -> Unit,
     onSelectPreviewDwellMs: (Long) -> Unit,
     onToggleMutePreview: (Boolean) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
@@ -103,7 +109,7 @@ fun SettingsOverlay(
                         containerColor = TvColors.SurfaceElevated,
                         contentColor = TvColors.TextPrimary,
                         focusedContainerColor = TvColors.HuluGreen,
-                        focusedContentColor = TvColors.Background
+                        focusedContentColor = TvColors.OnAccent
                     ),
                     modifier = Modifier.focusRequester(initialFocus)
                 ) { Text("Done") }
@@ -186,6 +192,57 @@ fun SettingsOverlay(
                 }
             }
 
+            SettingsCard("Appearance & Tint Color") {
+                Text("Accent color across focus rings, progress bars, badges, and menus", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AppTintColor.entries.forEach { tint ->
+                        val selected = state.settings.tintColor == tint
+                        Surface(
+                            onClick = { onSelectTintColor(tint) },
+                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = if (selected) Color(tint.accentArgb).copy(alpha = 0.22f) else TvColors.SurfaceElevated,
+                                contentColor = if (selected) Color(tint.accentArgb) else TvColors.TextSecondary,
+                                focusedContainerColor = TvColors.FocusRing,
+                                focusedContentColor = TvColors.Background
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                border = Border(
+                                    BorderStroke(
+                                        1.dp,
+                                        if (selected) Color(tint.accentArgb).copy(alpha = 0.75f) else TvColors.CardBorder
+                                    )
+                                ),
+                                focusedBorder = Border(BorderStroke(2.dp, TvColors.FocusRing))
+                            )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(tint.accentArgb))
+                                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = tint.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             SettingsCard("Tailscale, Rows & Launcher") {
                 val ts = state.embeddedTailscaleState
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -237,7 +294,7 @@ private fun SettingsBtn(label: String, primary: Boolean = false, onClick: () -> 
         onClick = onClick,
         colors = ButtonDefaults.colors(
             containerColor = if (primary) TvColors.HuluGreen else TvColors.SurfaceElevated,
-            contentColor = if (primary) TvColors.Background else TvColors.TextPrimary,
+            contentColor = if (primary) TvColors.OnAccent else TvColors.TextPrimary,
             focusedContainerColor = TvColors.FocusRing,
             focusedContentColor = TvColors.Background
         )

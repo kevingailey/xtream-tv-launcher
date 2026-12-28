@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            XtreamTvLauncherTheme {
+            XtreamTvLauncherTheme(tintColor = uiState.settings.tintColor) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     LauncherHomeScreen(
                         state = uiState,
@@ -153,6 +153,7 @@ class MainActivity : ComponentActivity() {
                             onRefreshNow = { viewModel.refreshCatalog(showLoading = false) },
                             onSelectStreamFormat = viewModel::setStreamFormat,
                             onSelectCatchUpFormat = viewModel::setCatchUpFormat,
+                            onSelectTintColor = viewModel::setTintColor,
                             onSelectPreviewDwellMs = viewModel::setPreviewDwellMs,
                             onToggleMutePreview = viewModel::setMutePreview,
                             onToggleDemoMode = viewModel::setDemoMode,

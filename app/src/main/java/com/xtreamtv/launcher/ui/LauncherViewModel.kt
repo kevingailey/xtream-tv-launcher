@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xtreamtv.launcher.data.apps.AppArtwork
 import com.xtreamtv.launcher.data.apps.InstalledAppsRepository
+import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
 import com.xtreamtv.launcher.data.model.EpgProgram
@@ -968,6 +969,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun setCatchUpFormat(format: StreamFormat) {
         viewModelScope.launch { settingsRepository.updateCatchUpFormat(format) }
+    }
+
+    fun setTintColor(color: AppTintColor) {
+        viewModelScope.launch { settingsRepository.updateTintColor(color) }
     }
 
     fun setPreviewDwellMs(ms: Long) {

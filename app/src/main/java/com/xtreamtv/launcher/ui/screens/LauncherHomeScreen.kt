@@ -358,7 +358,7 @@ fun LauncherHomeScreen(
                         containerColor = TvColors.SurfaceElevated.copy(alpha = 0.96f),
                         contentColor = TvColors.TextPrimary,
                         focusedContainerColor = TvColors.HuluGreen,
-                        focusedContentColor = TvColors.Background
+                        focusedContentColor = TvColors.OnAccent
                     ),
                     border = ClickableSurfaceDefaults.border(
                         border = Border(BorderStroke(1.dp, TvColors.HuluGreen.copy(alpha = 0.4f))),
@@ -631,7 +631,7 @@ private fun CategoryFilterPill(label: String, selected: Boolean, onClick: () -> 
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (selected) TvColors.HuluGreen else TvColors.SurfaceElevated,
-            contentColor = if (selected) TvColors.Background else TvColors.TextSecondary,
+            contentColor = if (selected) TvColors.OnAccent else TvColors.TextSecondary,
             focusedContainerColor = TvColors.FocusRing,
             focusedContentColor = TvColors.Background
         )

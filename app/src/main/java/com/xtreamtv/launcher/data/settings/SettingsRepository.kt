@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
@@ -25,6 +26,7 @@ class SettingsRepository(private val context: Context) {
         val PASSWORD = stringPreferencesKey("password")
         val STREAM_FORMAT = stringPreferencesKey("stream_format")
         val CATCHUP_FORMAT = stringPreferencesKey("catchup_format")
+        val TINT_COLOR = stringPreferencesKey("tint_color")
         val PREVIEW_DWELL_MS = longPreferencesKey("preview_dwell_ms")
         val MUTE_PREVIEW = booleanPreferencesKey("mute_preview")
         val DEMO_MODE = booleanPreferencesKey("demo_mode")
@@ -43,6 +45,7 @@ class SettingsRepository(private val context: Context) {
             password = prefs[Keys.PASSWORD].orEmpty(),
             streamFormat = enumOrDefault(prefs[Keys.STREAM_FORMAT], StreamFormat.HLS),
             catchUpFormat = enumOrDefault(prefs[Keys.CATCHUP_FORMAT], StreamFormat.MPEG_TS),
+            tintColor = enumOrDefault(prefs[Keys.TINT_COLOR], AppTintColor.MAGENTA),
             previewDwellMs = prefs[Keys.PREVIEW_DWELL_MS] ?: 700L,
             mutePreview = prefs[Keys.MUTE_PREVIEW] ?: true,
             demoMode = prefs[Keys.DEMO_MODE] ?: false,
@@ -70,6 +73,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateCatchUpFormat(format: StreamFormat) {
         context.dataStore.edit { it[Keys.CATCHUP_FORMAT] = format.name }
+    }
+
+    suspend fun updateTintColor(color: AppTintColor) {
+        context.dataStore.edit { it[Keys.TINT_COLOR] = color.name }
     }
 
     suspend fun updatePreviewDwellMs(dwellMs: Long) {
