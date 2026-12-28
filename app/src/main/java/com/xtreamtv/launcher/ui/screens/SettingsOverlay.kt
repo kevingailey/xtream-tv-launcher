@@ -46,6 +46,7 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.StreamFormat
@@ -74,6 +75,9 @@ fun SettingsOverlay(
     onClearTravelWifiPriority: () -> Unit,
     onRunDiagnostics: () -> Unit,
     onClearFavorites: () -> Unit,
+    aiCaptionModelState: ModelDownloadState = ModelDownloadState.NotDownloaded,
+    onDownloadAiCaptionModel: () -> Unit = {},
+    onDeleteAiCaptionModel: () -> Unit = {},
     onOpenTailscaleLogin: () -> Unit,
     onOpenCustomizeRows: () -> Unit,
     onOpenHomeLauncherSettings: () -> Unit,
@@ -238,6 +242,28 @@ fun SettingsOverlay(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsPill("Preview Muted", state.settings.mutePreview) { onToggleMutePreview(true) }
                     SettingsPill("Preview Unmuted", !state.settings.mutePreview) { onToggleMutePreview(false) }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("On-Device AI Captions (Zipformer-20M INT8 + Silero VAD)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when (aiCaptionModelState) {
+                        is ModelDownloadState.NotDownloaded -> {
+                            SettingsBtn("Download AI CC Model (~42 MB)", primary = false, onClick = onDownloadAiCaptionModel)
+                        }
+                        is ModelDownloadState.Downloading -> {
+                            SettingsPill("Downloading AI CC… ${aiCaptionModelState.progressPercent}%", true) {}
+                        }
+                        is ModelDownloadState.Ready -> {
+                            val mb = (aiCaptionModelState.totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                            SettingsPill("AI CC Ready (${mb} MB)", true) {}
+                            SettingsBtn("Delete AI CC Model", onClick = onDeleteAiCaptionModel)
+                        }
+                        is ModelDownloadState.Error -> {
+                            SettingsBtn("Retry AI CC Download", onClick = onDownloadAiCaptionModel)
+                            Text(aiCaptionModelState.message, color = TvColors.ErrorRed, fontSize = 11.sp)
+                        }
+                    }
                 }
             }
 

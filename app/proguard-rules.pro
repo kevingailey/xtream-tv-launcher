@@ -23,6 +23,10 @@
 -dontwarn go.**
 -dontwarn tsbridge.**
 
+# sherpa-onnx JNI bindings
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+
 # OkHttp / Coil
 -dontwarn okhttp3.**
 -dontwarn okio.**

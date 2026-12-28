@@ -92,6 +92,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.zxing.core)
     implementation(files("libs/tsbridge.aar"))
+    implementation(files("libs/sherpa-onnx-1.13.8.aar"))
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

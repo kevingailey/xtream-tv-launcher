@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -21,6 +24,8 @@ import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
+import kotlinx.coroutines.launch
 import com.xtreamtv.launcher.ui.LauncherViewModel
 import com.xtreamtv.launcher.ui.RemoteUiEvent
 import com.xtreamtv.launcher.ui.screens.CaptivePortalOverlay
@@ -220,6 +225,9 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (uiState.isSettingsOpen) {
+                        val aiModelManager = remember { AiCaptionModelManager.forContext(applicationContext) }
+                        val aiModelState by aiModelManager.state.collectAsState()
+                        val coroutineScope = rememberCoroutineScope()
                         SettingsOverlay(
                             state = uiState,
                             onSaveCredentials = viewModel::saveXtreamCredentials,
@@ -238,6 +246,9 @@ class MainActivity : ComponentActivity() {
                             onClearTravelWifiPriority = viewModel::clearTravelWifiPriority,
                             onRunDiagnostics = viewModel::runConnectionDiagnostics,
                             onClearFavorites = viewModel::clearFavoriteChannels,
+                            aiCaptionModelState = aiModelState,
+                            onDownloadAiCaptionModel = { coroutineScope.launch { aiModelManager.downloadModels() } },
+                            onDeleteAiCaptionModel = { coroutineScope.launch { aiModelManager.deleteModels() } },
                             onOpenTailscaleLogin = viewModel::openTailscaleOverlay,
                             onOpenCustomizeRows = viewModel::openCustomizeRows,
                             onOpenHomeLauncherSettings = viewModel::openHomeLauncherSettings,

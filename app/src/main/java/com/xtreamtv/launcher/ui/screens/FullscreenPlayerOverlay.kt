@@ -1,6 +1,8 @@
 package com.xtreamtv.launcher.ui.screens
 
+import android.content.Context
 import android.view.KeyEvent
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -25,11 +27,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,14 +54,20 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -65,6 +75,10 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
+import com.xtreamtv.launcher.data.captions.CaptionAudioTapProcessor
+import com.xtreamtv.launcher.data.captions.ModelDownloadState
+import com.xtreamtv.launcher.data.captions.OnDeviceCaptionEngine
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
@@ -73,6 +87,7 @@ import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.xtream.XtreamApi
 import com.xtreamtv.launcher.ui.theme.TvColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalTvMaterial3Api::class)
@@ -92,6 +107,10 @@ fun FullscreenPlayerOverlay(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val rootFocusRequester = remember { FocusRequester() }
+    val firstOsdFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val modelManager = remember(context) { AiCaptionModelManager.forContext(context) }
+    val modelState by modelManager.state.collectAsState()
 
     val primaryUrl = when (target) {
         is FullscreenPlaybackTarget.Live -> target.streamUrl
@@ -111,6 +130,17 @@ fun FullscreenPlayerOverlay(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
+    var hasNativeCaptions by remember(target) { mutableStateOf(false) }
+    var nativeCcEnabled by remember { mutableStateOf(false) }
+    var aiCcEnabled by remember { mutableStateOf(false) }
+    var ccNotice by remember { mutableStateOf<String?>(null) }
+    var captionEngine by remember { mutableStateOf<OnDeviceCaptionEngine?>(null) }
+
+    val audioTap = remember {
+        CaptionAudioTapProcessor { bytes, length, sampleRate, channelCount, isFloat ->
+            captionEngine?.submitPcmChunk(bytes, length, sampleRate, channelCount, isFloat)
+        }
+    }
 
     var pendingSeekMs by remember(target) {
         mutableLongStateOf(
@@ -123,7 +153,9 @@ fun FullscreenPlayerOverlay(
         )
     }
 
-    val exoPlayer = remember(context, bufferProfile) {
+    val forcePcmForAiCc = aiCcEnabled && modelState is ModelDownloadState.Ready
+
+    val exoPlayer = remember(context, bufferProfile, forcePcmForAiCc) {
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(XtreamApi.USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
@@ -137,7 +169,27 @@ fun FullscreenPlayerOverlay(
                 bufferProfile.rebufferMs
             )
             .build()
-        ExoPlayer.Builder(context)
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                ctx: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                @Suppress("DEPRECATION")
+                val builder = if (forcePcmForAiCc) {
+                    // Must use no-arg Builder() (context == null) so DefaultAudioSink does NOT register
+                    // AudioCapabilitiesReceiver and overwrite audioCapabilities with HDMI AC3 passthrough.
+                    DefaultAudioSink.Builder()
+                        .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                } else {
+                    DefaultAudioSink.Builder(ctx)
+                }
+                return builder
+                    .setAudioProcessors(arrayOf(audioTap))
+                    .build()
+            }
+        }
+        ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
@@ -146,6 +198,46 @@ fun FullscreenPlayerOverlay(
                 repeatMode = Player.REPEAT_MODE_OFF
             }
     }
+
+    // Lifecycle for on-device AI caption engine (allocated only when AI CC is ON + model Ready)
+    DisposableEffect(aiCcEnabled, modelState) {
+        val ready = modelState as? ModelDownloadState.Ready
+        if (aiCcEnabled && ready != null) {
+            val engine = OnDeviceCaptionEngine(ready.paths)
+            captionEngine = engine
+            audioTap.tapEnabled = true
+            onDispose {
+                audioTap.tapEnabled = false
+                if (captionEngine === engine) captionEngine = null
+                engine.release()
+            }
+        } else {
+            audioTap.tapEnabled = false
+            captionEngine = null
+            onDispose {}
+        }
+    }
+
+    LaunchedEffect(target, exoPlayer) {
+        captionEngine?.resetStream()
+    }
+
+    LaunchedEffect(nativeCcEnabled, exoPlayer) {
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !nativeCcEnabled)
+            .build()
+    }
+
+    LaunchedEffect(ccNotice) {
+        if (ccNotice != null) {
+            delay(2_800L)
+            ccNotice = null
+        }
+    }
+
+    val aiCaptionLines by (captionEngine?.captionLines ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsState()
+    val aiStatusMessage by (captionEngine?.statusMessage ?: kotlinx.coroutines.flow.MutableStateFlow(null)).collectAsState()
 
     DisposableEffect(exoPlayer, target) {
         val listener = object : Player.Listener {
@@ -159,6 +251,12 @@ fun FullscreenPlayerOverlay(
                     val seekTarget = pendingSeekMs
                     pendingSeekMs = 0L
                     exoPlayer.seekTo(seekTarget)
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                hasNativeCaptions = tracks.groups.any { group ->
+                    group.type == C.TRACK_TYPE_TEXT && group.length > 0
                 }
             }
 
@@ -188,13 +286,14 @@ fun FullscreenPlayerOverlay(
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
             if (target !is FullscreenPlaybackTarget.Live && pos > 0L) {
+                pendingSeekMs = pos
                 onProgressUpdate(target, pos, dur)
             }
             exoPlayer.removeListener(listener)
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(exoPlayer) {
         onDispose {
             exoPlayer.release()
         }
@@ -219,7 +318,7 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    LaunchedEffect(activeUrl, reloadNonce) {
+    LaunchedEffect(activeUrl, reloadNonce, exoPlayer) {
         errorMessage = null
         isBuffering = true
         showOsd = true
@@ -240,12 +339,20 @@ fun FullscreenPlayerOverlay(
 
     LaunchedEffect(osdTick, showOsd) {
         if (showOsd && errorMessage == null) {
-            delay(4_500L)
+            delay(6_500L)
             showOsd = false
+            runCatching { rootFocusRequester.requestFocus() }
         }
     }
 
-    LaunchedEffect(target) {
+    LaunchedEffect(showOsd) {
+        if (showOsd && errorMessage == null) {
+            delay(80L)
+            runCatching { firstOsdFocus.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(target, exoPlayer) {
         var tick = 0
         while (true) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -335,9 +442,66 @@ fun FullscreenPlayerOverlay(
             },
             update = { view ->
                 if (view.player !== exoPlayer) view.player = exoPlayer
+                view.subtitleView?.visibility = if (nativeCcEnabled) View.VISIBLE else View.GONE
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        // On-device AI / download caption overlay
+        val activeOverlayBanner = when {
+            aiCcEnabled && modelState is ModelDownloadState.Downloading -> {
+                val dl = modelState as ModelDownloadState.Downloading
+                "Downloading AI CC model… ${dl.progressPercent}%"
+            }
+            aiCcEnabled && modelState is ModelDownloadState.Error -> {
+                (modelState as ModelDownloadState.Error).message
+            }
+            aiCcEnabled && !aiStatusMessage.isNullOrBlank() -> aiStatusMessage
+            !ccNotice.isNullOrBlank() -> ccNotice
+            else -> null
+        }
+        val captionBottomPad = if (showOsd && errorMessage == null) 148.dp else 44.dp
+        if (activeOverlayBanner != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = captionBottomPad, start = 48.dp, end = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = activeOverlayBanner,
+                    color = TvColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else if (aiCcEnabled && aiCaptionLines.isNotEmpty()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = captionBottomPad, start = 64.dp, end = 64.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                aiCaptionLines.forEach { line ->
+                    Text(
+                        text = line,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 24.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
 
         if (isBuffering && errorMessage == null) {
             Column(
@@ -371,6 +535,38 @@ fun FullscreenPlayerOverlay(
                     PlayerPillButton("Retry", primary = true) { reloadNonce++ }
                     if (target is FullscreenPlaybackTarget.CatchUp) {
                         PlayerPillButton("Go Live") { onGoLive(target.channel) }
+                    }
+                    PlayerPillButton(
+                        label = if (nativeCcEnabled) "CC: ON" else "CC",
+                        accent = nativeCcEnabled,
+                        modifier = Modifier.focusRequester(firstOsdFocus)
+                    ) {
+                        if (!nativeCcEnabled && !hasNativeCaptions) {
+                            ccNotice = "No embedded CC on this stream — try AI CC"
+                        } else {
+                            nativeCcEnabled = !nativeCcEnabled
+                            if (nativeCcEnabled) aiCcEnabled = false
+                        }
+                        osdTick++
+                    }
+                    PlayerPillButton(
+                        label = if (aiCcEnabled) {
+                            when (val ms = modelState) {
+                                is ModelDownloadState.Downloading -> "AI CC ${ms.progressPercent}%"
+                                else -> "AI CC: ON"
+                            }
+                        } else "AI CC",
+                        accent = aiCcEnabled
+                    ) {
+                        val turningOn = !aiCcEnabled
+                        aiCcEnabled = turningOn
+                        if (turningOn) {
+                            nativeCcEnabled = false
+                            if (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error) {
+                                scope.launch { modelManager.downloadModels() }
+                            }
+                        }
+                        osdTick++
                     }
                     PlayerPillButton(
                         label = if (bufferProfile == BufferProfile.TRAVEL_HIGH) "Buffer: Travel" else "Buffer: Fast",
@@ -422,6 +618,38 @@ fun FullscreenPlayerOverlay(
                             }
                         }
                         is FullscreenPlaybackTarget.Movie -> Unit
+                    }
+                    PlayerPillButton(
+                        label = if (nativeCcEnabled) "CC: ON" else "CC",
+                        accent = nativeCcEnabled,
+                        modifier = Modifier.focusRequester(firstOsdFocus)
+                    ) {
+                        if (!nativeCcEnabled && !hasNativeCaptions) {
+                            ccNotice = "No embedded CC on this stream — try AI CC"
+                        } else {
+                            nativeCcEnabled = !nativeCcEnabled
+                            if (nativeCcEnabled) aiCcEnabled = false
+                        }
+                        osdTick++
+                    }
+                    PlayerPillButton(
+                        label = if (aiCcEnabled) {
+                            when (val ms = modelState) {
+                                is ModelDownloadState.Downloading -> "AI CC ${ms.progressPercent}%"
+                                else -> "AI CC: ON"
+                            }
+                        } else "AI CC",
+                        accent = aiCcEnabled
+                    ) {
+                        val turningOn = !aiCcEnabled
+                        aiCcEnabled = turningOn
+                        if (turningOn) {
+                            nativeCcEnabled = false
+                            if (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error) {
+                                scope.launch { modelManager.downloadModels() }
+                            }
+                        }
+                        osdTick++
                     }
                     PlayerPillButton(
                         label = if (bufferProfile == BufferProfile.TRAVEL_HIGH) "Buffer: Travel" else "Buffer: Fast",
@@ -575,10 +803,12 @@ private fun PlayerPillButton(
     label: String,
     primary: Boolean = false,
     accent: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Button(
         onClick = onClick,
+        modifier = modifier,
         colors = ButtonDefaults.colors(
             containerColor = when {
                 primary -> TvColors.HuluGreen
