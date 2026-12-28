@@ -251,6 +251,22 @@ object XtreamDemoDataProvider {
             endTimeMs = endMs + 60 * 60_000L,
             hasArchive = false
         )
+        val upcoming2 = EpgProgram(
+            id = "${id}_up2",
+            title = "Prime Showcase: $name",
+            description = "Featured evening programming live on $name.",
+            startTimeMs = next.endTimeMs,
+            endTimeMs = next.endTimeMs + 90 * 60_000L,
+            hasArchive = false
+        )
+        val upcoming3 = EpgProgram(
+            id = "${id}_up3",
+            title = "Late Edition",
+            description = "Overnight coverage and encore highlights on $name.",
+            startTimeMs = upcoming2.endTimeMs,
+            endTimeMs = upcoming2.endTimeMs + 60 * 60_000L,
+            hasArchive = false
+        )
         val past1 = EpgProgram(
             id = "${id}_past1",
             title = "Earlier Broadcast",
@@ -276,7 +292,8 @@ object XtreamDemoDataProvider {
             catchUpDays = 3,
             currentProgram = current,
             nextProgram = next,
-            catchUpPrograms = listOf(current, past1, past2)
+            catchUpPrograms = listOf(current, past1, past2),
+            guidePrograms = listOf(past2, past1, current, next, upcoming2, upcoming3)
         )
     }
 }

@@ -79,12 +79,14 @@ class XtreamApiTest {
         val titleLive = Base64.getEncoder().encodeToString("Live Match".toByteArray())
         val descLive = Base64.getEncoder().encodeToString("In progress now".toByteArray())
         val titlePast = Base64.getEncoder().encodeToString("Pregame Show".toByteArray())
+        val titleNext = Base64.getEncoder().encodeToString("Postgame Wrap".toByteArray())
 
         server.enqueue(
             MockResponse().setBody(
                 """{"epg_listings":[
                     {"id":"p1","title":"$titlePast","start":"2025-12-27 13:00:00","end":"2025-12-27 14:00:00","start_timestamp":"${nowSec - 5400}","stop_timestamp":"${nowSec - 1800}","has_archive":1},
-                    {"id":"p2","title":"$titleLive","description":"$descLive","start":"2025-12-27 14:00:00","end":"2025-12-27 15:00:00","start_timestamp":"${nowSec - 1800}","stop_timestamp":"${nowSec + 1800}","has_archive":"1"}
+                    {"id":"p2","title":"$titleLive","description":"$descLive","start":"2025-12-27 14:00:00","end":"2025-12-27 15:00:00","start_timestamp":"${nowSec - 1800}","stop_timestamp":"${nowSec + 1800}","has_archive":"1"},
+                    {"id":"p3","title":"$titleNext","start":"2025-12-27 15:00:00","end":"2025-12-27 16:00:00","start_timestamp":"${nowSec + 1800}","stop_timestamp":"${nowSec + 5400}","has_archive":0}
                 ]}"""
             )
         )
@@ -101,8 +103,10 @@ class XtreamApiTest {
         assertNotNull(epg.currentProgram)
         assertEquals("Live Match", epg.currentProgram?.title)
         assertEquals("In progress now", epg.currentProgram?.description)
+        assertEquals("Postgame Wrap", epg.nextProgram?.title)
         assertEquals(2, epg.catchUpPrograms.size)
         assertEquals("Live Match", epg.catchUpPrograms.first().title)
+        assertEquals(listOf("Pregame Show", "Live Match", "Postgame Wrap"), epg.allPrograms.map { it.title })
     }
 
     @Test

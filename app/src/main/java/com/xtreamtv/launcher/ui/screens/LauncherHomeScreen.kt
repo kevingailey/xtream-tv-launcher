@@ -44,6 +44,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.apps.AppArtwork
+import com.xtreamtv.launcher.data.model.EpgProgram
 import com.xtreamtv.launcher.data.model.HomeNavSection
 import com.xtreamtv.launcher.data.model.HomeRowKind
 import com.xtreamtv.launcher.data.model.LiveChannel
@@ -83,6 +84,9 @@ fun LauncherHomeScreen(
     onChannelClick: (LiveChannel, List<LiveChannel>) -> Unit,
     onRestartShow: (LiveChannel) -> Unit,
     onOpenCatchUp: (LiveChannel) -> Unit,
+    onPlayCatchUpProgram: (LiveChannel, EpgProgram) -> Unit,
+    onHydrateGuideChannels: (List<LiveChannel>) -> Unit,
+    onShowBanner: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onMovieFocused: (VodMovie) -> Unit,
     onMovieClick: (VodMovie) -> Unit,
@@ -104,6 +108,7 @@ fun LauncherHomeScreen(
     val scope = rememberCoroutineScope()
     var initialFocusRequested by remember { mutableStateOf(false) }
     var isLiveVideoPlaying by remember { mutableStateOf(false) }
+    var liveTvUseGridView by remember { mutableStateOf(false) }
 
     val noOverlayOpen = state.detailsOverlay == null &&
         state.catchUpOverlay == null &&
@@ -281,16 +286,36 @@ fun LauncherHomeScreen(
                 }
 
                 HomeNavSection.LIVE_TV -> {
-                    LiveTvBrowserPane(
-                        channels = state.filteredLiveChannels,
-                        categories = state.liveCategories,
-                        selectedCategoryId = state.selectedLiveCategoryId,
-                        favoriteIds = state.settings.favoriteChannelIds,
-                        onSelectCategory = onSelectLiveCategory,
-                        onChannelFocused = onChannelFocused,
-                        onChannelClick = { ch -> onChannelClick(ch, state.filteredLiveChannels) },
-                        onOpenCatchUp = onOpenCatchUp
-                    )
+                    if (liveTvUseGridView) {
+                        LiveTvBrowserPane(
+                            channels = state.filteredLiveChannels,
+                            categories = state.liveCategories,
+                            selectedCategoryId = state.selectedLiveCategoryId,
+                            favoriteIds = state.settings.favoriteChannelIds,
+                            onSelectCategory = onSelectLiveCategory,
+                            onChannelFocused = onChannelFocused,
+                            onChannelClick = { ch -> onChannelClick(ch, state.filteredLiveChannels) },
+                            onOpenCatchUp = onOpenCatchUp,
+                            onSwitchToGuideView = { liveTvUseGridView = false }
+                        )
+                    } else {
+                        LiveTvGuidePane(
+                            channels = state.filteredLiveChannels,
+                            categories = state.liveCategories,
+                            selectedCategoryId = state.selectedLiveCategoryId,
+                            favoriteIds = state.settings.favoriteChannelIds,
+                            onSelectCategory = onSelectLiveCategory,
+                            onChannelFocused = onChannelFocused,
+                            onWatchLive = { ch -> onChannelClick(ch, state.filteredLiveChannels) },
+                            onRestartShow = onRestartShow,
+                            onOpenCatchUp = onOpenCatchUp,
+                            onPlayCatchUpProgram = onPlayCatchUpProgram,
+                            onToggleFavorite = onToggleFavorite,
+                            onHydrateGuideChannels = onHydrateGuideChannels,
+                            onShowBanner = onShowBanner,
+                            onSwitchToGridView = { liveTvUseGridView = true }
+                        )
+                    }
                 }
 
                 HomeNavSection.MOVIES -> {
@@ -389,14 +414,21 @@ private fun LiveTvBrowserPane(
     onSelectCategory: (String) -> Unit,
     onChannelFocused: (LiveChannel) -> Unit,
     onChannelClick: (LiveChannel) -> Unit,
-    onOpenCatchUp: (LiveChannel) -> Unit
+    onOpenCatchUp: (LiveChannel) -> Unit,
+    onSwitchToGuideView: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(start = 28.dp, end = 28.dp, top = 22.dp)
     ) {
-        Text("Live TV", color = TvColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Live TV", color = TvColors.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+            CategoryFilterPill("Switch to Guide", selected = false, onClick = onSwitchToGuideView)
+        }
         Spacer(Modifier.height(10.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item {

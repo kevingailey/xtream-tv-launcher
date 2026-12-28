@@ -81,6 +81,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
     private val epgCache = mutableMapOf<String, Pair<Long, ChannelEpgData>>()
+    private val epgInFlightIds = mutableSetOf<String>()
     private val epgSemaphore = Semaphore(4)
 
     private var dwellPreviewJob: Job? = null
@@ -435,6 +436,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             currentProgram = epgData.currentProgram,
             nextProgram = epgData.nextProgram,
             catchUpPrograms = epgData.catchUpPrograms,
+            guidePrograms = epgData.allPrograms,
             hasCatchUp = channel.hasCatchUp || epgData.catchUpPrograms.any { it.hasArchive }
         )
         applyUpdatedChannel(updated)
@@ -464,13 +466,40 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun hydrateGuideChannels(channels: List<LiveChannel>) {
+        val state = _uiState.value
+        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) return
+        val nowMs = System.currentTimeMillis()
+        val toFetch = channels.filter { ch ->
+            val cached = epgCache[ch.streamId]
+            val isFresh = cached != null && (nowMs - cached.first) < EPG_CACHE_TTL_MS
+            !isFresh && ch.streamId !in epgInFlightIds
+        }
+        toFetch.forEach { ch ->
+            epgInFlightIds.add(ch.streamId)
+            viewModelScope.launch {
+                try {
+                    hydrateChannelEpg(ch, forceRefresh = false)
+                } finally {
+                    epgInFlightIds.remove(ch.streamId)
+                }
+            }
+        }
+    }
+
     fun selectNavSection(section: HomeNavSection) {
         cancelLivePreview()
         _uiState.update { it.copy(activeSection = section) }
+        if (section == HomeNavSection.LIVE_TV) {
+            hydrateGuideChannels(_uiState.value.filteredLiveChannels.take(12))
+        }
     }
 
     fun selectLiveCategory(categoryId: String) {
         _uiState.update { it.copy(selectedLiveCategoryId = categoryId) }
+        if (_uiState.value.activeSection == HomeNavSection.LIVE_TV) {
+            hydrateGuideChannels(_uiState.value.filteredLiveChannels.take(12))
+        }
     }
 
     fun selectVodCategory(categoryId: String) {
@@ -1085,6 +1114,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (!ok) {
             showTemporaryBanner("Open Settings > Apps > Default apps > Home app to set as default.")
         }
+    }
+
+    fun showBannerMessage(message: String) {
+        showTemporaryBanner(message)
     }
 
     fun dismissBanner() {

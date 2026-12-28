@@ -61,7 +61,8 @@ data class LiveChannel(
     val streamUrlTs: String = "",
     val currentProgram: EpgProgram? = null,
     val nextProgram: EpgProgram? = null,
-    val catchUpPrograms: List<EpgProgram> = emptyList()
+    val catchUpPrograms: List<EpgProgram> = emptyList(),
+    val guidePrograms: List<EpgProgram> = emptyList()
 )
 
 enum class MediaCategoryKind {
@@ -269,7 +270,8 @@ data class ConnectionTestResult(
 data class ChannelEpgData(
     val currentProgram: EpgProgram? = null,
     val nextProgram: EpgProgram? = null,
-    val catchUpPrograms: List<EpgProgram> = emptyList()
+    val catchUpPrograms: List<EpgProgram> = emptyList(),
+    val allPrograms: List<EpgProgram> = emptyList()
 )
 
 data class XtreamCatalogPayload(

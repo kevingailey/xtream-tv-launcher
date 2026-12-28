@@ -264,7 +264,7 @@ class XtreamApi(
             fetchStream(fullTableUrl) { parseEpgStream(it, serverTimezone, catchUpDays, nowMs) }
         }.getOrNull()
 
-        if (fullResult != null && (fullResult.currentProgram != null || fullResult.catchUpPrograms.isNotEmpty())) {
+        if (fullResult != null && (fullResult.currentProgram != null || fullResult.catchUpPrograms.isNotEmpty() || fullResult.allPrograms.isNotEmpty())) {
             return@withContext fullResult
         }
 
@@ -449,7 +449,8 @@ class XtreamApi(
         return ChannelEpgData(
             currentProgram = current,
             nextProgram = next,
-            catchUpPrograms = catchUp
+            catchUpPrograms = catchUp,
+            allPrograms = programs
         )
     }
 
