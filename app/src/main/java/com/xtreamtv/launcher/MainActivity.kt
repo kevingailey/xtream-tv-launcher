@@ -29,6 +29,7 @@ import com.xtreamtv.launcher.ui.screens.LauncherHomeScreen
 import com.xtreamtv.launcher.ui.screens.MediaDetailsOverlay
 import com.xtreamtv.launcher.ui.screens.SettingsOverlay
 import com.xtreamtv.launcher.ui.screens.TailscaleOverlay
+import com.xtreamtv.launcher.ui.screens.WifiOverlay
 import com.xtreamtv.launcher.ui.theme.XtreamTvLauncherTheme
 
 class MainActivity : ComponentActivity() {
@@ -112,6 +113,7 @@ class MainActivity : ComponentActivity() {
                         onHistoryClick = viewModel::resumeHistoryItem,
                         onAppFocused = viewModel::onAppFocused,
                         onAppClick = viewModel::launchApp,
+                        onOpenWifi = viewModel::openWifiOverlay,
                         onOpenTailscale = viewModel::openTailscaleOverlay,
                         onOpenCustomizeRows = viewModel::openCustomizeRows,
                         onOpenSettings = viewModel::openSettings,
@@ -147,6 +149,18 @@ class MainActivity : ComponentActivity() {
                             onPlayNextEpisode = { s, ep, list -> viewModel.playEpisode(s, ep, list, resumeOverrideMs = 0L) },
                             onProgressUpdate = viewModel::onPlaybackProgress,
                             onClose = viewModel::closeFullscreenPlayer
+                        )
+                    }
+
+                    if (uiState.isWifiOverlayOpen) {
+                        WifiOverlay(
+                            wifiState = uiState.wifiState,
+                            onScan = viewModel::scanWifiNetworks,
+                            onPermissionGranted = viewModel::scanWifiNetworks,
+                            onConnect = viewModel::connectToWifi,
+                            onForget = viewModel::forgetWifiNetwork,
+                            onOpenSystemWifi = viewModel::openSystemWifiSettings,
+                            onClose = viewModel::closeWifiOverlay
                         )
                     }
 

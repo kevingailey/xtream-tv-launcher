@@ -97,6 +97,7 @@ fun LauncherHomeScreen(
     onHistoryClick: (WatchHistoryItem) -> Unit,
     onAppFocused: (TvAppInfo) -> Unit,
     onAppClick: (TvAppInfo) -> Unit,
+    onOpenWifi: () -> Unit,
     onOpenTailscale: () -> Unit,
     onOpenCustomizeRows: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -115,7 +116,8 @@ fun LauncherHomeScreen(
         state.fullscreenPlayback == null &&
         !state.isSettingsOpen &&
         !state.isCustomizeRowsOpen &&
-        !state.isTailscaleOverlayOpen
+        !state.isTailscaleOverlayOpen &&
+        !state.isWifiOverlayOpen
 
     LaunchedEffect(state.liveChannels.isNotEmpty()) {
         if (!initialFocusRequested && state.liveChannels.isNotEmpty() && noOverlayOpen) {
@@ -144,7 +146,9 @@ fun LauncherHomeScreen(
         HuluNavRail(
             activeSection = state.activeSection,
             tailscaleStatus = state.embeddedTailscaleState.status,
+            isWifiConnected = state.wifiState.status.isConnected,
             onSelectSection = onSelectSection,
+            onOpenWifi = onOpenWifi,
             onOpenTailscale = onOpenTailscale,
             onOpenCustomizeRows = onOpenCustomizeRows,
             onOpenSettings = onOpenSettings

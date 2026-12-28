@@ -29,6 +29,8 @@ import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.model.WatchHistoryItem
 import com.xtreamtv.launcher.data.model.WatchHistoryKind
 import com.xtreamtv.launcher.data.model.XtreamCatalogPayload
+import com.xtreamtv.launcher.data.network.WifiNetworkManager
+import com.xtreamtv.launcher.data.network.WifiSecurityType
 import com.xtreamtv.launcher.data.settings.SettingsRepository
 import com.xtreamtv.launcher.data.settings.WatchHistoryReducer
 import com.xtreamtv.launcher.data.settings.WatchHistoryRepository
@@ -72,6 +74,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val appsRepository = InstalledAppsRepository(application)
     private val api = XtreamApi()
     private val embeddedTailscale = EmbeddedTailscaleManager.forContext(application)
+    private val wifiManager = WifiNetworkManager(application)
     private val webSettingsServer = LocalWebSettingsServer(
         settingsStore = settingsRepository,
         snapshotProvider = ::buildWebSettingsSnapshot,
@@ -111,6 +114,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     init {
         embeddedTailscale.refreshSavedStateFlag()
         startWebSettingsServer()
+        refreshWifi()
         loadInstalledApps()
         observeWatchHistory()
         observeEmbeddedTailscale()
@@ -204,6 +208,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
         val screenLabel = when {
             state.isSettingsOpen -> "Settings"
+            state.isWifiOverlayOpen -> "Wi-Fi"
             state.isTailscaleOverlayOpen -> "Tailscale"
             state.isCustomizeRowsOpen -> "Customize Rows"
             state.catchUpOverlay != null -> "Catch-Up Guide"
@@ -311,6 +316,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         closeSettings()
         closeCustomizeRows()
         closeTailscaleOverlay()
+        closeWifiOverlay()
     }
 
     private fun jumpToSection(section: HomeNavSection) {
@@ -415,6 +421,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             cancelLivePreview()
         } else {
             loadInstalledApps()
+            refreshWifi()
             val focused = _uiState.value.focusedTarget
             if (focused is FocusedTarget.Channel) {
                 scheduleLivePreview(focused.channel)
@@ -735,6 +742,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             state.isSettingsOpen ||
             state.isCustomizeRowsOpen ||
             state.isTailscaleOverlayOpen ||
+            state.isWifiOverlayOpen ||
             state.detailsOverlay != null ||
             state.catchUpOverlay != null ||
             state.fullscreenPlayback != null ||
@@ -758,6 +766,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 !latest.isSettingsOpen &&
                 !latest.isCustomizeRowsOpen &&
                 !latest.isTailscaleOverlayOpen &&
+                !latest.isWifiOverlayOpen &&
                 latest.detailsOverlay == null &&
                 latest.catchUpOverlay == null &&
                 latest.fullscreenPlayback == null &&
@@ -1179,7 +1188,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 isSettingsOpen = true,
                 isCustomizeRowsOpen = false,
-                isTailscaleOverlayOpen = false
+                isTailscaleOverlayOpen = false,
+                isWifiOverlayOpen = false
             )
         }
     }
@@ -1194,7 +1204,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 isCustomizeRowsOpen = true,
                 isSettingsOpen = false,
-                isTailscaleOverlayOpen = false
+                isTailscaleOverlayOpen = false,
+                isWifiOverlayOpen = false
             )
         }
     }
@@ -1209,7 +1220,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 isTailscaleOverlayOpen = true,
                 isSettingsOpen = false,
-                isCustomizeRowsOpen = false
+                isCustomizeRowsOpen = false,
+                isWifiOverlayOpen = false
             )
         }
         val tsStatus = embeddedTailscale.state.value.status
@@ -1220,6 +1232,98 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun closeTailscaleOverlay() {
         _uiState.update { it.copy(isTailscaleOverlayOpen = false) }
+    }
+
+    fun openWifiOverlay() {
+        cancelLivePreview()
+        _uiState.update {
+            it.copy(
+                isWifiOverlayOpen = true,
+                isSettingsOpen = false,
+                isCustomizeRowsOpen = false,
+                isTailscaleOverlayOpen = false
+            )
+        }
+        refreshWifi()
+    }
+
+    fun closeWifiOverlay() {
+        _uiState.update {
+            it.copy(
+                isWifiOverlayOpen = false,
+                wifiState = it.wifiState.copy(statusMessage = null, errorMessage = null)
+            )
+        }
+    }
+
+    fun refreshWifi() {
+        viewModelScope.launch {
+            val fresh = wifiManager.refreshState()
+            _uiState.update { state ->
+                state.copy(
+                    wifiState = fresh.copy(
+                        statusMessage = state.wifiState.statusMessage,
+                        errorMessage = state.wifiState.errorMessage
+                    )
+                )
+            }
+            refreshWebSettingsUrl()
+        }
+    }
+
+    fun scanWifiNetworks() {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(wifiState = it.wifiState.copy(isScanning = true, statusMessage = null, errorMessage = null))
+            }
+            val fresh = wifiManager.triggerScan()
+            _uiState.update {
+                it.copy(wifiState = fresh.copy(isScanning = false))
+            }
+        }
+    }
+
+    fun connectToWifi(ssid: String, security: WifiSecurityType, passphrase: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(wifiState = it.wifiState.copy(isConnecting = true, statusMessage = null, errorMessage = null))
+            }
+            val result = wifiManager.connectToNetwork(ssid, security, passphrase)
+            result.onSuccess { msg ->
+                _uiState.update {
+                    it.copy(wifiState = it.wifiState.copy(isConnecting = false, statusMessage = msg, errorMessage = null))
+                }
+                delay(3_000L)
+                val fresh = wifiManager.refreshState()
+                _uiState.update { it.copy(wifiState = fresh.copy(statusMessage = null)) }
+                refreshWebSettingsUrl()
+                refreshCatalog(showLoading = false)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(wifiState = it.wifiState.copy(isConnecting = false, errorMessage = err.message ?: "Failed to connect"))
+                }
+            }
+        }
+    }
+
+    fun forgetWifiNetwork(networkId: Int) {
+        viewModelScope.launch {
+            val result = wifiManager.forgetSavedNetwork(networkId)
+            result.onSuccess { msg ->
+                val fresh = wifiManager.refreshState()
+                _uiState.update { it.copy(wifiState = fresh.copy(statusMessage = msg)) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(wifiState = it.wifiState.copy(errorMessage = err.message ?: "Failed to forget network"))
+                }
+            }
+        }
+    }
+
+    fun openSystemWifiSettings() {
+        if (!wifiManager.openSystemWifiSettings()) {
+            showTemporaryBanner("Could not open system Wi-Fi settings.")
+        }
     }
 
     fun connectEmbeddedTailscale() = embeddedTailscale.start()

@@ -26,6 +26,8 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VpnLock
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,7 +58,9 @@ import com.xtreamtv.launcher.ui.theme.TvColors
 fun HuluNavRail(
     activeSection: HomeNavSection,
     tailscaleStatus: EmbeddedTailscaleStatus,
+    isWifiConnected: Boolean,
     onSelectSection: (HomeNavSection) -> Unit,
+    onOpenWifi: () -> Unit,
     onOpenTailscale: () -> Unit,
     onOpenCustomizeRows: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -77,12 +81,12 @@ fun HuluNavRail(
             .width(railWidth)
             .background(TvColors.RailBackground.copy(alpha = 0.96f))
             .onFocusChanged { state -> hasFocusWithin = state.hasFocus }
-            .padding(vertical = 20.dp, horizontal = 10.dp)
+            .padding(vertical = 14.dp, horizontal = 10.dp)
     ) {
         // Brand badge
         Column(
             horizontalAlignment = if (hasFocusWithin) Alignment.Start else Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -118,7 +122,7 @@ fun HuluNavRail(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
             NavRailItem(
                 icon = Icons.Rounded.Home,
@@ -164,7 +168,15 @@ fun HuluNavRail(
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            NavRailItem(
+                icon = if (isWifiConnected) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                label = "Wi-Fi",
+                selected = false,
+                expanded = hasFocusWithin,
+                statusDotColor = if (isWifiConnected) TvColors.Accent else TvColors.ErrorRed,
+                onClick = onOpenWifi
+            )
             val dotColor = when (tailscaleStatus) {
                 EmbeddedTailscaleStatus.RUNNING -> TvColors.HuluGreen
                 EmbeddedTailscaleStatus.STARTING,
@@ -220,7 +232,7 @@ private fun NavRailItem(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
         modifier = Modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .height(38.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

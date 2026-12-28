@@ -15,6 +15,7 @@ import com.xtreamtv.launcher.data.model.VodMovie
 import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.model.WatchHistoryItem
 import com.xtreamtv.launcher.data.model.XtreamAccountInfo
+import com.xtreamtv.launcher.data.network.WifiUiState
 
 sealed interface ConnectionState {
     data object Unconfigured : ConnectionState
@@ -72,6 +73,8 @@ data class LauncherUiState(
     val isSettingsOpen: Boolean = false,
     val isCustomizeRowsOpen: Boolean = false,
     val isTailscaleOverlayOpen: Boolean = false,
+    val isWifiOverlayOpen: Boolean = false,
+    val wifiState: WifiUiState = WifiUiState(),
     val embeddedTailscaleState: EmbeddedTailscaleState = EmbeddedTailscaleState(),
     val webSettingsUrl: String = "",
     val isRefreshing: Boolean = false,
