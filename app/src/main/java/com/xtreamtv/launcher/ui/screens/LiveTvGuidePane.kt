@@ -52,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +66,7 @@ import androidx.tv.material3.LocalContentColor as TvLocalContentColor
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.xtreamtv.launcher.data.model.EpgProgram
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.MediaCategory
@@ -649,8 +651,16 @@ private fun GuideChannelCell(
                 .background(TvColors.Background)
         ) {
             if (!channel.logoUrl.isNullOrBlank()) {
+                val ctx = LocalContext.current
+                val req = remember(channel.logoUrl) {
+                    ImageRequest.Builder(ctx)
+                        .data(channel.logoUrl)
+                        .size(72, 72)
+                        .crossfade(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = channel.logoUrl,
+                    model = req,
                     contentDescription = channel.name,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier

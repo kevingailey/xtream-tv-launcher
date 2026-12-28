@@ -71,6 +71,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.LocalContentColor as TvLocalContentColor
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.model.VodMovie
@@ -90,9 +91,6 @@ fun HeroBackdropLayer(
     onLivePreviewStateChanged: (isPlaying: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
     val previewUrl = remember(activePreviewChannel, streamFormat) {
         activePreviewChannel?.let { channel ->
             when (streamFormat) {
@@ -102,76 +100,10 @@ fun HeroBackdropLayer(
         }
     }
 
-    var isFirstFrameRendered by remember { mutableStateOf(false) }
-
-    val exoPlayer = remember(context) {
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(XtreamApi.USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(10_000)
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .build()
-            .apply {
-                repeatMode = Player.REPEAT_MODE_OFF
-            }
-    }
+    var isFirstFrameRendered by remember(previewUrl) { mutableStateOf(false) }
 
     LaunchedEffect(previewUrl, isFirstFrameRendered) {
         onLivePreviewStateChanged(previewUrl != null && isFirstFrameRendered)
-    }
-
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onRenderedFirstFrame() {
-                isFirstFrameRendered = true
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                isFirstFrameRendered = false
-            }
-        }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, exoPlayer) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                exoPlayer.stop()
-                exoPlayer.clearMediaItems()
-                isFirstFrameRendered = false
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    LaunchedEffect(mutePreview, exoPlayer) {
-        exoPlayer.volume = if (mutePreview) 0f else 1f
-    }
-
-    LaunchedEffect(previewUrl, streamFormat) {
-        isFirstFrameRendered = false
-        if (previewUrl == null) {
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
-        } else {
-            val builder = MediaItem.Builder().setUri(previewUrl)
-            if (streamFormat == StreamFormat.HLS || previewUrl.endsWith(".m3u8", ignoreCase = true)) {
-                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            }
-            exoPlayer.volume = if (mutePreview) 0f else 1f
-            exoPlayer.setMediaItem(builder.build())
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        }
     }
 
     val videoAlpha by animateFloatAsState(
@@ -199,8 +131,16 @@ fun HeroBackdropLayer(
             )
     ) {
         if (!heroImageUrl.isNullOrBlank()) {
+            val ctx = LocalContext.current
+            val heroReq = remember(heroImageUrl) {
+                ImageRequest.Builder(ctx)
+                    .data(heroImageUrl)
+                    .size(960, 540)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = heroImageUrl,
+                model = heroReq,
                 contentDescription = null,
                 contentScale = if (focusedTarget is FocusedTarget.Channel) ContentScale.Fit else ContentScale.Crop,
                 modifier = Modifier
@@ -211,23 +151,14 @@ fun HeroBackdropLayer(
         }
 
         if (previewUrl != null) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        player = exoPlayer
-                    }
-                },
-                update = { view ->
-                    if (view.player !== exoPlayer) {
-                        view.player = exoPlayer
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(videoAlpha)
+            HeroPreviewVideoSurface(
+                previewUrl = previewUrl,
+                streamFormat = streamFormat,
+                mutePreview = mutePreview,
+                videoAlpha = videoAlpha,
+                onFirstFrame = { isFirstFrameRendered = true },
+                onError = { isFirstFrameRendered = false },
+                modifier = Modifier.fillMaxSize()
             )
         }
 
@@ -257,6 +188,95 @@ fun HeroBackdropLayer(
                 )
         )
     }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun HeroPreviewVideoSurface(
+    previewUrl: String,
+    streamFormat: StreamFormat,
+    mutePreview: Boolean,
+    videoAlpha: Float,
+    onFirstFrame: () -> Unit,
+    onError: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val exoPlayer = remember(context) {
+        val dataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(XtreamApi.USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(10_000)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() = onFirstFrame()
+            override fun onPlayerError(error: PlaybackException) = onError()
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                onError()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(mutePreview, exoPlayer) {
+        exoPlayer.volume = if (mutePreview) 0f else 1f
+    }
+
+    LaunchedEffect(previewUrl, streamFormat, exoPlayer) {
+        val builder = MediaItem.Builder().setUri(previewUrl)
+        if (streamFormat == StreamFormat.HLS || previewUrl.endsWith(".m3u8", ignoreCase = true)) {
+            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        exoPlayer.volume = if (mutePreview) 0f else 1f
+        exoPlayer.setMediaItem(builder.build())
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                player = exoPlayer
+            }
+        },
+        update = { view ->
+            if (view.player !== exoPlayer) {
+                view.player = exoPlayer
+            }
+        },
+        modifier = modifier.alpha(videoAlpha)
+    )
 }
 
 @kotlin.OptIn(ExperimentalTvMaterial3Api::class)

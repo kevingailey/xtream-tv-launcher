@@ -19,6 +19,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.Coil
 import coil.ImageLoader
+import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.xtreamtv.launcher.ui.LauncherViewModel
 import com.xtreamtv.launcher.ui.RemoteUiEvent
@@ -43,9 +44,17 @@ class MainActivity : ComponentActivity() {
         Coil.setImageLoader(
             ImageLoader.Builder(applicationContext)
                 .allowRgb565(true)
+                .crossfade(false)
+                .respectCacheHeaders(false)
                 .memoryCache {
                     MemoryCache.Builder(applicationContext)
-                        .maxSizePercent(0.15)
+                        .maxSizePercent(0.18)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(cacheDir.resolve("image_cache"))
+                        .maxSizeBytes(64L * 1024L * 1024L)
                         .build()
                 }
                 .build()

@@ -28,9 +28,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -188,14 +191,16 @@ fun LauncherHomeScreen(
                             onEnableDemoMode = onEnableDemoMode
                         )
 
+                        val visibleRows = remember(state.allRows) { state.visibleHomeRows }
+                        val firstRowId = visibleRows.firstOrNull()?.id
+
                         LazyColumn(
                             state = rowsListState,
                             verticalArrangement = Arrangement.spacedBy(20.dp),
                             contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 32.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            val firstRowId = state.visibleHomeRows.firstOrNull()?.id
-                            items(items = state.visibleHomeRows, key = { it.id }) { row ->
+                            items(items = visibleRows, key = { it.id }) { row ->
                                 Column(modifier = Modifier.focusGroup()) {
                                     Text(
                                         text = row.title,
@@ -294,27 +299,33 @@ fun LauncherHomeScreen(
                 }
 
                 HomeNavSection.LIVE_TV -> {
+                    val liveChannels = remember(
+                        state.selectedLiveCategoryId,
+                        state.liveChannels,
+                        state.channelsByCategoryId,
+                        state.settings.favoriteChannelIds
+                    ) { state.filteredLiveChannels }
                     if (liveTvUseGridView) {
                         LiveTvBrowserPane(
-                            channels = state.filteredLiveChannels,
+                            channels = liveChannels,
                             categories = state.liveCategories,
                             selectedCategoryId = state.selectedLiveCategoryId,
                             favoriteIds = state.settings.favoriteChannelIds,
                             onSelectCategory = onSelectLiveCategory,
                             onChannelFocused = onChannelFocused,
-                            onChannelClick = { ch -> onChannelClick(ch, state.filteredLiveChannels) },
+                            onChannelClick = { ch -> onChannelClick(ch, liveChannels) },
                             onOpenCatchUp = onOpenCatchUp,
                             onSwitchToGuideView = { liveTvUseGridView = false }
                         )
                     } else {
                         LiveTvGuidePane(
-                            channels = state.filteredLiveChannels,
+                            channels = liveChannels,
                             categories = state.liveCategories,
                             selectedCategoryId = state.selectedLiveCategoryId,
                             favoriteIds = state.settings.favoriteChannelIds,
                             onSelectCategory = onSelectLiveCategory,
                             onChannelFocused = onChannelFocused,
-                            onWatchLive = { ch -> onChannelClick(ch, state.filteredLiveChannels) },
+                            onWatchLive = { ch -> onChannelClick(ch, liveChannels) },
                             onRestartShow = onRestartShow,
                             onOpenCatchUp = onOpenCatchUp,
                             onPlayCatchUpProgram = onPlayCatchUpProgram,
@@ -327,8 +338,11 @@ fun LauncherHomeScreen(
                 }
 
                 HomeNavSection.MOVIES -> {
+                    val movies = remember(state.selectedVodCategoryId, state.vodMovies) {
+                        state.filteredVodMovies
+                    }
                     MoviesBrowserPane(
-                        movies = state.filteredVodMovies,
+                        movies = movies,
                         categories = state.vodCategories,
                         selectedCategoryId = state.selectedVodCategoryId,
                         onSelectCategory = onSelectVodCategory,
@@ -338,8 +352,11 @@ fun LauncherHomeScreen(
                 }
 
                 HomeNavSection.SERIES -> {
+                    val seriesList = remember(state.selectedSeriesCategoryId, state.vodSeries) {
+                        state.filteredVodSeries
+                    }
                     SeriesBrowserPane(
-                        seriesList = state.filteredVodSeries,
+                        seriesList = seriesList,
                         categories = state.seriesCategories,
                         selectedCategoryId = state.selectedSeriesCategoryId,
                         onSelectCategory = onSelectSeriesCategory,
@@ -584,19 +601,31 @@ private fun SearchBrowserPane(
     onSeriesFocused: (VodSeries) -> Unit,
     onSeriesClick: (VodSeries) -> Unit
 ) {
-    val q = query.trim().lowercase()
-    val matchingChannels = remember(q, channels) {
-        if (q.isEmpty()) channels.take(12)
-        else channels.filter { it.name.lowercase().contains(q) || (it.currentProgram?.title?.lowercase()?.contains(q) == true) }.take(20)
+    val searchResults by produceState(
+        initialValue = Triple(channels.take(12), movies.take(12), seriesList.take(12)),
+        key1 = query,
+        key2 = channels,
+        key3 = movies
+    ) {
+        val q = query.trim().lowercase()
+        if (q.isNotEmpty()) delay(180L)
+        value = withContext(Dispatchers.Default) {
+            if (q.isEmpty()) {
+                Triple(channels.take(12), movies.take(12), seriesList.take(12))
+            } else {
+                val ch = channels.filter {
+                    it.name.lowercase().contains(q) ||
+                        (it.currentProgram?.title?.lowercase()?.contains(q) == true)
+                }.take(20)
+                val mov = movies.filter { it.name.lowercase().contains(q) }.take(20)
+                val ser = seriesList.filter { it.name.lowercase().contains(q) }.take(20)
+                Triple(ch, mov, ser)
+            }
+        }
     }
-    val matchingMovies = remember(q, movies) {
-        if (q.isEmpty()) movies.take(12)
-        else movies.filter { it.name.lowercase().contains(q) }.take(20)
-    }
-    val matchingSeries = remember(q, seriesList) {
-        if (q.isEmpty()) seriesList.take(12)
-        else seriesList.filter { it.name.lowercase().contains(q) }.take(20)
-    }
+    val matchingChannels = searchResults.first
+    val matchingMovies = searchResults.second
+    val matchingSeries = searchResults.third
 
     Column(
         modifier = Modifier

@@ -28,6 +28,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,6 +39,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.xtreamtv.launcher.data.apps.AppArtwork
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.TvAppInfo
@@ -89,8 +91,16 @@ fun LiveChannelCard(
                     )
             ) {
                 if (!channel.logoUrl.isNullOrBlank()) {
+                    val ctx = LocalContext.current
+                    val req = remember(channel.logoUrl) {
+                        ImageRequest.Builder(ctx)
+                            .data(channel.logoUrl)
+                            .size(360, 200)
+                            .crossfade(false)
+                            .build()
+                    }
                     AsyncImage(
-                        model = channel.logoUrl,
+                        model = req,
                         contentDescription = channel.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -218,8 +228,16 @@ fun ContinueWatchingCard(
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 if (!item.imageUrl.isNullOrBlank()) {
+                    val ctx = LocalContext.current
+                    val req = remember(item.imageUrl) {
+                        ImageRequest.Builder(ctx)
+                            .data(item.imageUrl)
+                            .size(380, 214)
+                            .crossfade(false)
+                            .build()
+                    }
                     AsyncImage(
-                        model = item.imageUrl,
+                        model = req,
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -306,8 +324,16 @@ fun VodPosterCard(
                     )
             ) {
                 if (!posterUrl.isNullOrBlank()) {
+                    val ctx = LocalContext.current
+                    val req = remember(posterUrl) {
+                        ImageRequest.Builder(ctx)
+                            .data(posterUrl)
+                            .size(220, 330)
+                            .crossfade(false)
+                            .build()
+                    }
                     AsyncImage(
-                        model = posterUrl,
+                        model = req,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

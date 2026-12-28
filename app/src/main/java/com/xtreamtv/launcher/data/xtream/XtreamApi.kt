@@ -14,6 +14,8 @@ import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.model.XtreamAccountInfo
 import com.xtreamtv.launcher.data.model.XtreamCatalogPayload
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
@@ -38,6 +40,19 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+
+data class XtreamLiveCatalogPart(
+    val accountInfo: XtreamAccountInfo,
+    val liveCategories: List<MediaCategory>,
+    val liveChannels: List<LiveChannel>
+)
+
+data class XtreamVodCatalogPart(
+    val vodCategories: List<MediaCategory>,
+    val vodMovies: List<VodMovie>,
+    val seriesCategories: List<MediaCategory>,
+    val vodSeries: List<VodSeries>
+)
 
 @OptIn(ExperimentalSerializationApi::class)
 class XtreamApi(
@@ -106,140 +121,186 @@ class XtreamApi(
         }
     }
 
-    suspend fun fetchCatalog(
+    suspend fun fetchLiveCatalog(
         rawServerUrl: String,
         username: String,
         password: String
-    ): XtreamCatalogPayload = withContext(Dispatchers.IO) {
+    ): XtreamLiveCatalogPart = coroutineScope {
         val baseUrl = XtreamUrlBuilder.normalizeServerUrl(rawServerUrl)
         require(baseUrl.isNotBlank()) { "Xtream server URL is empty" }
         require(username.isNotBlank()) { "Xtream username is empty" }
         require(password.isNotBlank()) { "Xtream password is empty" }
 
-        val account = fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password)) {
-            parseAuthStream(it)
+        val account = withContext(Dispatchers.IO) {
+            fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password)) {
+                parseAuthStream(it)
+            }
         }
 
-        val liveCategories = runCatching {
-            fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_live_categories")) { stream ->
-                val list = mutableListOf<MediaCategory>()
-                streamJsonArray<CategoryDto>(stream) { dto ->
-                    val id = dto.categoryId.asText() ?: return@streamJsonArray
-                    val name = dto.categoryName.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
-                    list.add(MediaCategory(id = id, name = name, kind = MediaCategoryKind.LIVE))
+        val liveCategoriesDeferred = async(Dispatchers.IO) {
+            runCatching {
+                fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_live_categories")) { stream ->
+                    val list = mutableListOf<MediaCategory>()
+                    streamJsonArray<CategoryDto>(stream) { dto ->
+                        val id = dto.categoryId.asText() ?: return@streamJsonArray
+                        val name = dto.categoryName.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
+                        list.add(MediaCategory(id = id, name = name, kind = MediaCategoryKind.LIVE))
+                    }
+                    list
                 }
-                list
-            }
-        }.getOrDefault(emptyList())
-
-        val liveChannels = fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_live_streams")) { stream ->
-            val list = mutableListOf<LiveChannel>()
-            streamJsonArray<LiveStreamDto>(stream) { dto ->
-                val id = dto.streamId.asText() ?: return@streamJsonArray
-                val name = dto.name.asText()?.takeIf { it.isNotBlank() } ?: "Channel $id"
-                val num = dto.num.asText()?.takeIf { it.isNotBlank() } ?: id
-                val archiveFlag = dto.tvArchive.asInt() > 0
-                val archiveDays = dto.tvArchiveDuration.asInt()
-                list.add(
-                    LiveChannel(
-                        streamId = id,
-                        number = num,
-                        name = name,
-                        logoUrl = dto.streamIcon.asText()?.takeIf { it.startsWith("http") },
-                        categoryId = dto.categoryId.asText().orEmpty(),
-                        epgChannelId = dto.epgChannelId.asText()?.takeIf { it.isNotBlank() },
-                        hasCatchUp = archiveFlag || archiveDays > 0,
-                        catchUpDays = if (archiveDays > 0) archiveDays else if (archiveFlag) 1 else 0,
-                        streamUrlHls = XtreamUrlBuilder.liveUrl(baseUrl, username, password, id, StreamFormat.HLS),
-                        streamUrlTs = XtreamUrlBuilder.liveUrl(baseUrl, username, password, id, StreamFormat.MPEG_TS)
-                    )
-                )
-            }
-            list
+            }.getOrDefault(emptyList())
         }
 
-        val vodCategories = runCatching {
-            fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_vod_categories")) { stream ->
-                val list = mutableListOf<MediaCategory>()
-                streamJsonArray<CategoryDto>(stream) { dto ->
-                    val id = dto.categoryId.asText() ?: return@streamJsonArray
-                    val name = dto.categoryName.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
-                    list.add(MediaCategory(id = id, name = name, kind = MediaCategoryKind.VOD))
-                }
-                list
-            }
-        }.getOrDefault(emptyList())
-
-        val vodMovies = runCatching {
-            fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_vod_streams")) { stream ->
-                val list = mutableListOf<VodMovie>()
-                streamJsonArray<VodStreamDto>(stream) { dto ->
+        val liveChannelsDeferred = async(Dispatchers.IO) {
+            fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_live_streams")) { stream ->
+                val list = mutableListOf<LiveChannel>()
+                streamJsonArray<LiveStreamDto>(stream) { dto ->
                     val id = dto.streamId.asText() ?: return@streamJsonArray
-                    val name = dto.name.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
-                    val ext = dto.containerExtension.asText()?.takeIf { it.isNotBlank() } ?: "mp4"
+                    val name = dto.name.asText()?.takeIf { it.isNotBlank() } ?: "Channel $id"
+                    val num = dto.num.asText()?.takeIf { it.isNotBlank() } ?: id
+                    val archiveFlag = dto.tvArchive.asInt() > 0
+                    val archiveDays = dto.tvArchiveDuration.asInt()
                     list.add(
-                        VodMovie(
+                        LiveChannel(
                             streamId = id,
+                            number = num,
                             name = name,
+                            logoUrl = dto.streamIcon.asText()?.takeIf { it.startsWith("http") },
                             categoryId = dto.categoryId.asText().orEmpty(),
-                            posterUrl = dto.streamIcon.asText()?.takeIf { it.startsWith("http") },
-                            rating = dto.rating.asText()?.takeIf { it.isNotBlank() && it != "0" },
-                            addedEpochSec = dto.added.asLong(),
-                            containerExtension = ext
+                            epgChannelId = dto.epgChannelId.asText()?.takeIf { it.isNotBlank() },
+                            hasCatchUp = archiveFlag || archiveDays > 0,
+                            catchUpDays = if (archiveDays > 0) archiveDays else if (archiveFlag) 1 else 0,
+                            streamUrlHls = XtreamUrlBuilder.liveUrl(baseUrl, username, password, id, StreamFormat.HLS),
+                            streamUrlTs = XtreamUrlBuilder.liveUrl(baseUrl, username, password, id, StreamFormat.MPEG_TS)
                         )
                     )
-                }
-                list.sortedByDescending { it.addedEpochSec }
-            }
-        }.getOrDefault(emptyList())
-
-        val seriesCategories = runCatching {
-            fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_series_categories")) { stream ->
-                val list = mutableListOf<MediaCategory>()
-                streamJsonArray<CategoryDto>(stream) { dto ->
-                    val id = dto.categoryId.asText() ?: return@streamJsonArray
-                    val name = dto.categoryName.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
-                    list.add(MediaCategory(id = id, name = name, kind = MediaCategoryKind.SERIES))
                 }
                 list
             }
-        }.getOrDefault(emptyList())
+        }
 
-        val vodSeries = runCatching {
-            fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_series")) { stream ->
-                val list = mutableListOf<VodSeries>()
-                streamJsonArray<SeriesDto>(stream) { dto ->
-                    val id = dto.seriesId.asText() ?: return@streamJsonArray
-                    val name = dto.name.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
-                    val backdrop = extractFirstBackdrop(dto.backdropPath)
-                    list.add(
-                        VodSeries(
-                            seriesId = id,
-                            name = name,
-                            categoryId = dto.categoryId.asText().orEmpty(),
-                            posterUrl = dto.cover.asText()?.takeIf { it.startsWith("http") },
-                            backdropUrl = backdrop,
-                            rating = dto.rating.asText()?.takeIf { it.isNotBlank() && it != "0" },
-                            lastModifiedEpochSec = dto.lastModified.asLong(),
-                            plot = dto.plot.asText()?.takeIf { it.isNotBlank() },
-                            genre = dto.genre.asText()?.takeIf { it.isNotBlank() },
-                            cast = dto.cast.asText()?.takeIf { it.isNotBlank() },
-                            releaseDate = dto.releaseDate.asText()?.takeIf { it.isNotBlank() }
-                        )
-                    )
-                }
-                list.sortedByDescending { it.lastModifiedEpochSec }
-            }
-        }.getOrDefault(emptyList())
-
-        XtreamCatalogPayload(
+        XtreamLiveCatalogPart(
             accountInfo = account,
-            liveCategories = liveCategories,
-            liveChannels = liveChannels,
-            vodCategories = vodCategories,
-            vodMovies = vodMovies,
-            seriesCategories = seriesCategories,
-            vodSeries = vodSeries
+            liveCategories = liveCategoriesDeferred.await(),
+            liveChannels = liveChannelsDeferred.await()
+        )
+    }
+
+    suspend fun fetchVodCatalog(
+        rawServerUrl: String,
+        username: String,
+        password: String
+    ): XtreamVodCatalogPart = coroutineScope {
+        val baseUrl = XtreamUrlBuilder.normalizeServerUrl(rawServerUrl)
+        require(baseUrl.isNotBlank()) { "Xtream server URL is empty" }
+        require(username.isNotBlank()) { "Xtream username is empty" }
+        require(password.isNotBlank()) { "Xtream password is empty" }
+
+        val vodCategoriesDeferred = async(Dispatchers.IO) {
+            runCatching {
+                fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_vod_categories")) { stream ->
+                    val list = mutableListOf<MediaCategory>()
+                    streamJsonArray<CategoryDto>(stream) { dto ->
+                        val id = dto.categoryId.asText() ?: return@streamJsonArray
+                        val name = dto.categoryName.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
+                        list.add(MediaCategory(id = id, name = name, kind = MediaCategoryKind.VOD))
+                    }
+                    list
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        val vodMoviesDeferred = async(Dispatchers.IO) {
+            runCatching {
+                fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_vod_streams")) { stream ->
+                    val list = mutableListOf<VodMovie>()
+                    streamJsonArray<VodStreamDto>(stream) { dto ->
+                        val id = dto.streamId.asText() ?: return@streamJsonArray
+                        val name = dto.name.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
+                        val ext = dto.containerExtension.asText()?.takeIf { it.isNotBlank() } ?: "mp4"
+                        list.add(
+                            VodMovie(
+                                streamId = id,
+                                name = name,
+                                categoryId = dto.categoryId.asText().orEmpty(),
+                                posterUrl = dto.streamIcon.asText()?.takeIf { it.startsWith("http") },
+                                rating = dto.rating.asText()?.takeIf { it.isNotBlank() && it != "0" },
+                                addedEpochSec = dto.added.asLong(),
+                                containerExtension = ext
+                            )
+                        )
+                    }
+                    list.sortedByDescending { it.addedEpochSec }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        val seriesCategoriesDeferred = async(Dispatchers.IO) {
+            runCatching {
+                fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_series_categories")) { stream ->
+                    val list = mutableListOf<MediaCategory>()
+                    streamJsonArray<CategoryDto>(stream) { dto ->
+                        val id = dto.categoryId.asText() ?: return@streamJsonArray
+                        val name = dto.categoryName.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
+                        list.add(MediaCategory(id = id, name = name, kind = MediaCategoryKind.SERIES))
+                    }
+                    list
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        val vodSeriesDeferred = async(Dispatchers.IO) {
+            runCatching {
+                fetchStream(XtreamUrlBuilder.apiUrl(baseUrl, username, password, "get_series")) { stream ->
+                    val list = mutableListOf<VodSeries>()
+                    streamJsonArray<SeriesDto>(stream) { dto ->
+                        val id = dto.seriesId.asText() ?: return@streamJsonArray
+                        val name = dto.name.asText()?.takeIf { it.isNotBlank() } ?: return@streamJsonArray
+                        val backdrop = extractFirstBackdrop(dto.backdropPath)
+                        list.add(
+                            VodSeries(
+                                seriesId = id,
+                                name = name,
+                                categoryId = dto.categoryId.asText().orEmpty(),
+                                posterUrl = dto.cover.asText()?.takeIf { it.startsWith("http") },
+                                backdropUrl = backdrop,
+                                rating = dto.rating.asText()?.takeIf { it.isNotBlank() && it != "0" },
+                                lastModifiedEpochSec = dto.lastModified.asLong(),
+                                plot = dto.plot.asText()?.takeIf { it.isNotBlank() },
+                                genre = dto.genre.asText()?.takeIf { it.isNotBlank() },
+                                cast = dto.cast.asText()?.takeIf { it.isNotBlank() },
+                                releaseDate = dto.releaseDate.asText()?.takeIf { it.isNotBlank() }
+                            )
+                        )
+                    }
+                    list.sortedByDescending { it.lastModifiedEpochSec }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        XtreamVodCatalogPart(
+            vodCategories = vodCategoriesDeferred.await(),
+            vodMovies = vodMoviesDeferred.await(),
+            seriesCategories = seriesCategoriesDeferred.await(),
+            vodSeries = vodSeriesDeferred.await()
+        )
+    }
+
+    suspend fun fetchCatalog(
+        rawServerUrl: String,
+        username: String,
+        password: String
+    ): XtreamCatalogPayload = coroutineScope {
+        val livePart = fetchLiveCatalog(rawServerUrl, username, password)
+        val vodPart = fetchVodCatalog(rawServerUrl, username, password)
+        XtreamCatalogPayload(
+            accountInfo = livePart.accountInfo,
+            liveCategories = livePart.liveCategories,
+            liveChannels = livePart.liveChannels,
+            vodCategories = vodPart.vodCategories,
+            vodMovies = vodPart.vodMovies,
+            seriesCategories = vodPart.seriesCategories,
+            vodSeries = vodPart.vodSeries
         )
     }
 

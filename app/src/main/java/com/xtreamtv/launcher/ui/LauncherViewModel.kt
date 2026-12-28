@@ -47,6 +47,7 @@ import com.xtreamtv.launcher.data.web.RemoteCommand
 import com.xtreamtv.launcher.data.web.RemoteNowPlaying
 import com.xtreamtv.launcher.data.web.WebChannelSummary
 import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
+import com.xtreamtv.launcher.data.xtream.CatalogCacheRepository
 import com.xtreamtv.launcher.data.xtream.XtreamApi
 import com.xtreamtv.launcher.data.xtream.XtreamDemoDataProvider
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
@@ -79,6 +80,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val watchHistoryRepository = WatchHistoryRepository(application)
     private val appsRepository = InstalledAppsRepository(application)
     private val api = XtreamApi()
+    private val catalogCache = CatalogCacheRepository.forContext(application)
     private val embeddedTailscale = EmbeddedTailscaleManager.forContext(application)
     private val wifiManager = WifiNetworkManager(application)
     private val webSettingsServer = LocalWebSettingsServer(
@@ -113,10 +115,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private val epgCache = mutableMapOf<String, Pair<Long, ChannelEpgData>>()
     private val epgInFlightIds = mutableSetOf<String>()
+    private val pendingEpgUpdates = mutableMapOf<String, LiveChannel>()
     private val epgSemaphore = Semaphore(4)
 
     private var dwellPreviewJob: Job? = null
     private var refreshJob: Job? = null
+    private var epgFlushJob: Job? = null
     private var bannerAutoHideJob: Job? = null
     private var autoTuneJob: Job? = null
     private var travelFallbackJob: Job? = null
@@ -604,7 +608,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             cancelLivePreview()
         } else {
             loadInstalledApps()
-            refreshWifi()
+            refreshWifi(probePortal = false)
             val focused = _uiState.value.focusedTarget
             if (focused is FocusedTarget.Channel) {
                 scheduleLivePreview(focused.channel)
@@ -652,10 +656,26 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
+            if (_uiState.value.liveChannels.isEmpty()) {
+                val cached = catalogCache.load(settings.serverUrl, settings.username)
+                if (cached != null) {
+                    Log.i(
+                        TAG,
+                        "Loaded cached Xtream catalog: ${cached.liveChannels.size} live, ${cached.vodMovies.size} movies, ${cached.vodSeries.size} series"
+                    )
+                    applyCatalog(
+                        payload = cached,
+                        activeBaseUrl = XtreamUrlBuilder.normalizeServerUrl(settings.serverUrl),
+                        connectionState = ConnectionState.Connected(cached.accountInfo),
+                        settings = settings
+                    )
+                }
+            }
+
             _uiState.update {
                 it.copy(
                     isRefreshing = true,
-                    connectionState = if (showLoading) ConnectionState.Loading else it.connectionState
+                    connectionState = if (showLoading && it.liveChannels.isEmpty()) ConnectionState.Loading else it.connectionState
                 )
             }
 
@@ -667,28 +687,82 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update {
                     it.copy(
                         isRefreshing = false,
-                        connectionState = ConnectionState.Error(
-                            "Tailscale required to reach ${settings.serverUrl}. Open Tailscale from the left rail."
-                        )
+                        connectionState = if (it.liveChannels.isNotEmpty()) {
+                            it.connectionState
+                        } else {
+                            ConnectionState.Error(
+                                "Tailscale required to reach ${settings.serverUrl}. Open Tailscale from the left rail."
+                            )
+                        }
                     )
                 }
                 return@launch
             }
 
             runCatching {
-                api.fetchCatalog(baseUrl, settings.username, settings.password)
-            }.onSuccess { payload ->
-                Log.i(
-                    TAG,
-                    "Loaded Xtream catalog: ${payload.liveChannels.size} live, ${payload.vodMovies.size} movies, ${payload.vodSeries.size} series"
+                api.fetchLiveCatalog(baseUrl, settings.username, settings.password)
+            }.onSuccess { livePart ->
+                val currentState = _uiState.value
+                val stagedPayload = XtreamCatalogPayload(
+                    accountInfo = livePart.accountInfo,
+                    liveCategories = livePart.liveCategories,
+                    liveChannels = livePart.liveChannels,
+                    vodCategories = currentState.vodCategories,
+                    vodMovies = currentState.vodMovies,
+                    seriesCategories = currentState.seriesCategories,
+                    vodSeries = currentState.vodSeries
                 )
                 applyCatalog(
-                    payload = payload,
+                    payload = stagedPayload,
                     activeBaseUrl = baseUrl,
-                    connectionState = ConnectionState.Connected(payload.accountInfo),
+                    connectionState = ConnectionState.Connected(livePart.accountInfo),
                     settings = settings
                 )
-                prefetchInitialEpg(payload.liveChannels.take(12))
+                prefetchInitialEpg(livePart.liveChannels.take(12))
+
+                // Stage 2: fetch VOD movies & series in parallel in the background
+                runCatching {
+                    api.fetchVodCatalog(baseUrl, settings.username, settings.password)
+                }.onSuccess { vodPart ->
+                    val fullPayload = XtreamCatalogPayload(
+                        accountInfo = livePart.accountInfo,
+                        liveCategories = livePart.liveCategories,
+                        liveChannels = livePart.liveChannels,
+                        vodCategories = vodPart.vodCategories,
+                        vodMovies = vodPart.vodMovies,
+                        seriesCategories = vodPart.seriesCategories,
+                        vodSeries = vodPart.vodSeries
+                    )
+                    Log.i(
+                        TAG,
+                        "Loaded Xtream catalog: ${fullPayload.liveChannels.size} live, ${fullPayload.vodMovies.size} movies, ${fullPayload.vodSeries.size} series"
+                    )
+                    _uiState.update { latest ->
+                        val rows = rebuildRows(
+                            liveCategories = latest.liveCategories,
+                            channelsByCategoryId = latest.channelsByCategoryId,
+                            favoritesCount = latest.liveChannels.count { it.streamId in latest.settings.favoriteChannelIds },
+                            continueWatchingCount = latest.continueWatching.size,
+                            moviesCount = vodPart.vodMovies.size,
+                            seriesCount = vodPart.vodSeries.size,
+                            appsCount = latest.installedApps.size,
+                            settings = latest.settings
+                        )
+                        latest.copy(
+                            vodCategories = vodPart.vodCategories,
+                            vodMovies = vodPart.vodMovies,
+                            seriesCategories = vodPart.seriesCategories,
+                            vodSeries = vodPart.vodSeries,
+                            allRows = rows,
+                            isRefreshing = false
+                        )
+                    }
+                    catalogCache.save(settings.serverUrl, settings.username, fullPayload)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Xtream VOD fetch failed: ${err.message}", err)
+                    _uiState.update { it.copy(isRefreshing = false) }
+                }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 Log.w(TAG, "Xtream catalog fetch failed: ${err.message}", err)
@@ -844,23 +918,39 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             guidePrograms = epgData.allPrograms,
             hasCatchUp = channel.hasCatchUp || epgData.catchUpPrograms.any { it.hasArchive }
         )
-        applyUpdatedChannel(updated)
+        enqueueChannelEpgUpdate(updated, immediate = forceRefresh)
         return updated
     }
 
-    private fun applyUpdatedChannel(updated: LiveChannel) {
+    private fun enqueueChannelEpgUpdate(updated: LiveChannel, immediate: Boolean) {
+        pendingEpgUpdates[updated.streamId] = updated
+        if (immediate) {
+            epgFlushJob?.cancel()
+            flushPendingEpgUpdates()
+            return
+        }
+        if (epgFlushJob?.isActive == true) return
+        epgFlushJob = viewModelScope.launch {
+            delay(EPG_BATCH_FLUSH_MS)
+            flushPendingEpgUpdates()
+        }
+    }
+
+    private fun flushPendingEpgUpdates() {
+        if (pendingEpgUpdates.isEmpty()) return
+        val batch = pendingEpgUpdates.toMap()
+        pendingEpgUpdates.clear()
         _uiState.update { state ->
-            val updatedList = state.liveChannels.map { if (it.streamId == updated.streamId) updated else it }
+            val updatedList = state.liveChannels.map { ch -> batch[ch.streamId] ?: ch }
             val updatedGroups = updatedList.groupBy { it.categoryId }
-            val updatedFocus = if (state.focusedTarget is FocusedTarget.Channel &&
-                state.focusedTarget.channel.streamId == updated.streamId
-            ) {
-                FocusedTarget.Channel(updated)
+            val updatedFocus = if (state.focusedTarget is FocusedTarget.Channel) {
+                batch[state.focusedTarget.channel.streamId]?.let { FocusedTarget.Channel(it) }
+                    ?: state.focusedTarget
             } else {
                 state.focusedTarget
             }
             val updatedCatchUp = state.catchUpOverlay?.let { ov ->
-                if (ov.channel.streamId == updated.streamId) ov.copy(channel = updated, isLoading = false) else ov
+                batch[ov.channel.streamId]?.let { ov.copy(channel = it, isLoading = false) } ?: ov
             }
             state.copy(
                 liveChannels = updatedList,
@@ -1475,9 +1565,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun refreshWifi() {
+    fun refreshWifi(probePortal: Boolean = true) {
         viewModelScope.launch {
-            val fresh = wifiManager.refreshState()
+            val prevStatus = _uiState.value.wifiState.status
+            val fresh = wifiManager.refreshState(
+                probePortal = probePortal,
+                previousPortalDetected = prevStatus.captivePortalDetected,
+                previousPortalUrl = prevStatus.captivePortalUrl
+            )
             _uiState.update { state ->
                 state.copy(
                     wifiState = fresh.copy(
@@ -1758,6 +1853,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
         dwellPreviewJob?.cancel()
         refreshJob?.cancel()
+        epgFlushJob?.cancel()
         bannerAutoHideJob?.cancel()
         autoTuneJob?.cancel()
         travelFallbackJob?.cancel()
@@ -1773,5 +1869,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     companion object {
         private const val TAG = "XtreamLauncher"
         private const val EPG_CACHE_TTL_MS = 5 * 60_000L
+        private const val EPG_BATCH_FLUSH_MS = 150L
     }
 }

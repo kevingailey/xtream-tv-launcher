@@ -227,7 +227,11 @@ class WifiNetworkManager(private val context: Context) {
             PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission")
-    suspend fun refreshState(): WifiUiState = withContext(Dispatchers.IO) {
+    suspend fun refreshState(
+        probePortal: Boolean = true,
+        previousPortalDetected: Boolean = false,
+        previousPortalUrl: String = ""
+    ): WifiUiState = withContext(Dispatchers.IO) {
         val localIp = resolveLanIpv4()
         val hasLoc = hasLocationPermission()
 
@@ -266,15 +270,18 @@ class WifiNetworkManager(private val context: Context) {
         }
 
         val savedSsids = saved.map { it.ssid }.toSet()
-        val portalCheck = if (status.isConnected) {
-            runCatching { probeCaptivePortal() }.getOrNull()
-        } else {
-            null
-        }
-        if (portalCheck != null) {
+        if (probePortal && status.isConnected) {
+            val portalCheck = runCatching { probeCaptivePortal() }.getOrNull()
+            if (portalCheck != null) {
+                status = status.copy(
+                    captivePortalDetected = portalCheck.isCaptivePortal,
+                    captivePortalUrl = portalCheck.portalUrl
+                )
+            }
+        } else if (status.isConnected && previousPortalDetected) {
             status = status.copy(
-                captivePortalDetected = portalCheck.isCaptivePortal,
-                captivePortalUrl = portalCheck.portalUrl
+                captivePortalDetected = true,
+                captivePortalUrl = previousPortalUrl
             )
         }
         val scanned = if (hasLoc) {
