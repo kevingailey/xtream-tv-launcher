@@ -109,6 +109,7 @@ class AssistantHarness(
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
     private val onLocalStt: (suspend (audioBytes: ByteArray, mimeType: String) -> Result<String>)? = null,
     private val onLocalChatCompletion: (suspend (messages: JsonArray, tools: JsonArray) -> Result<ChatCompletionChoice>)? = null,
+    private val onLocalSubagentCompletion: (suspend (messages: JsonArray, maxTokens: Int) -> Result<ChatCompletionChoice>)? = null,
     private val onCaptureScreenFrame: (suspend () -> String?)? = null,
     private val onRecordFeedback: ((userText: String, reply: String, toolCalls: List<RecordedToolCall>, source: String, contextLine: String) -> Unit)? = null,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
@@ -299,20 +300,44 @@ class AssistantHarness(
         } else {
             emptyList()
         }
-        val userPromptText: String
-        val attachedFrameUrls: List<String>
+        val rawPromptText: String
+        val rawAttachedFrameUrls: List<String>
         if (lookbackFrames.isNotEmpty()) {
             val labels = lookbackFrames.joinToString(", ") { it.first }
-            userPromptText = "[Recent TV frames: $labels] $cleanInput"
-            attachedFrameUrls = lookbackFrames.map { it.second }
+            rawPromptText = "[Recent TV frames: $labels] $cleanInput"
+            rawAttachedFrameUrls = lookbackFrames.map { it.second }
         } else {
             val singleFrameUrl = when {
                 wantsVision && !useLocalLlm -> runCatching { onCaptureScreenFrame?.invoke() }.getOrNull()
                 wantsLocalSupplementalVision -> runCatching { (onCaptureLocalVisionFrame ?: onCaptureScreenFrame)?.invoke() }.getOrNull()
                 else -> null
             }
-            userPromptText = cleanInput
-            attachedFrameUrls = if (singleFrameUrl.isNullOrBlank()) emptyList() else listOf(singleFrameUrl)
+            rawPromptText = cleanInput
+            rawAttachedFrameUrls = if (singleFrameUrl.isNullOrBlank()) emptyList() else listOf(singleFrameUrl)
+        }
+
+        // Subagent #1: Local Vision-to-Text specialist (0 tools, isolated ~180-tok call -> pure text summary)
+        val userPromptText: String
+        val attachedFrameUrls: List<String>
+        val subagentHandler = onLocalSubagentCompletion
+        if (useLocalLlm && rawAttachedFrameUrls.isNotEmpty() && subagentHandler != null) {
+            val screenDesc = runLocalVisionSubagent(
+                subagent = subagentHandler,
+                frameDataUrl = rawAttachedFrameUrls.first(),
+                userQuestion = cleanInput
+            )
+            if (!screenDesc.isNullOrBlank()) {
+                val frameLabel = lookbackFrames.firstOrNull()?.first
+                val tag = if (!frameLabel.isNullOrBlank()) "[Screen ($frameLabel): $screenDesc]" else "[Screen: $screenDesc]"
+                userPromptText = "$tag $cleanInput"
+                attachedFrameUrls = emptyList()
+            } else {
+                userPromptText = rawPromptText
+                attachedFrameUrls = rawAttachedFrameUrls
+            }
+        } else {
+            userPromptText = rawPromptText
+            attachedFrameUrls = rawAttachedFrameUrls
         }
         val userMessageIdx = conversation.size
         conversation.add(
@@ -389,6 +414,7 @@ class AssistantHarness(
 
             conversation.add(choice.rawMessage)
             val roundSummaries = mutableListOf<String>()
+            val roundToolOutputs = mutableListOf<Pair<String, String>>()
             var allDirectActions = true
             for (tc in choice.toolCalls) {
                 recordedCalls.add(RecordedToolCall(tc.name, tc.argumentsJson))
@@ -398,6 +424,7 @@ class AssistantHarness(
                 } else {
                     rawToolOutput
                 }
+                roundToolOutputs.add(tc.name to toolOutput)
                 if (actionSummary != null) {
                     actions.add(AssistantActionResult(tool = tc.name, summary = actionSummary))
                     if (tc.name in DIRECT_ACTION_TOOLS) {
@@ -419,6 +446,19 @@ class AssistantHarness(
             if (allDirectActions && roundSummaries.isNotEmpty()) {
                 finalReply = roundSummaries.joinToString(". ") { it.trimEnd('.') } + "."
                 break
+            }
+            // Subagent #2: Zero-Tool Round-2 Synthesizer (isolated ~300-500 tok call, zero tool schemas)
+            if (useLocalLlm && subagentHandler != null && roundToolOutputs.isNotEmpty()) {
+                val synthReply = runLocalSynthesizerSubagent(
+                    subagent = subagentHandler,
+                    userQuestion = cleanInput,
+                    toolOutputs = roundToolOutputs,
+                    vibe = soulProfileProvider?.invoke()?.vibe.orEmpty()
+                )
+                if (!synthReply.isNullOrBlank()) {
+                    finalReply = synthReply
+                    break
+                }
             }
         }
 
@@ -2315,7 +2355,74 @@ class AssistantHarness(
     private fun JsonObject.long(key: String): Long? =
         runCatching { this[key]?.jsonPrimitive?.longOrNull }.getOrNull()
 
+    private suspend fun runLocalVisionSubagent(
+        subagent: suspend (JsonArray, Int) -> Result<ChatCompletionChoice>,
+        frameDataUrl: String,
+        userQuestion: String
+    ): String? {
+        val msgs = JsonArray(
+            listOf(
+                buildJsonObject {
+                    put("role", "system")
+                    put(
+                        "content",
+                        "You are a fast TV screen reader. In 1 short sentence (max 25 words), read any visible scorebug, clock, chyron, logo, or identify what is on screen. Be factual and concise."
+                    )
+                },
+                OpenAiAssistantClient.buildUserMessage(
+                    text = "Describe what is visible on this TV frame relevant to: $userQuestion",
+                    imageDataUrl = frameDataUrl,
+                    detail = "low"
+                )
+            )
+        )
+        val raw = subagent(msgs, 80).getOrNull()?.content.orEmpty()
+        val cleaned = sanitizeSubagentText(raw)
+        if (cleaned.isBlank()) return null
+        return if (cleaned.length > 180) cleaned.take(179).trimEnd() + "…" else cleaned
+    }
+
+    private suspend fun runLocalSynthesizerSubagent(
+        subagent: suspend (JsonArray, Int) -> Result<ChatCompletionChoice>,
+        userQuestion: String,
+        toolOutputs: List<Pair<String, String>>,
+        vibe: String
+    ): String? {
+        val sysContent = buildString {
+            append("You are a concise TV voice assistant. Answer the user in 1-2 short spoken sentences using ONLY the tool data provided. Never output JSON, markdown, or tool calls.")
+            if (vibe.isNotBlank()) {
+                append("\nTone: ")
+                append(vibe.trim().take(80))
+            }
+        }
+        val dataBlock = toolOutputs
+            .joinToString("\n") { (name, jsonText) -> "$name: $jsonText" }
+            .let { if (it.length > 1_200) it.take(1_199) + "…" else it }
+        val msgs = JsonArray(
+            listOf(
+                buildJsonObject {
+                    put("role", "system")
+                    put("content", sysContent)
+                },
+                OpenAiAssistantClient.buildUserMessage("Question: $userQuestion\nTool data:\n$dataBlock")
+            )
+        )
+        val raw = subagent(msgs, 128).getOrNull()?.content.orEmpty()
+        return sanitizeSubagentText(raw).takeIf { it.isNotBlank() }
+    }
+
+    private fun sanitizeSubagentText(raw: String): String {
+        return raw
+            .replace(toolCallBlockRegex, "")
+            .replace(xmlToolCallRegex, "")
+            .replace(whitespaceCollapseRegex, " ")
+            .trim()
+    }
+
     companion object {
+        private val toolCallBlockRegex = Regex("""<\|tool_call_start\|>[\s\S]*?<\|tool_call_end\|>""")
+        private val xmlToolCallRegex = Regex("""<tool_call>[\s\S]*?</tool_call>""")
+        private val whitespaceCollapseRegex = Regex("""\s+""")
         private const val LOCAL_BASE_SYSTEM_PROMPT =
             "You are a concise TV voice assistant inside an Android TV IPTV launcher. " +
                 "Use the provided tools when needed. Reply in 1-2 short sentences for TV display and speech."

@@ -466,7 +466,8 @@ class LocalLlmManager private constructor(
     suspend fun completeWithLocalServer(
         client: OpenAiAssistantClient,
         messages: JsonArray,
-        tools: JsonArray
+        tools: JsonArray,
+        maxTokens: Int = 256
     ): Result<ChatCompletionChoice> {
         idleReleaseJob?.cancel()
         return serverMutex.withLock {
@@ -483,7 +484,7 @@ class LocalLlmManager private constructor(
                     messages = messages,
                     tools = tools,
                     temperature = 0.1,
-                    maxTokens = 256
+                    maxTokens = maxTokens
                 )
                 var retry = 0
                 while (retry < 2 && result.exceptionOrNull()?.message?.contains("HTTP 503") == true) {
@@ -497,7 +498,7 @@ class LocalLlmManager private constructor(
                         messages = messages,
                         tools = tools,
                         temperature = 0.1,
-                        maxTokens = 256
+                        maxTokens = maxTokens
                     )
                 }
                 val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)

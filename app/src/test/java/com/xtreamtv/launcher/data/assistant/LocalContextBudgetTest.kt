@@ -2,6 +2,7 @@ package com.xtreamtv.launcher.data.assistant
 
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
+import com.xtreamtv.launcher.data.harness.SoulProfileParser
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.harness.TvRoutine
 import com.xtreamtv.launcher.data.harness.TvWebhook
@@ -285,5 +286,143 @@ class LocalContextBudgetTest {
         val trimmedTool = conv.first { it["role"]?.jsonPrimitive?.content == "tool" }["content"]!!.jsonPrimitive.content
         assertTrue("Tool content should be tightened <= 550 chars under tight budget (got ${trimmedTool.length})", trimmedTool.length <= 550)
         assertEquals(6144, LocalLlmManager.CONTEXT_SIZE)
+    }
+
+    @Test
+    fun `AssistantHarness runs Vision-to-Text and Zero-Tool Round-2 Synthesizer subagents on local turns`() = runTest {
+        val visionSubagentCalls = mutableListOf<Pair<JsonArray, Int>>()
+        var mainCalls = 0
+        var sawImageInMain = true
+        var mainUserText = ""
+
+        val visionHarness = AssistantHarness(
+            client = OpenAiAssistantClient(),
+            reminderStore = ShowReminderStore(null),
+            settingsProvider = { LauncherSettings(assistantChatModel = LocalLlmManager.LOCAL_MODEL_ID, assistantTtsModel = "") },
+            channelsProvider = { emptyList() },
+            hydrateChannels = { it },
+            nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN") },
+            onTuneChannel = {},
+            isLocalVisionReadyProvider = { true },
+            onCaptureLocalVisionFrame = { "data:image/jpeg;base64,FRAME123" },
+            onLocalSubagentCompletion = { msgs, maxTok ->
+                visionSubagentCalls.add(msgs to maxTok)
+                Result.success(
+                    ChatCompletionChoice(
+                        "ESPN scorebug shows DEN 24, KC 21 with 2:14 left in Q4.",
+                        emptyList(),
+                        buildJsonObject { put("role", "assistant") }
+                    )
+                )
+            },
+            onLocalChatCompletion = { msgs, _ ->
+                mainCalls++
+                val content = msgs.last().jsonObject["content"]!!
+                sawImageInMain = content is JsonArray && content.toString().contains("image_url")
+                mainUserText = content.jsonPrimitive.content
+                Result.success(ChatCompletionChoice("Broncos lead Chiefs 24 to 21 late in the fourth.", emptyList(), buildJsonObject { put("role", "assistant") }))
+            },
+            enableLocalFastPath = false
+        )
+
+        val vReply = visionHarness.handleTextTurn("what's on screen right now?", synthesizeTts = false)
+        assertEquals("Broncos lead Chiefs 24 to 21 late in the fourth.", vReply.reply)
+        assertEquals(1, visionSubagentCalls.size)
+        assertEquals(80, visionSubagentCalls[0].second)
+        assertTrue(visionSubagentCalls[0].first.toString().contains("FRAME123"))
+        assertFalse("Main tool-calling turn must receive plain text with zero visual tokens", sawImageInMain)
+        assertTrue(mainUserText.startsWith("[Screen: ESPN scorebug shows DEN 24, KC 21"))
+
+        // Subagent #2: Zero-Tool Round-2 Synthesizer skips bloated Round 2 with tool schemas
+        var synthCalls = 0
+        var synthMaxTokens = 0
+        var synthSystem = ""
+        var synthUser = ""
+        var toolLoopCalls = 0
+        val soul = SoulProfileParser.parse("# Assistant Vibe\nPunchy sports-fan tone.")
+
+        val synthHarness = AssistantHarness(
+            client = OpenAiAssistantClient(),
+            reminderStore = ShowReminderStore(null),
+            settingsProvider = { LauncherSettings(assistantChatModel = LocalLlmManager.LOCAL_MODEL_ID, assistantTtsModel = "") },
+            channelsProvider = { emptyList() },
+            hydrateChannels = { it },
+            nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN") },
+            onTuneChannel = {},
+            soulProfileProvider = { soul },
+            onFindLiveSports = { _, _, _ ->
+                listOf(
+                    SportsMatchSuggestion(
+                        game = LiveSportsGame("NFL", "g1", "KC @ DEN", "Chiefs at Broncos", "in", "Q4 2:14", "Broncos", "24", "Chiefs", "21", listOf("CBS")),
+                        matchedChannels = listOf("1" to "CBS"),
+                        suggestedApps = emptyList()
+                    )
+                )
+            },
+            onLocalSubagentCompletion = { msgs, maxTok ->
+                synthCalls++
+                synthMaxTokens = maxTok
+                synthSystem = msgs[0].jsonObject["content"]!!.jsonPrimitive.content
+                synthUser = msgs[1].jsonObject["content"]!!.jsonPrimitive.content
+                Result.success(
+                    ChatCompletionChoice(
+                        "<|tool_call_start|>[junk()]<|tool_call_end|> Broncos lead Chiefs 24 to 21 on CBS with 2:14 left.",
+                        emptyList(),
+                        buildJsonObject { put("role", "assistant") }
+                    )
+                )
+            },
+            onLocalChatCompletion = { _, _ ->
+                toolLoopCalls++
+                Result.success(
+                    ChatCompletionChoice(
+                        content = null,
+                        toolCalls = listOf(ChatToolCall("tc1", "find_live_sports", """{"team":"Broncos"}""")),
+                        rawMessage = buildJsonObject { put("role", "assistant"); put("content", "") }
+                    )
+                )
+            },
+            enableLocalFastPath = false
+        )
+
+        val sReply = synthHarness.handleTextTurn("what's the Broncos score?", synthesizeTts = false)
+        assertEquals(1, toolLoopCalls)
+        assertEquals(1, synthCalls)
+        assertEquals(128, synthMaxTokens)
+        assertTrue(synthSystem.contains("Punchy sports-fan tone"))
+        assertTrue(synthUser.contains("find_live_sports"))
+        assertEquals("Broncos lead Chiefs 24 to 21 on CBS with 2:14 left.", sReply.reply)
+
+        // Fallback check: when synthesizer fails, loop falls back cleanly to standard Round 2
+        var fallbackLoopCalls = 0
+        val fallbackHarness = AssistantHarness(
+            client = OpenAiAssistantClient(),
+            reminderStore = ShowReminderStore(null),
+            settingsProvider = { LauncherSettings(assistantChatModel = LocalLlmManager.LOCAL_MODEL_ID, assistantTtsModel = "") },
+            channelsProvider = { emptyList() },
+            hydrateChannels = { it },
+            nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN") },
+            onTuneChannel = {},
+            onFindLiveSports = { _, _, _ -> emptyList() },
+            onLocalSubagentCompletion = { _, _ -> Result.failure(IllegalStateException("busy")) },
+            onLocalChatCompletion = { _, _ ->
+                fallbackLoopCalls++
+                if (fallbackLoopCalls == 1) {
+                    Result.success(
+                        ChatCompletionChoice(
+                            content = null,
+                            toolCalls = listOf(ChatToolCall("tc1", "find_live_sports", """{"team":"Broncos"}""")),
+                            rawMessage = buildJsonObject { put("role", "assistant"); put("content", "") }
+                        )
+                    )
+                } else {
+                    Result.success(ChatCompletionChoice("No Broncos game live right now.", emptyList(), buildJsonObject { put("role", "assistant") }))
+                }
+            },
+            enableLocalFastPath = false
+        )
+        val fbReply = fallbackHarness.handleTextTurn("what's the Broncos score?", synthesizeTts = false)
+        assertEquals(2, fallbackLoopCalls)
+        assertEquals("No Broncos game live right now.", fbReply.reply)
     }
 }

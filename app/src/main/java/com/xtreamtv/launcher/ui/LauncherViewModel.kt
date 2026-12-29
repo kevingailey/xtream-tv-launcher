@@ -337,6 +337,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 localLlm.completeWithLocalServer(assistantClient, messages, tools)
             }
         },
+        onLocalSubagentCompletion = { messages, maxTokens ->
+            if (!localLlm.isModelReady()) {
+                Result.failure(IllegalStateException("On-device LLM model not downloaded."))
+            } else {
+                localLlm.completeWithLocalServer(assistantClient, messages, JsonArray(emptyList()), maxTokens = maxTokens)
+            }
+        },
         onRecordFeedback = { userText, reply, toolCalls, source, contextLine ->
             sessionHistory.recordInteraction(
                 kind = "VOICE_ACTION",
