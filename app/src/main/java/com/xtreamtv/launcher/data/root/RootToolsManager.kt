@@ -127,6 +127,31 @@ class RootToolsManager(private val context: Context) {
         Result.success(bytes)
     }
 
+    suspend fun installApkSilently(apkFile: File): Result<String> = withContext(Dispatchers.IO) {
+        if (!apkFile.exists() || apkFile.length() < 100_000L) {
+            return@withContext Result.failure(IllegalArgumentException("OTA APK missing or too small"))
+        }
+        val escapedPath = apkFile.absolutePath.replace("'", "'\\''")
+        val tmpApk = "/data/local/tmp/xtream_ota.apk"
+        val installScript = buildString {
+            appendLine("cp '$escapedPath' $tmpApk || exit 2")
+            appendLine("chmod 644 $tmpApk")
+            appendLine("pm install -r -d $tmpApk")
+            appendLine("RC=\$?")
+            appendLine("rm -f $tmpApk")
+            appendLine("if [ \$RC -eq 0 ]; then")
+            appendLine("  nohup sh -c 'sleep 1; am start -n com.xtreamtv.launcher/.MainActivity' >/dev/null 2>&1 &")
+            appendLine("fi")
+            appendLine("exit \$RC")
+        }
+        val res = runSu(installScript, timeoutSec = 90L)
+            ?: return@withContext Result.failure(IllegalStateException("Root su unavailable or install timed out"))
+        if (res.exitCode != 0 || !res.output.contains("Success", ignoreCase = true)) {
+            return@withContext Result.failure(IllegalStateException("pm install failed (code=${res.exitCode}): ${res.output.take(240)}"))
+        }
+        Result.success(res.output.trim().ifBlank { "Success" })
+    }
+
     suspend fun hdmiCecPower(action: String): Result<String> = withContext(Dispatchers.IO) {
         when (action.trim().lowercase()) {
             "wake" -> {

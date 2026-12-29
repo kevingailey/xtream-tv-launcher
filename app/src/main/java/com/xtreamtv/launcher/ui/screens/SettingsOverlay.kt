@@ -47,6 +47,9 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.assistant.LocalLlmManager
+import com.xtreamtv.launcher.data.assistant.LocalLlmPreset
+import com.xtreamtv.launcher.data.assistant.LocalLlmState
 import com.xtreamtv.launcher.data.assistant.LocalTtsManager
 import com.xtreamtv.launcher.data.assistant.LocalTtsState
 import com.xtreamtv.launcher.data.assistant.SYSTEM_MODEL_ID
@@ -55,7 +58,9 @@ import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
+import com.xtreamtv.launcher.data.model.SmartAudioProfile
 import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.data.update.OtaUpdateState
 import com.xtreamtv.launcher.data.root.FireTvRemoteButton
 import com.xtreamtv.launcher.data.root.RemapButtonAction
 import com.xtreamtv.launcher.data.root.SwappinessProfile
@@ -100,9 +105,23 @@ fun SettingsOverlay(
     onDeleteLocalTts: () -> Unit = {},
     onTestLocalTts: () -> Unit = {},
     onTestSystemTts: () -> Unit = {},
+    onSaveAssistantLocalModelUrl: (String) -> Unit = {},
+    onDownloadLocalLlm: () -> Unit = {},
+    onDeleteLocalLlm: () -> Unit = {},
+    onStopLocalLlm: () -> Unit = {},
+    onTestLocalLlm: () -> Unit = {},
     aiCaptionModelState: ModelDownloadState = ModelDownloadState.NotDownloaded,
     onSelectAiCaptionModel: (AiCaptionModel) -> Unit = {},
     onTogglePreloadAiCaptionEngine: (Boolean) -> Unit = {},
+    onToggleCommercialDetectionEnabled: (Boolean) -> Unit = {},
+    onToggleAutoSkipCommercials: (Boolean) -> Unit = {},
+    onToggleAutoMuteCommercials: (Boolean) -> Unit = {},
+    onToggleLiveTimeshiftEnabled: (Boolean) -> Unit = {},
+    onSelectSmartAudioProfile: (SmartAudioProfile) -> Unit = {},
+    onToggleAssistantFeedbackLogging: (Boolean) -> Unit = {},
+    onSaveOtaConfig: (repo: String, token: String) -> Unit = { _, _ -> },
+    onCheckOtaUpdate: () -> Unit = {},
+    onInstallOtaUpdate: () -> Unit = {},
     onDownloadAiCaptionModel: () -> Unit = {},
     onDeleteAiCaptionModel: () -> Unit = {},
     onOpenTailscaleLogin: () -> Unit,
@@ -136,9 +155,12 @@ fun SettingsOverlay(
     var asstSttModelInput by remember(state.settings.assistantSttModel) { mutableStateOf(state.settings.assistantSttModel) }
     var asstTtsModelInput by remember(state.settings.assistantTtsModel) { mutableStateOf(state.settings.assistantTtsModel) }
     var asstTtsVoiceInput by remember(state.settings.assistantTtsVoice) { mutableStateOf(state.settings.assistantTtsVoice) }
+    var asstLocalModelUrlInput by remember(state.settings.assistantLocalModelUrl) { mutableStateOf(state.settings.assistantLocalModelUrl) }
     var asstCustomPromptInput by remember(state.settings.assistantCustomPrompt) { mutableStateOf(state.settings.assistantCustomPrompt) }
     var tsExitNodeInput by remember(state.settings.tailscaleExitNode) { mutableStateOf(state.settings.tailscaleExitNode) }
     var dnsHostInput by remember(state.settings.privateDnsHost) { mutableStateOf(state.settings.privateDnsHost) }
+    var otaRepoInput by remember(state.settings.otaGithubRepo) { mutableStateOf(state.settings.otaGithubRepo) }
+    var otaTokenInput by remember(state.settings.otaGithubToken) { mutableStateOf(state.settings.otaGithubToken) }
     val initialFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
@@ -333,6 +355,43 @@ fun SettingsOverlay(
                         if (state.settings.preloadAiCaptionEngine) "Preload on Launch: ON" else "Preload on Launch: OFF",
                         state.settings.preloadAiCaptionEngine
                     ) { onTogglePreloadAiCaptionEngine(!state.settings.preloadAiCaptionEngine) }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Commercial Detection & Skipping (uses AI CC + Audio + SCTE-35)", color = TvColors.TextMuted, fontSize = 11.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SettingsPill(
+                        if (state.settings.commercialDetectionEnabled) "Commercial Detection: ON" else "Commercial Detection: OFF",
+                        state.settings.commercialDetectionEnabled
+                    ) { onToggleCommercialDetectionEnabled(!state.settings.commercialDetectionEnabled) }
+                    SettingsPill(
+                        if (state.settings.autoSkipCommercials) "Auto-Skip Ads (Catch-Up): ON" else "Auto-Skip Ads (Catch-Up): OFF",
+                        state.settings.autoSkipCommercials
+                    ) { onToggleAutoSkipCommercials(!state.settings.autoSkipCommercials) }
+                    SettingsPill(
+                        if (state.settings.autoMuteCommercials) "Auto-Mute Ads (Live TV): ON" else "Auto-Mute Ads (Live TV): OFF",
+                        state.settings.autoMuteCommercials
+                    ) { onToggleAutoMuteCommercials(!state.settings.autoMuteCommercials) }
+                    SettingsPill(
+                        if (state.settings.liveTimeshiftEnabled) "Live TV Timeshift: ON" else "Live TV Timeshift: OFF",
+                        state.settings.liveTimeshiftEnabled
+                    ) { onToggleLiveTimeshiftEnabled(!state.settings.liveTimeshiftEnabled) }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Smart Audio (5.1 → 2.1 Dialogue Boost & Hotel Night Mode)", color = TvColors.TextMuted, fontSize = 11.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SmartAudioProfile.entries.forEach { profile ->
+                        SettingsPill(profile.label, state.settings.smartAudioProfile == profile) {
+                            onSelectSmartAudioProfile(profile)
+                        }
+                    }
                 }
             }
 
@@ -620,6 +679,20 @@ fun SettingsOverlay(
                         }
                     )
                     SettingsPill(
+                        "Chat: On-Device (LFM2)",
+                        asstChatModelInput.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
+                    ) {
+                        asstChatModelInput = LocalLlmManager.LOCAL_MODEL_ID
+                        onSaveAssistantSettings(
+                            asstBaseUrlInput,
+                            asstApiKeyInput,
+                            asstChatModelInput,
+                            asstSttModelInput,
+                            asstTtsModelInput,
+                            asstTtsVoiceInput
+                        )
+                    }
+                    SettingsPill(
                         "TTS: Piper (On-Device)",
                         asstTtsModelInput.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true)
                     ) {
@@ -727,6 +800,61 @@ fun SettingsOverlay(
                 }
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
+                    value = asstLocalModelUrlInput,
+                    onValueChange = { asstLocalModelUrlInput = it },
+                    singleLine = true,
+                    label = { Text("On-Device LLM GGUF URL (LFM2-350M / 700M)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsBtn("Save LLM URL") { onSaveAssistantLocalModelUrl(asstLocalModelUrlInput) }
+                    SettingsPill(
+                        "LFM2-350M · Stick (~230 MB)",
+                        asstLocalModelUrlInput.trim() == LocalLlmPreset.LFM2_350M_Q4.url
+                    ) {
+                        asstLocalModelUrlInput = LocalLlmPreset.LFM2_350M_Q4.url
+                        onSaveAssistantLocalModelUrl(asstLocalModelUrlInput)
+                    }
+                    SettingsPill(
+                        "LFM2-700M · 64-bit (~450 MB)",
+                        asstLocalModelUrlInput.trim() == LocalLlmPreset.LFM2_700M_Q4.url
+                    ) {
+                        asstLocalModelUrlInput = LocalLlmPreset.LFM2_700M_Q4.url
+                        onSaveAssistantLocalModelUrl(asstLocalModelUrlInput)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when (val llmState = state.assistantState.localLlmState) {
+                        LocalLlmState.NotDownloaded -> {
+                            SettingsBtn("Download GGUF", onClick = {
+                                onSaveAssistantLocalModelUrl(asstLocalModelUrlInput)
+                                onDownloadLocalLlm()
+                            })
+                        }
+                        is LocalLlmState.Downloading -> {
+                            SettingsPill("${llmState.stage} ${llmState.progressPercent}%", true) {}
+                        }
+                        is LocalLlmState.Ready -> {
+                            val mb = (llmState.totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                            val runTag = if (llmState.serverRunning) " · Running" else " · Idle"
+                            SettingsPill("LLM Ready: ${llmState.fileName} (${mb} MB$runTag)", true) {}
+                            SettingsBtn("Test Local LLM", onClick = onTestLocalLlm)
+                            if (llmState.serverRunning) {
+                                SettingsBtn("Unload RAM", onClick = onStopLocalLlm)
+                            }
+                            SettingsBtn("Delete GGUF", onClick = onDeleteLocalLlm)
+                        }
+                        is LocalLlmState.Error -> {
+                            SettingsBtn("Retry GGUF Download", onClick = onDownloadLocalLlm)
+                            Text(llmState.message, color = TvColors.ErrorRed, fontSize = 11.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
                     value = asstCustomPromptInput,
                     onValueChange = { asstCustomPromptInput = it },
                     singleLine = false,
@@ -737,6 +865,15 @@ fun SettingsOverlay(
                 )
                 Spacer(Modifier.height(8.dp))
                 SettingsBtn("Save Instructions") { onSaveAssistantCustomPrompt(asstCustomPromptInput) }
+                Spacer(Modifier.height(8.dp))
+                SettingsPill(
+                    if (state.settings.assistantFeedbackLogging) {
+                        "Training Feedback Log: ON (${state.feedbackRatedCount}/${state.feedbackTotalCount} rated)"
+                    } else {
+                        "Training Feedback Log: OFF"
+                    },
+                    state.settings.assistantFeedbackLogging
+                ) { onToggleAssistantFeedbackLogging(!state.settings.assistantFeedbackLogging) }
             }
 
             SettingsCard("Root Power Tools (DNS, Memory & Button Remap)") {
@@ -754,6 +891,45 @@ fun SettingsOverlay(
                     SettingsBtn("Kill Background Apps", onClick = onKillBackgroundApps)
                     SettingsBtn("Wake TV (CEC)") { onHdmiCecPower("wake") }
                     SettingsBtn("Sleep TV (CEC)") { onHdmiCecPower("sleep") }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("OTA Self-Updater (Root · GitHub Releases)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = otaRepoInput,
+                    onValueChange = { otaRepoInput = it },
+                    singleLine = true,
+                    label = { Text("GitHub Repo (owner/repo)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = otaTokenInput,
+                    onValueChange = { otaTokenInput = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("GitHub PAT (required for private repo)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsBtn("Save OTA Config") { onSaveOtaConfig(otaRepoInput, otaTokenInput) }
+                    SettingsBtn("Check for Update") {
+                        onSaveOtaConfig(otaRepoInput, otaTokenInput)
+                        onCheckOtaUpdate()
+                    }
+                    when (val ota = state.otaUpdateState) {
+                        is OtaUpdateState.Idle -> SettingsPill("v${ota.currentVersion}", false) {}
+                        is OtaUpdateState.Checking -> SettingsPill("Checking…", true) {}
+                        is OtaUpdateState.UpToDate -> SettingsPill("Up to date (${ota.latestTag})", true) {}
+                        is OtaUpdateState.Available -> SettingsBtn("Install ${ota.release.tagName}", primary = true, onClick = onInstallOtaUpdate)
+                        is OtaUpdateState.Downloading -> SettingsPill("${ota.stage} ${ota.progressPercent}%", true) {}
+                        is OtaUpdateState.Installing -> SettingsPill("Installing ${ota.tagName}…", true) {}
+                        is OtaUpdateState.Installed -> SettingsPill("Installed ${ota.tagName}!", true) {}
+                        is OtaUpdateState.Error -> Text(ota.message, color = TvColors.ErrorRed, fontSize = 11.sp)
+                    }
                 }
 
                 Spacer(Modifier.height(12.dp))

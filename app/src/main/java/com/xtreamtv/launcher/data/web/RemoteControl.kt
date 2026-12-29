@@ -16,6 +16,7 @@ enum class RemoteAction(val apiName: String) {
     CHANNEL_UP("channel_up"),
     CHANNEL_DOWN("channel_down"),
     RESTART_SHOW("restart_show"),
+    SKIP_COMMERCIAL("skip_commercial"),
     TOGGLE_AI_CC("toggle_ai_cc"),
     TOGGLE_CC("toggle_cc"),
     STOP("stop"),
@@ -65,7 +66,9 @@ data class RemoteNowPlaying(
     val isLive: Boolean = false,
     val canRestart: Boolean = false,
     val aiCcEnabled: Boolean = false,
-    val nativeCcEnabled: Boolean = false
+    val nativeCcEnabled: Boolean = false,
+    val inCommercial: Boolean = false,
+    val commercialSpanCount: Int = 0
 )
 
 data class WebChannelSummary(

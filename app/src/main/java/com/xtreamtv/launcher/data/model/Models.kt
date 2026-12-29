@@ -1,6 +1,7 @@
 package com.xtreamtv.launcher.data.model
 
 import androidx.compose.runtime.Immutable
+import com.xtreamtv.launcher.data.assistant.LocalLlmPreset
 import com.xtreamtv.launcher.data.root.RemapButtonAction
 import com.xtreamtv.launcher.data.root.SwappinessProfile
 import kotlin.math.ceil
@@ -235,6 +236,12 @@ enum class AiCaptionModel(
     ZIPFORMER_20M("Fast (Zipformer 20M · ~42 MB)", 42, "zipformer_en_20m", "")
 }
 
+enum class SmartAudioProfile(val label: String) {
+    OFF("Off (Passthrough)"),
+    SMART_TV_2_1("Smart 2.1 (5.1 Dialogue Boost)"),
+    NIGHT_MODE("Night Mode (Hotel DRC)")
+}
+
 enum class HomeRowKind {
     CONTINUE_WATCHING,
     FAVORITES,
@@ -315,6 +322,7 @@ data class LauncherSettings(
     val assistantSttModel: String = "whisper-1",
     val assistantTtsModel: String = "tts-1",
     val assistantTtsVoice: String = "alloy",
+    val assistantLocalModelUrl: String = LocalLlmPreset.LFM2_350M_Q4.url,
     val privateDnsHost: String = "",
     val swappinessProfile: SwappinessProfile = SwappinessProfile.DEFAULT,
     val buttonRemapEnabled: Boolean = false,
@@ -328,7 +336,15 @@ data class LauncherSettings(
     val trimAmazonAppsOnBoot: Boolean = false,
     val tailscaleRemoteAdb: Boolean = false,
     val tailscaleExitNode: String = "",
-    val crunchTimeAlertsEnabled: Boolean = true
+    val crunchTimeAlertsEnabled: Boolean = true,
+    val commercialDetectionEnabled: Boolean = true,
+    val autoSkipCommercials: Boolean = false,
+    val autoMuteCommercials: Boolean = false,
+    val otaGithubRepo: String = "kevingailey/xtream-tv-launcher",
+    val otaGithubToken: String = "",
+    val liveTimeshiftEnabled: Boolean = true,
+    val assistantFeedbackLogging: Boolean = true,
+    val smartAudioProfile: SmartAudioProfile = SmartAudioProfile.SMART_TV_2_1
 )
 
 @Immutable

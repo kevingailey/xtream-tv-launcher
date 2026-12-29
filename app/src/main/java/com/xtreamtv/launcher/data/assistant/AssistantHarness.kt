@@ -67,6 +67,8 @@ class AssistantHarness(
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
     private val onLocalStt: (suspend (audioBytes: ByteArray, mimeType: String) -> Result<String>)? = null,
+    private val onLocalChatCompletion: (suspend (messages: JsonArray, tools: JsonArray) -> Result<ChatCompletionChoice>)? = null,
+    private val onRecordFeedback: ((userText: String, reply: String, toolCalls: List<RecordedToolCall>, source: String, contextLine: String) -> Unit)? = null,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -77,6 +79,8 @@ class AssistantHarness(
     fun currentHistory(): List<AssistantTurn> = synchronized(historyLock) { history.toList() }
 
     fun clearHistory() = synchronized(historyLock) { history.clear() }
+
+    fun toolsSchema(): JsonArray = cachedToolsSchema
 
     suspend fun handleAudioTurn(
         audioBytes: ByteArray,
@@ -137,6 +141,7 @@ class AssistantHarness(
         val baseUrl = settings.assistantBaseUrl
         val apiKey = settings.assistantApiKey
         val chatModel = settings.assistantChatModel
+        val useLocalLlm = chatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
         val nowMs = nowMsProvider()
         val nowPlaying = nowPlayingProvider()
 
@@ -160,6 +165,20 @@ class AssistantHarness(
                         while (history.size > MAX_HISTORY_TURNS) {
                             history.removeFirst()
                         }
+                    }
+                    if (settings.assistantFeedbackLogging) {
+                        val ctxLine = if (nowPlaying.isPlaying) {
+                            "Currently playing: ${nowPlaying.title} (${nowPlaying.subtitle})."
+                        } else {
+                            "Current screen: ${nowPlaying.screen}."
+                        }
+                        onRecordFeedback?.invoke(
+                            cleanInput,
+                            replyText,
+                            listOf(RecordedToolCall(fastMatch.toolName, fastMatch.argumentsJson)),
+                            "local_fast",
+                            ctxLine
+                        )
                     }
                     val audioResult: Pair<ByteArray?, String> = if (synthesizeTts) {
                         synthesizeReplyAudio(replyText)
@@ -185,7 +204,8 @@ class AssistantHarness(
             }
         )
         synchronized(historyLock) {
-            history.takeLast(MAX_HISTORY_TURNS).forEach { turn ->
+            val maxHist = if (useLocalLlm) LOCAL_HISTORY_TURNS else MAX_HISTORY_TURNS
+            history.takeLast(maxHist).forEach { turn ->
                 conversation.add(
                     buildJsonObject {
                         put("role", turn.role)
@@ -203,20 +223,33 @@ class AssistantHarness(
 
         val tools = cachedToolsSchema
         val actions = mutableListOf<AssistantActionResult>()
+        val recordedCalls = mutableListOf<RecordedToolCall>()
         var finalReply: String? = null
 
         for (round in 0 until MAX_TOOL_ROUNDS) {
-            val result = client.chatCompletion(
-                baseUrl = baseUrl,
-                apiKey = apiKey,
-                model = chatModel,
-                messages = JsonArray(conversation),
-                tools = tools
-            )
+            val result = if (useLocalLlm) {
+                val localHandler = onLocalChatCompletion
+                if (localHandler == null) {
+                    Result.failure(
+                        IllegalStateException("On-device LLM is not configured. Download LFM2-350M in Settings → Voice Assistant.")
+                    )
+                } else {
+                    localHandler.invoke(JsonArray(conversation), tools)
+                }
+            } else {
+                client.chatCompletion(
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    model = chatModel,
+                    messages = JsonArray(conversation),
+                    tools = tools
+                )
+            }
             val choice = result.getOrElse { err ->
+                val prefix = if (useLocalLlm) "On-device LLM error" else "Sorry, I couldn't reach the assistant API"
                 return AssistantReply(
                     transcript = cleanInput,
-                    reply = "Sorry, I couldn't reach the assistant API: ${err.message}",
+                    reply = "$prefix: ${err.message}",
                     actions = actions,
                     error = err.message
                 )
@@ -231,6 +264,7 @@ class AssistantHarness(
             val roundSummaries = mutableListOf<String>()
             var allDirectActions = true
             for (tc in choice.toolCalls) {
+                recordedCalls.add(RecordedToolCall(tc.name, tc.argumentsJson))
                 val (toolOutput, actionSummary) = executeTool(tc)
                 if (actionSummary != null) {
                     actions.add(AssistantActionResult(tool = tc.name, summary = actionSummary))
@@ -264,6 +298,21 @@ class AssistantHarness(
             while (history.size > MAX_HISTORY_TURNS) {
                 history.removeFirst()
             }
+        }
+
+        if (settings.assistantFeedbackLogging) {
+            val ctxLine = if (nowPlaying.isPlaying) {
+                "Currently playing: ${nowPlaying.title} (${nowPlaying.subtitle})."
+            } else {
+                "Current screen: ${nowPlaying.screen}."
+            }
+            onRecordFeedback?.invoke(
+                cleanInput,
+                replyText,
+                recordedCalls.toList(),
+                if (useLocalLlm) "on_device_lfm2" else "remote_api",
+                ctxLine
+            )
         }
 
         val audioResult: Pair<ByteArray?, String> = if (synthesizeTts) {
@@ -1436,6 +1485,7 @@ class AssistantHarness(
 
     companion object {
         private const val MAX_HISTORY_TURNS = 8
+        private const val LOCAL_HISTORY_TURNS = 4
         private const val MAX_TOOL_ROUNDS = 4
         private val DIRECT_ACTION_TOOLS = setOf(
             "change_channel",

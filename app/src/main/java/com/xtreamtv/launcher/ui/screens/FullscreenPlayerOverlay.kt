@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -64,11 +65,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.extractor.metadata.scte35.SpliceInsertCommand
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -86,12 +89,17 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.audio.SmartAudioProcessor
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionAudioTapProcessor
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.captions.CaptionTimelineCache
 import com.xtreamtv.launcher.data.captions.CaptionTranscriptBuffer
+import com.xtreamtv.launcher.data.captions.CommercialDetector
+import com.xtreamtv.launcher.data.captions.CommercialSpan
+import com.xtreamtv.launcher.data.captions.CommercialTimelineCache
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
+import com.xtreamtv.launcher.data.player.LiveTimeshiftServer
 import java.util.concurrent.atomic.AtomicLong
 import com.xtreamtv.launcher.data.captions.OnDeviceCaptionEngine
 import com.xtreamtv.launcher.data.harness.CatchMeUpResult
@@ -108,6 +116,7 @@ import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.SeriesEpisode
+import com.xtreamtv.launcher.data.model.SmartAudioProfile
 import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.xtream.XtreamApi
 import com.xtreamtv.launcher.ui.theme.TvColors
@@ -123,6 +132,19 @@ fun FullscreenPlayerOverlay(
     aiCaptionModel: AiCaptionModel = AiCaptionModel.KROKO_65M,
     aiCcEnabled: Boolean = false,
     nativeCcEnabled: Boolean = false,
+    commercialDetectionEnabled: Boolean = true,
+    autoSkipCommercials: Boolean = false,
+    autoMuteCommercials: Boolean = false,
+    smartAudioProfile: SmartAudioProfile = SmartAudioProfile.SMART_TV_2_1,
+    liveTimeshiftEnabled: Boolean = true,
+    liveChannels: List<LiveChannel> = emptyList(),
+    favoriteChannelIds: Set<String> = emptySet(),
+    onCycleSmartAudioProfile: () -> Unit = {},
+    onSelectChannelFromMiniGuide: (LiveChannel) -> Unit = {},
+    timeshiftUpstreamUrlProvider: (LiveChannel) -> String = { "" },
+    tailnetProxyProvider: () -> String? = { null },
+    skipCommercialNonce: Int = 0,
+    onCommercialStatusChanged: (inCommercial: Boolean, spanCount: Int) -> Unit = { _, _ -> },
     sportsGames: List<LiveSportsGame> = emptyList(),
     sportsByChannelId: Map<String, ChannelSportsBadge> = emptyMap(),
     activeGameStats: GameStatsSummary? = null,
@@ -160,6 +182,7 @@ fun FullscreenPlayerOverlay(
     val statsCloseFocus = remember { FocusRequester() }
     val gamesSwitcherFocus = remember { FocusRequester() }
     val recapCloseFocus = remember { FocusRequester() }
+    val miniGuideCloseFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val modelManager = remember(context) { AiCaptionModelManager.forContext(context) }
     val modelState by remember(modelManager, aiCaptionModel) {
@@ -188,17 +211,61 @@ fun FullscreenPlayerOverlay(
     var ccNotice by remember { mutableStateOf<String?>(null) }
     var captionEngine by remember { mutableStateOf<OnDeviceCaptionEngine?>(null) }
     val mediaKey = remember(target) { CaptionTimelineCache.mediaKeyFor(target) }
-    val isSeekableStream = target !is FullscreenPlaybackTarget.Live
+    val timeshiftServer = remember(context) { LiveTimeshiftServer(context.cacheDir, maxDiskMb = 256) }
+    var liveTimeshiftActive by remember(target) { mutableStateOf(false) }
+    val timeshiftBufferedMs by timeshiftServer.bufferedDurationMs.collectAsState()
+    val isSeekableStream = target !is FullscreenPlaybackTarget.Live || liveTimeshiftActive
     val atomicPlaybackPosMs = remember { AtomicLong(0L) }
     var replayingCachedCc by remember(target) { mutableStateOf(false) }
     var cachedCaptionLines by remember(target) { mutableStateOf<List<String>>(emptyList()) }
     var showStatsOverlay by remember(target) { mutableStateOf(false) }
     var showGamesSwitcher by remember(target) { mutableStateOf(false) }
     var showRecapOverlay by remember(target) { mutableStateOf(false) }
+    var showMiniGuide by remember(target) { mutableStateOf(false) }
+    var miniGuideFilter by remember { mutableStateOf("all") }
     var toastAlertIdShown by remember { mutableStateOf<String?>(null) }
     var showCrunchToast by remember { mutableStateOf(false) }
     var captionProbeTick by remember(target) { mutableIntStateOf(0) }
-    val anySubOverlayOpen = showStatsOverlay || showGamesSwitcher || showRecapOverlay
+    val anySubOverlayOpen = showStatsOverlay || showGamesSwitcher || showRecapOverlay || showMiniGuide
+
+    val commercialKeywords = remember(target) {
+        when (target) {
+            is FullscreenPlaybackTarget.Live -> CommercialDetector.extractKeywords(target.channel.name, target.channel.currentProgram?.title)
+            is FullscreenPlaybackTarget.CatchUp -> CommercialDetector.extractKeywords(target.channel.name, target.program.title)
+            is FullscreenPlaybackTarget.Movie -> CommercialDetector.extractKeywords(target.movie.name)
+            is FullscreenPlaybackTarget.Episode -> CommercialDetector.extractKeywords(target.series.name, target.episode.title)
+        }
+    }
+    val commercialDetector = remember(mediaKey, isSeekableStream) {
+        CommercialDetector(mediaKey = mediaKey, isSeekable = isSeekableStream, showKeywords = commercialKeywords)
+    }
+    val commercialState by commercialDetector.state.collectAsState()
+    var userOverrodeMuteForBreak by remember(target) { mutableStateOf(false) }
+    var undoSkipFromPosMs by remember(target) { mutableLongStateOf(-1L) }
+    var undoSkipDeadlineMs by remember(target) { mutableLongStateOf(0L) }
+    var suppressAutoSkipUntilMs by remember(target) { mutableLongStateOf(0L) }
+    var lastSmartHopWallMs by remember(target) { mutableLongStateOf(0L) }
+    var smartHopCount by remember(target) { mutableIntStateOf(0) }
+    var lastHandledSkipNonce by remember(target) { mutableIntStateOf(skipCommercialNonce) }
+
+    LaunchedEffect(commercialState.inCommercial) {
+        if (!commercialState.inCommercial) {
+            userOverrodeMuteForBreak = false
+        }
+    }
+
+    LaunchedEffect(commercialState.inCommercial, commercialState.spans.size, commercialDetectionEnabled) {
+        onCommercialStatusChanged(
+            commercialDetectionEnabled && commercialState.inCommercial,
+            commercialState.spans.size
+        )
+    }
+
+    val shouldAutoMuteNow = target is FullscreenPlaybackTarget.Live &&
+        commercialDetectionEnabled &&
+        autoMuteCommercials &&
+        commercialState.inCommercial &&
+        !userOverrodeMuteForBreak
 
     LaunchedEffect(activeCrunchTimeAlert?.game?.id) {
         val alertId = activeCrunchTimeAlert?.game?.id
@@ -265,7 +332,13 @@ fun FullscreenPlayerOverlay(
         )
     }
 
-    val forcePcmForAiCc = aiCcEnabled && modelState is ModelDownloadState.Ready
+    val smartAudioProcessor = remember { SmartAudioProcessor() }
+    LaunchedEffect(smartAudioProfile) {
+        smartAudioProcessor.profile = smartAudioProfile
+    }
+
+    val forcePcmForAiCc = (aiCcEnabled && modelState is ModelDownloadState.Ready) ||
+        smartAudioProfile != SmartAudioProfile.OFF
 
     val exoPlayer = remember(context, bufferProfile, forcePcmForAiCc) {
         val dataSourceFactory = DefaultHttpDataSource.Factory()
@@ -297,7 +370,7 @@ fun FullscreenPlayerOverlay(
                     DefaultAudioSink.Builder(ctx)
                 }
                 return builder
-                    .setAudioProcessors(arrayOf(audioTap))
+                    .setAudioProcessors(arrayOf(audioTap, smartAudioProcessor))
                     .build()
             }
         }
@@ -312,7 +385,7 @@ fun FullscreenPlayerOverlay(
     }
 
     // Lifecycle for on-device AI caption engine (kept warm in CaptionEnginePool across channel switches)
-    DisposableEffect(aiCcEnabled, aiCaptionModel, modelState, mediaKey, isSeekableStream) {
+    DisposableEffect(aiCcEnabled, aiCaptionModel, modelState, mediaKey, isSeekableStream, commercialDetectionEnabled, commercialDetector) {
         val ready = modelState as? ModelDownloadState.Ready
         if (aiCcEnabled && ready != null) {
             val engine = CaptionEnginePool.acquire(ready.paths)
@@ -326,12 +399,24 @@ fun FullscreenPlayerOverlay(
                     CaptionTimelineCache.markTranscribedSpan(mediaKey, startMs, endMs)
                 }
             } else null
+            engine.onAudioFrameRms = if (commercialDetectionEnabled) {
+                { rms, frameDurationMs, mediaPosMs ->
+                    commercialDetector.onAudioFrameRms(rms, frameDurationMs, mediaPosMs)
+                }
+            } else null
+            engine.onSpeechCueForDetector = if (commercialDetectionEnabled) {
+                { text, mediaPosMs ->
+                    commercialDetector.onCaptionText(text, mediaPosMs)
+                }
+            } else null
             captionEngine = engine
             audioTap.tapEnabled = true
             onDispose {
                 audioTap.tapEnabled = false
                 engine.onTimedCueCommitted = null
                 engine.onSpanTranscribed = null
+                engine.onAudioFrameRms = null
+                engine.onSpeechCueForDetector = null
                 if (captionEngine === engine) captionEngine = null
                 engine.resetStream()
             }
@@ -341,6 +426,82 @@ fun FullscreenPlayerOverlay(
             replayingCachedCc = false
             cachedCaptionLines = emptyList()
             onDispose {}
+        }
+    }
+
+    LaunchedEffect(exoPlayer, shouldAutoMuteNow) {
+        exoPlayer.volume = if (shouldAutoMuteNow) 0f else 1f
+    }
+
+    val performSmartSkip: () -> Unit = {
+        val dur = exoPlayer.duration.coerceAtLeast(durationMs)
+        val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (isSeekableStream && dur > 5_000L) {
+            val nowWall = System.currentTimeMillis()
+            val knownEnd = CommercialTimelineCache.nextSkipTargetMs(mediaKey, cur)
+            val targetPos: Long
+            val noticeText: String
+            if (knownEnd != null) {
+                targetPos = knownEnd.coerceAtMost(dur - 3_000L).coerceAtLeast(cur)
+                smartHopCount = 0
+                noticeText = "Skipped marked commercial"
+            } else {
+                val consecutiveHop = (nowWall - lastSmartHopWallMs) <= 15_000L
+                smartHopCount = if (consecutiveHop) smartHopCount + 1 else 1
+                val hopMs = if (smartHopCount == 1) 120_000L else 30_000L
+                targetPos = (cur + hopMs).coerceAtMost(dur - 5_000L).coerceAtLeast(cur)
+                lastSmartHopWallMs = nowWall
+                commercialDetector.recordManualOrSkippedSpan(cur, targetPos, "Skipped commercial")
+                noticeText = if (hopMs >= 120_000L) "Skipped ahead +2:00 (Undo available)" else "Skipped ahead +0:30 (Undo available)"
+            }
+            if (targetPos > cur + 1_000L) {
+                undoSkipFromPosMs = cur
+                undoSkipDeadlineMs = nowWall + 12_000L
+                exoPlayer.seekTo(targetPos)
+                atomicPlaybackPosMs.set(targetPos)
+                positionMs = targetPos
+                captionEngine?.resetStream()
+                ccNotice = noticeText
+                showOsd = true
+                osdTick++
+            }
+        }
+    }
+
+    LaunchedEffect(skipCommercialNonce) {
+        if (skipCommercialNonce > lastHandledSkipNonce) {
+            lastHandledSkipNonce = skipCommercialNonce
+            if (isSeekableStream) {
+                performSmartSkip()
+            }
+        }
+    }
+
+    LaunchedEffect(
+        commercialState.inCommercial,
+        autoSkipCommercials,
+        commercialDetectionEnabled,
+        isSeekableStream,
+        suppressAutoSkipUntilMs
+    ) {
+        if (
+            isSeekableStream &&
+            commercialDetectionEnabled &&
+            autoSkipCommercials &&
+            commercialState.inCommercial &&
+            System.currentTimeMillis() >= suppressAutoSkipUntilMs &&
+            smartHopCount < 3
+        ) {
+            performSmartSkip()
+        }
+    }
+
+    LaunchedEffect(undoSkipDeadlineMs) {
+        if (undoSkipDeadlineMs > 0L) {
+            val remaining = (undoSkipDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (remaining > 0L) delay(remaining)
+            undoSkipFromPosMs = -1L
+            undoSkipDeadlineMs = 0L
         }
     }
 
@@ -392,6 +553,24 @@ fun FullscreenPlayerOverlay(
                 }
             }
 
+            override fun onMetadata(metadata: Metadata) {
+                if (!commercialDetectionEnabled) return
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                for (i in 0 until metadata.length()) {
+                    val entry = metadata.get(i)
+                    if (entry is SpliceInsertCommand) {
+                        if (entry.outOfNetworkIndicator) {
+                            val durMs = if (entry.breakDurationUs != C.TIME_UNSET && entry.breakDurationUs > 0L) {
+                                entry.breakDurationUs / 1_000L
+                            } else null
+                            commercialDetector.onScte35CueOut(pos, durMs)
+                        } else if (!entry.spliceEventCancelIndicator) {
+                            commercialDetector.onScte35CueIn(pos)
+                        }
+                    }
+                }
+            }
+
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
                 newPosition: Player.PositionInfo,
@@ -401,6 +580,7 @@ fun FullscreenPlayerOverlay(
                     val targetPos = newPosition.positionMs.coerceAtLeast(0L)
                     atomicPlaybackPosMs.set(targetPos)
                     captionEngine?.resetStream()
+                    commercialDetector.onSeek(targetPos)
                     if (aiCcEnabled && CaptionTimelineCache.isPositionCached(mediaKey, targetPos)) {
                         replayingCachedCc = true
                         cachedCaptionLines = CaptionTimelineCache.linesAt(mediaKey, targetPos)
@@ -446,9 +626,38 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+        DisposableEffect(exoPlayer) {
         onDispose {
+            exoPlayer.volume = 1f
             exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(timeshiftServer) {
+        onDispose {
+            timeshiftServer.release()
+        }
+    }
+
+    LaunchedEffect(target, liveTimeshiftEnabled) {
+        if (target is FullscreenPlaybackTarget.Live && liveTimeshiftEnabled) {
+            val candidateUrl = timeshiftUpstreamUrlProvider(target.channel).ifBlank { primaryUrl }
+            val looksTs = candidateUrl.startsWith("http") && !candidateUrl.contains(".m3u8", ignoreCase = true)
+            if (looksTs) {
+                val res = timeshiftServer.start(candidateUrl, proxyAddr = tailnetProxyProvider())
+                if (res.isSuccess) {
+                    liveTimeshiftActive = true
+                    activeUrl = res.getOrThrow()
+                } else {
+                    liveTimeshiftActive = false
+                }
+            } else {
+                liveTimeshiftActive = false
+                timeshiftServer.stop()
+            }
+        } else {
+            liveTimeshiftActive = false
+            timeshiftServer.stop()
         }
     }
 
@@ -498,8 +707,12 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    LaunchedEffect(showOsd, showStatsOverlay, showGamesSwitcher, showRecapOverlay, target, errorMessage) {
+    LaunchedEffect(showOsd, showStatsOverlay, showGamesSwitcher, showRecapOverlay, showMiniGuide, target, errorMessage) {
         when {
+            showMiniGuide -> {
+                delay(100L)
+                runCatching { miniGuideCloseFocus.requestFocus() }
+            }
             showRecapOverlay -> {
                 delay(100L)
                 runCatching { recapCloseFocus.requestFocus() }
@@ -574,6 +787,7 @@ fun FullscreenPlayerOverlay(
 
     BackHandler(enabled = anySubOverlayOpen) {
         when {
+            showMiniGuide -> showMiniGuide = false
             showRecapOverlay -> showRecapOverlay = false
             showGamesSwitcher -> showGamesSwitcher = false
             showStatsOverlay -> showStatsOverlay = false
@@ -583,7 +797,7 @@ fun FullscreenPlayerOverlay(
     }
     BackHandler(enabled = !anySubOverlayOpen) { onClose() }
 
-    val isSeekable = target !is FullscreenPlaybackTarget.Live
+    val isSeekable = target !is FullscreenPlaybackTarget.Live || liveTimeshiftActive
 
     Box(
         modifier = Modifier
@@ -628,8 +842,18 @@ fun FullscreenPlayerOverlay(
                             true
                         } else false
                     }
+                    KeyEvent.KEYCODE_GUIDE, KeyEvent.KEYCODE_MENU -> {
+                        if (liveChannels.isNotEmpty()) {
+                            showMiniGuide = !showMiniGuide
+                            osdTick++
+                            true
+                        } else false
+                    }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (showOsd && errorMessage == null) {
+                        if (showOsd && errorMessage == null && liveChannels.isNotEmpty()) {
+                            showMiniGuide = true
+                            true
+                        } else if (showOsd && errorMessage == null) {
                             true
                         } else if (target is FullscreenPlaybackTarget.Live) {
                             onTuneAdjacentChannel(-1)
@@ -949,6 +1173,44 @@ fun FullscreenPlayerOverlay(
             }
         }
 
+        // Non-focus-stealing commercial break badge in top-right when HUD is hidden
+        AnimatedVisibility(
+            visible = commercialDetectionEnabled && commercialState.inCommercial && !showOsd && !anySubOverlayOpen && errorMessage == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = if (showCrunchToast && activeCrunchTimeAlert != null) 118.dp else 24.dp, end = 32.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(TvColors.Background.copy(alpha = 0.88f))
+                    .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFF59E0B))
+                )
+                Text(
+                    text = when {
+                        shouldAutoMuteNow -> "AD BREAK · MUTED"
+                        isSeekableStream -> "AD BREAK · OK to Skip"
+                        else -> "AD BREAK"
+                    },
+                    color = Color(0xFFF59E0B),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.8.sp
+                )
+            }
+        }
+
         AnimatedVisibility(
             visible = showOsd && !anySubOverlayOpen && errorMessage == null,
             enter = fadeIn(),
@@ -1009,7 +1271,20 @@ fun FullscreenPlayerOverlay(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val frac = program?.progressFraction() ?: 0f
-                            if (frac > 0f) {
+                            if (liveTimeshiftActive && timeshiftBufferedMs > 0L) {
+                                val behindMs = (durationMs - positionMs).coerceAtLeast(0L)
+                                val liveTag = if (behindMs > 12_000L) "−${formatDuration(behindMs)} BEHIND LIVE" else "LIVE · TIMESHIFT ${formatDuration(timeshiftBufferedMs)}"
+                                Spacer(Modifier.height(4.dp))
+                                Text(liveTag, color = if (behindMs > 12_000L) Color(0xFFF59E0B) else TvColors.HuluGreen, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(6.dp))
+                                SeekProgressBarWithCommercials(
+                                    progressFraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 1f,
+                                    durationMs = durationMs,
+                                    spans = commercialState.spans,
+                                    activeSpanStartMs = if (commercialState.inCommercial) commercialState.activeSpanStartMs else -1L,
+                                    currentPosMs = positionMs
+                                )
+                            } else if (frac > 0f) {
                                 Spacer(Modifier.height(8.dp))
                                 LinearProgressIndicator(
                                     progress = { frac },
@@ -1036,14 +1311,12 @@ fun FullscreenPlayerOverlay(
                             val frac = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                             Text("${formatDuration(positionMs)} / ${formatDuration(durationMs)}", color = TvColors.TextSecondary, fontSize = 12.sp)
                             Spacer(Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { frac },
-                                color = TvColors.HuluGreen,
-                                trackColor = Color.White.copy(alpha = 0.18f),
-                                modifier = Modifier
-                                    .fillMaxWidth(0.45f)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
+                            SeekProgressBarWithCommercials(
+                                progressFraction = frac,
+                                durationMs = durationMs,
+                                spans = commercialState.spans,
+                                activeSpanStartMs = if (commercialState.inCommercial) commercialState.activeSpanStartMs else -1L,
+                                currentPosMs = positionMs
                             )
                         }
 
@@ -1054,14 +1327,12 @@ fun FullscreenPlayerOverlay(
                             val frac = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                             Text("${formatDuration(positionMs)} / ${formatDuration(durationMs)}", color = TvColors.TextSecondary, fontSize = 12.sp)
                             Spacer(Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { frac },
-                                color = TvColors.HuluGreen,
-                                trackColor = Color.White.copy(alpha = 0.18f),
-                                modifier = Modifier
-                                    .fillMaxWidth(0.45f)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
+                            SeekProgressBarWithCommercials(
+                                progressFraction = frac,
+                                durationMs = durationMs,
+                                spans = commercialState.spans,
+                                activeSpanStartMs = if (commercialState.inCommercial) commercialState.activeSpanStartMs else -1L,
+                                currentPosMs = positionMs
                             )
                         }
 
@@ -1078,14 +1349,12 @@ fun FullscreenPlayerOverlay(
                             val frac = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                             Text("${formatDuration(positionMs)} / ${formatDuration(durationMs)}", color = TvColors.TextSecondary, fontSize = 12.sp)
                             Spacer(Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { frac },
-                                color = TvColors.HuluGreen,
-                                trackColor = Color.White.copy(alpha = 0.18f),
-                                modifier = Modifier
-                                    .fillMaxWidth(0.45f)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
+                            SeekProgressBarWithCommercials(
+                                progressFraction = frac,
+                                durationMs = durationMs,
+                                spans = commercialState.spans,
+                                activeSpanStartMs = if (commercialState.inCommercial) commercialState.activeSpanStartMs else -1L,
+                                currentPosMs = positionMs
                             )
                             Spacer(Modifier.height(8.dp))
                         }
@@ -1102,6 +1371,41 @@ fun FullscreenPlayerOverlay(
                                 primary = true
                             ) {
                                 onJumpToCrunchTimeAlert(activeCrunchTimeAlert)
+                            }
+                        }
+                        if (isSeekableStream && commercialDetectionEnabled && (commercialState.inCommercial || CommercialTimelineCache.spanContaining(mediaKey, positionMs) != null)) {
+                            PlayerPillButton(
+                                label = "Skip Ad ⏭",
+                                primary = true
+                            ) {
+                                performSmartSkip()
+                            }
+                        }
+                        if (undoSkipFromPosMs >= 0L) {
+                            PlayerPillButton(
+                                label = "↩ Undo Skip",
+                                accent = true
+                            ) {
+                                val backTo = undoSkipFromPosMs
+                                undoSkipFromPosMs = -1L
+                                undoSkipDeadlineMs = 0L
+                                suppressAutoSkipUntilMs = System.currentTimeMillis() + 15_000L
+                                exoPlayer.seekTo(backTo)
+                                atomicPlaybackPosMs.set(backTo)
+                                positionMs = backTo
+                                captionEngine?.resetStream()
+                                ccNotice = "Returned before ad skip"
+                                osdTick++
+                            }
+                        }
+                        if (shouldAutoMuteNow) {
+                            PlayerPillButton(
+                                label = "🔊 Unmute Ad",
+                                accent = true
+                            ) {
+                                userOverrodeMuteForBreak = true
+                                exoPlayer.volume = 1f
+                                osdTick++
                             }
                         }
                         PlayerPillButton(
@@ -1198,6 +1502,31 @@ fun FullscreenPlayerOverlay(
                             label = if (bufferProfile == BufferProfile.TRAVEL_HIGH) "Buffer: Travel" else "Buffer: Fast",
                             accent = bufferProfile == BufferProfile.TRAVEL_HIGH
                         ) { onToggleBufferProfile() }
+                        val audioLabel = when (smartAudioProfile) {
+                            SmartAudioProfile.OFF -> "Audio: Off"
+                            SmartAudioProfile.SMART_TV_2_1 -> "Audio: Smart 2.1"
+                            SmartAudioProfile.NIGHT_MODE -> "Audio: Night"
+                        }
+                        PlayerPillButton(
+                            label = audioLabel,
+                            accent = smartAudioProfile != SmartAudioProfile.OFF
+                        ) {
+                            onCycleSmartAudioProfile()
+                            osdTick++
+                        }
+                        if (liveChannels.isNotEmpty()) {
+                            PlayerPillButton("Guide ☰") {
+                                showMiniGuide = true
+                            }
+                        }
+                        if (liveTimeshiftActive && durationMs > 0L && (durationMs - positionMs) > 12_000L) {
+                            PlayerPillButton("● Jump to Live", primary = true) {
+                                val edge = (durationMs - 2_000L).coerceAtLeast(0L)
+                                exoPlayer.seekTo(edge)
+                                positionMs = edge
+                                osdTick++
+                            }
+                        }
                         PlayerPillButton("Exit") { onClose() }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -1210,6 +1539,120 @@ fun FullscreenPlayerOverlay(
                         color = TvColors.TextMuted,
                         fontSize = 11.sp
                     )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showMiniGuide && liveChannels.isNotEmpty(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val currentChannelId = (target as? FullscreenPlaybackTarget.Live)?.channel?.streamId
+            val filtered = remember(liveChannels, miniGuideFilter, favoriteChannelIds, sportsByChannelId) {
+                when (miniGuideFilter) {
+                    "favorites" -> liveChannels.filter { it.streamId in favoriteChannelIds }
+                    "sports" -> liveChannels.filter { it.streamId in sportsByChannelId }
+                    "catchup" -> liveChannels.filter { it.hasCatchUp }
+                    else -> liveChannels
+                }.take(80)
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .width(380.dp)
+                        .background(TvColors.Background.copy(alpha = 0.90f))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f))
+                        .padding(horizontal = 18.dp, vertical = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("MINI-GUIDE", color = TvColors.HuluGreen, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.0.sp)
+                            Text("${filtered.size} channels", color = TvColors.TextSecondary, fontSize = 11.sp)
+                        }
+                        PlayerPillButton(
+                            label = "Close",
+                            primary = true,
+                            modifier = Modifier.focusRequester(miniGuideCloseFocus)
+                        ) {
+                            showMiniGuide = false
+                            osdTick++
+                            runCatching { rootFocusRequester.requestFocus() }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("all" to "All", "favorites" to "Favs", "sports" to "Sports", "catchup" to "Catch-Up").forEach { (id, label) ->
+                            PlayerPillButton(label = label, accent = miniGuideFilter == id) {
+                                miniGuideFilter = id
+                            }
+                        }
+                    }
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().weight(1f)
+                    ) {
+                        items(filtered, key = { it.streamId }) { ch ->
+                            val isCurrent = ch.streamId == currentChannelId
+                            val badge = sportsByChannelId[ch.streamId]
+                            Surface(
+                                onClick = {
+                                    showMiniGuide = false
+                                    onSelectChannelFromMiniGuide(ch)
+                                },
+                                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
+                                colors = ClickableSurfaceDefaults.colors(
+                                    containerColor = if (isCurrent) TvColors.HuluGreen.copy(alpha = 0.22f) else TvColors.SurfaceElevated.copy(alpha = 0.78f),
+                                    contentColor = TvColors.TextPrimary,
+                                    focusedContainerColor = TvColors.FocusRing,
+                                    focusedContentColor = TvColors.Background
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${ch.number}  ${ch.name}",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (badge != null) {
+                                            Text(
+                                                text = badge.badgeText,
+                                                color = TvColors.HuluGreen,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = ch.currentProgram?.title ?: if (ch.hasCatchUp) "Catch-Up available" else "Live Channel",
+                                        fontSize = 11.sp,
+                                        color = TvColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1970,6 +2413,82 @@ private fun PlayerPillButton(
         )
     ) {
         Text(text = label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun SeekProgressBarWithCommercials(
+    progressFraction: Float,
+    durationMs: Long,
+    spans: List<CommercialSpan>,
+    activeSpanStartMs: Long,
+    currentPosMs: Long
+) {
+    val amber = Color(0xFFF59E0B)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.50f)
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(Color.White.copy(alpha = 0.18f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
+                    .background(TvColors.HuluGreen.copy(alpha = 0.90f))
+            )
+            if (durationMs > 0L) {
+                spans.forEach { span ->
+                    val startFrac = (span.startMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    val endFrac = (span.endMs.toFloat() / durationMs.toFloat()).coerceIn(startFrac, 1f)
+                    val clampedEnd = endFrac.coerceAtLeast(startFrac + 0.012f).coerceAtMost(1f)
+                    val widthFrac = (clampedEnd - startFrac).coerceAtLeast(0.012f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(clampedEnd)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .fillMaxWidth((widthFrac / clampedEnd.coerceAtLeast(0.012f)).coerceIn(0f, 1f))
+                                .background(amber.copy(alpha = 0.92f))
+                        )
+                    }
+                }
+                if (activeSpanStartMs >= 0L && currentPosMs > activeSpanStartMs) {
+                    val startFrac = (activeSpanStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    val endFrac = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(startFrac, 1f)
+                    val clampedEnd = endFrac.coerceAtLeast(startFrac + 0.012f).coerceAtMost(1f)
+                    val widthFrac = (clampedEnd - startFrac).coerceAtLeast(0.012f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(clampedEnd)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .fillMaxWidth((widthFrac / clampedEnd.coerceAtLeast(0.012f)).coerceIn(0f, 1f))
+                                .background(amber)
+                        )
+                    }
+                }
+            }
+        }
+        if (spans.isNotEmpty() || activeSpanStartMs >= 0L) {
+            val count = spans.size + if (activeSpanStartMs >= 0L) 1 else 0
+            Text(
+                text = if (count == 1) "1 ad break marked (amber)" else "$count ad breaks marked (amber)",
+                color = amber,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }
 

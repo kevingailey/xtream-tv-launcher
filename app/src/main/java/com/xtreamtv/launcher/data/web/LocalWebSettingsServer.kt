@@ -2,8 +2,14 @@ package com.xtreamtv.launcher.data.web
 
 import com.xtreamtv.launcher.data.assistant.AssistantReply
 import com.xtreamtv.launcher.data.assistant.AssistantUiState
+import com.xtreamtv.launcher.data.assistant.FeedbackCounts
+import com.xtreamtv.launcher.data.assistant.LocalLlmState
+import com.xtreamtv.launcher.data.assistant.LocalLlmTestResult
 import com.xtreamtv.launcher.data.assistant.LocalTtsState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
+import com.xtreamtv.launcher.data.assistant.VoiceFeedbackEntry
+import com.xtreamtv.launcher.data.update.OtaReleaseInfo
+import com.xtreamtv.launcher.data.update.OtaUpdateState
 import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
@@ -75,7 +81,9 @@ data class WebSettingsSnapshot(
     val liveCategories: List<MediaCategory> = emptyList(),
     val liveChannels: List<WebChannelSummary> = emptyList(),
     val assistantState: AssistantUiState = AssistantUiState(),
-    val reminders: List<ShowReminder> = emptyList()
+    val reminders: List<ShowReminder> = emptyList(),
+    val otaUpdateState: OtaUpdateState = OtaUpdateState.Idle("1.0.0"),
+    val feedbackCounts: FeedbackCounts = FeedbackCounts(0, 0, 0)
 )
 
 class LocalWebSettingsServer(
@@ -134,6 +142,26 @@ class LocalWebSettingsServer(
     private val onLocalTtsTest: suspend (engine: String) -> Result<Pair<Int, Long>> = {
         Result.failure(UnsupportedOperationException("TTS test unavailable"))
     },
+    private val onLocalLlmDownload: suspend (urlOverride: String?) -> Result<Unit> = {
+        Result.failure(UnsupportedOperationException("Local LLM unavailable"))
+    },
+    private val onLocalLlmDelete: suspend () -> Unit = {},
+    private val onLocalLlmStop: () -> Unit = {},
+    private val onLocalLlmTest: suspend () -> Result<LocalLlmTestResult> = {
+        Result.failure(UnsupportedOperationException("Local LLM test unavailable"))
+    },
+    private val onOtaCheck: suspend () -> Result<OtaReleaseInfo> = {
+        Result.failure(UnsupportedOperationException("OTA updates unavailable"))
+    },
+    private val onOtaInstall: suspend () -> Result<String> = {
+        Result.failure(UnsupportedOperationException("OTA install unavailable"))
+    },
+    private val onListFeedback: () -> List<VoiceFeedbackEntry> = { emptyList() },
+    private val onRateFeedback: (id: String, rating: String, tool: String, argsJson: String, reply: String) -> Result<VoiceFeedbackEntry> = { _, _, _, _, _ ->
+        Result.failure(UnsupportedOperationException("Feedback store unavailable"))
+    },
+    private val onExportFeedbackJsonl: () -> String = { "" },
+    private val onClearFeedback: () -> Unit = {},
     private val onRootHealth: suspend () -> SystemHealthSnapshot = { SystemHealthSnapshot() },
     private val onRootScreenshot: suspend () -> Result<ByteArray> = {
         Result.failure(UnsupportedOperationException("Screenshot unavailable"))
@@ -795,6 +823,156 @@ class LocalWebSettingsServer(
                         }.onFailure { err ->
                             writeError(output, 500, "Internal Server Error", err.message ?: "TTS synthesis failed")
                         }
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/llm/download" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val urlOverride = parsedObj?.stringOrNull("url")
+                        onLocalLlmDownload(urlOverride).onSuccess {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("localLlm", localLlmStateToJson(snapshotProvider().assistantState.localLlmState))
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Failed to download local LLM GGUF")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/llm/delete" -> {
+                        onLocalLlmDelete()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("localLlm", localLlmStateToJson(snapshotProvider().assistantState.localLlmState))
+                        }.toString()
+                        writeJson(output, 200, "OK", body)
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/llm/stop" -> {
+                        onLocalLlmStop()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("localLlm", localLlmStateToJson(snapshotProvider().assistantState.localLlmState))
+                        }.toString()
+                        writeJson(output, 200, "OK", body)
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/llm/test" -> {
+                        onLocalLlmTest().onSuccess { res ->
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("reply", res.reply)
+                                put("toolCalls", buildJsonArray { res.toolCalls.forEach { add(JsonPrimitive(it)) } })
+                                put("durationMs", res.durationMs)
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Local LLM test failed")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/ota/status" -> {
+                        val body = otaStateToJson(snapshotProvider().otaUpdateState).toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/ota/check" -> {
+                        onOtaCheck().onSuccess {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("ota", otaStateToJson(snapshotProvider().otaUpdateState))
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }.onFailure { err ->
+                            writeError(output, 502, "Bad Gateway", err.message ?: "OTA check failed")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/ota/install" -> {
+                        onOtaInstall().onSuccess { msg ->
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                                put("ota", otaStateToJson(snapshotProvider().otaUpdateState))
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "OTA install failed")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/assistant/feedback" -> {
+                        val items = onListFeedback()
+                        val body = buildJsonObject {
+                            put("total", items.size)
+                            put("good", items.count { it.rating == "good" })
+                            put("corrected", items.count { it.rating == "corrected" })
+                            put("entries", buildJsonArray {
+                                items.forEach { e ->
+                                    add(buildJsonObject {
+                                        put("id", e.id)
+                                        put("timestampMs", e.timestampMs)
+                                        put("userText", e.userText)
+                                        put("assistantReply", e.assistantReply)
+                                        put("source", e.source)
+                                        put("rating", e.rating)
+                                        put("correctedTool", e.correctedTool)
+                                        put("correctedArgsJson", e.correctedArgsJson)
+                                        put("correctedReply", e.correctedReply)
+                                        put("toolCalls", buildJsonArray {
+                                            e.toolCalls.forEach { tc ->
+                                                add(buildJsonObject {
+                                                    put("name", tc.name)
+                                                    put("argumentsJson", tc.argumentsJson)
+                                                })
+                                            }
+                                        })
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/feedback/rate" -> {
+                        val obj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                            ?: run {
+                                writeError(output, 400, "Bad Request", "Invalid JSON object")
+                                return
+                            }
+                        val id = obj.stringOrNull("id").orEmpty()
+                        val rating = obj.stringOrNull("rating").orEmpty()
+                        val tool = obj.stringOrNull("correctedTool").orEmpty()
+                        val argsJson = obj.stringOrNull("correctedArgsJson").orEmpty()
+                        val reply = obj.stringOrNull("correctedReply").orEmpty()
+                        onRateFeedback(id, rating, tool, argsJson, reply).onSuccess { updated ->
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("id", updated.id)
+                                put("rating", updated.rating)
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "Failed to rate feedback entry")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/assistant/feedback/export.jsonl" -> {
+                        val jsonl = onExportFeedbackJsonl().toByteArray(StandardCharsets.UTF_8)
+                        writeResponse(
+                            output = output,
+                            code = 200,
+                            reason = "OK",
+                            contentType = "application/x-ndjson; charset=utf-8",
+                            body = jsonl,
+                            headOnly = isHead,
+                            extraHeaders = mapOf("Content-Disposition" to "attachment; filename=\"real_examples.jsonl\"")
+                        )
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/feedback/clear" -> {
+                        onClearFeedback()
+                        writeJson(output, 200, "OK", buildJsonObject { put("ok", true) }.toString())
                     }
 
                     routeMethod == "GET" && path == "/api/reminders" -> {
@@ -1774,6 +1952,8 @@ class LocalWebSettingsServer(
         put("canRestart", np.canRestart)
         put("aiCcEnabled", np.aiCcEnabled)
         put("nativeCcEnabled", np.nativeCcEnabled)
+        put("inCommercial", np.inCommercial)
+        put("commercialSpanCount", np.commercialSpanCount)
     }
 
     private fun servicesToJsonArray(list: List<TailscaleServicePeer>) = buildJsonArray {
@@ -1848,6 +2028,7 @@ class LocalWebSettingsServer(
         put("errorMessage", state.errorMessage ?: "")
         put("isLoadingModels", state.isLoadingModels)
         put("localTts", localTtsStateToJson(state.localTtsState))
+        put("localLlm", localLlmStateToJson(state.localLlmState))
         put("availableModels", buildJsonArray { state.availableModels.forEach { add(JsonPrimitive(it)) } })
         put("history", buildJsonArray {
             state.history.forEach { turn ->
@@ -1881,6 +2062,64 @@ class LocalWebSettingsServer(
                 put("totalBytes", state.totalBytes)
             }
             is LocalTtsState.Error -> {
+                put("status", "ERROR")
+                put("message", state.message)
+            }
+        }
+    }
+
+    private fun localLlmStateToJson(state: LocalLlmState): JsonObject = buildJsonObject {
+        when (state) {
+            LocalLlmState.NotDownloaded -> put("status", "NOT_DOWNLOADED")
+            is LocalLlmState.Downloading -> {
+                put("status", "DOWNLOADING")
+                put("progressPercent", state.progressPercent)
+                put("stage", state.stage)
+            }
+            is LocalLlmState.Ready -> {
+                put("status", "READY")
+                put("totalBytes", state.totalBytes)
+                put("fileName", state.fileName)
+                put("serverRunning", state.serverRunning)
+            }
+            is LocalLlmState.Error -> {
+                put("status", "ERROR")
+                put("message", state.message)
+            }
+        }
+    }
+
+    private fun otaStateToJson(state: OtaUpdateState): JsonObject = buildJsonObject {
+        put("currentVersion", state.currentVersion)
+        when (state) {
+            is OtaUpdateState.Idle -> put("status", "IDLE")
+            is OtaUpdateState.Checking -> put("status", "CHECKING")
+            is OtaUpdateState.UpToDate -> {
+                put("status", "UP_TO_DATE")
+                put("latestTag", state.latestTag)
+            }
+            is OtaUpdateState.Available -> {
+                put("status", "AVAILABLE")
+                put("tagName", state.release.tagName)
+                put("title", state.release.title)
+                put("apkName", state.release.apkName)
+                put("apkSizeBytes", state.release.apkSizeBytes)
+                put("notes", state.release.notes.take(400))
+            }
+            is OtaUpdateState.Downloading -> {
+                put("status", "DOWNLOADING")
+                put("progressPercent", state.progressPercent)
+                put("stage", state.stage)
+            }
+            is OtaUpdateState.Installing -> {
+                put("status", "INSTALLING")
+                put("tagName", state.tagName)
+            }
+            is OtaUpdateState.Installed -> {
+                put("status", "INSTALLED")
+                put("tagName", state.tagName)
+            }
+            is OtaUpdateState.Error -> {
                 put("status", "ERROR")
                 put("message", state.message)
             }

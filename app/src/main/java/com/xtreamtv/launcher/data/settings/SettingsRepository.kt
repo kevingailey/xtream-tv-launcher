@@ -9,11 +9,13 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.xtreamtv.launcher.data.assistant.LocalLlmPreset
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
+import com.xtreamtv.launcher.data.model.SmartAudioProfile
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.root.FireTvRemoteButton
 import com.xtreamtv.launcher.data.root.RemapButtonAction
@@ -55,6 +57,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val ASSISTANT_STT_MODEL = stringPreferencesKey("assistant_stt_model")
         val ASSISTANT_TTS_MODEL = stringPreferencesKey("assistant_tts_model")
         val ASSISTANT_TTS_VOICE = stringPreferencesKey("assistant_tts_voice")
+        val ASSISTANT_LOCAL_MODEL_URL = stringPreferencesKey("assistant_local_model_url")
         val PRIVATE_DNS_HOST = stringPreferencesKey("private_dns_host")
         val SWAPPINESS_PROFILE = stringPreferencesKey("swappiness_profile")
         val BUTTON_REMAP_ENABLED = booleanPreferencesKey("button_remap_enabled")
@@ -69,6 +72,14 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val TAILSCALE_REMOTE_ADB = booleanPreferencesKey("tailscale_remote_adb")
         val TAILSCALE_EXIT_NODE = stringPreferencesKey("tailscale_exit_node")
         val CRUNCH_TIME_ALERTS_ENABLED = booleanPreferencesKey("crunch_time_alerts_enabled")
+        val COMMERCIAL_DETECTION_ENABLED = booleanPreferencesKey("commercial_detection_enabled")
+        val AUTO_SKIP_COMMERCIALS = booleanPreferencesKey("auto_skip_commercials")
+        val AUTO_MUTE_COMMERCIALS = booleanPreferencesKey("auto_mute_commercials")
+        val OTA_GITHUB_REPO = stringPreferencesKey("ota_github_repo")
+        val OTA_GITHUB_TOKEN = stringPreferencesKey("ota_github_token")
+        val LIVE_TIMESHIFT_ENABLED = booleanPreferencesKey("live_timeshift_enabled")
+        val ASSISTANT_FEEDBACK_LOGGING = booleanPreferencesKey("assistant_feedback_logging")
+        val SMART_AUDIO_PROFILE = stringPreferencesKey("smart_audio_profile")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map(::mapPrefsToSettings)
@@ -118,6 +129,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             assistantSttModel = prefs[Keys.ASSISTANT_STT_MODEL] ?: "whisper-1",
             assistantTtsModel = prefs[Keys.ASSISTANT_TTS_MODEL] ?: "tts-1",
             assistantTtsVoice = prefs[Keys.ASSISTANT_TTS_VOICE] ?: "alloy",
+            assistantLocalModelUrl = prefs[Keys.ASSISTANT_LOCAL_MODEL_URL] ?: LocalLlmPreset.LFM2_350M_Q4.url,
             privateDnsHost = prefs[Keys.PRIVATE_DNS_HOST].orEmpty(),
             swappinessProfile = enumOrDefault(prefs[Keys.SWAPPINESS_PROFILE], SwappinessProfile.DEFAULT),
             buttonRemapEnabled = prefs[Keys.BUTTON_REMAP_ENABLED] ?: false,
@@ -131,7 +143,15 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             trimAmazonAppsOnBoot = prefs[Keys.TRIM_AMAZON_APPS_ON_BOOT] ?: false,
             tailscaleRemoteAdb = prefs[Keys.TAILSCALE_REMOTE_ADB] ?: false,
             tailscaleExitNode = prefs[Keys.TAILSCALE_EXIT_NODE].orEmpty(),
-            crunchTimeAlertsEnabled = prefs[Keys.CRUNCH_TIME_ALERTS_ENABLED] ?: true
+            crunchTimeAlertsEnabled = prefs[Keys.CRUNCH_TIME_ALERTS_ENABLED] ?: true,
+            commercialDetectionEnabled = prefs[Keys.COMMERCIAL_DETECTION_ENABLED] ?: true,
+            autoSkipCommercials = prefs[Keys.AUTO_SKIP_COMMERCIALS] ?: false,
+            autoMuteCommercials = prefs[Keys.AUTO_MUTE_COMMERCIALS] ?: false,
+            otaGithubRepo = prefs[Keys.OTA_GITHUB_REPO]?.ifBlank { "kevingailey/xtream-tv-launcher" } ?: "kevingailey/xtream-tv-launcher",
+            otaGithubToken = prefs[Keys.OTA_GITHUB_TOKEN].orEmpty(),
+            liveTimeshiftEnabled = prefs[Keys.LIVE_TIMESHIFT_ENABLED] ?: true,
+            assistantFeedbackLogging = prefs[Keys.ASSISTANT_FEEDBACK_LOGGING] ?: true,
+            smartAudioProfile = enumOrDefault(prefs[Keys.SMART_AUDIO_PROFILE], SmartAudioProfile.SMART_TV_2_1)
         )
     }
 
@@ -180,6 +200,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.assistantSttModel != null) prefs[Keys.ASSISTANT_STT_MODEL] = updated.assistantSttModel
             if (patch.assistantTtsModel != null) prefs[Keys.ASSISTANT_TTS_MODEL] = updated.assistantTtsModel
             if (patch.assistantTtsVoice != null) prefs[Keys.ASSISTANT_TTS_VOICE] = updated.assistantTtsVoice
+            if (patch.assistantLocalModelUrl != null) prefs[Keys.ASSISTANT_LOCAL_MODEL_URL] = updated.assistantLocalModelUrl
             if (patch.privateDnsHost != null) prefs[Keys.PRIVATE_DNS_HOST] = updated.privateDnsHost
             if (patch.swappinessProfile != null) prefs[Keys.SWAPPINESS_PROFILE] = updated.swappinessProfile.name
             if (patch.buttonRemapEnabled != null) prefs[Keys.BUTTON_REMAP_ENABLED] = updated.buttonRemapEnabled
@@ -194,6 +215,14 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.tailscaleRemoteAdb != null) prefs[Keys.TAILSCALE_REMOTE_ADB] = updated.tailscaleRemoteAdb
             if (patch.tailscaleExitNode != null) prefs[Keys.TAILSCALE_EXIT_NODE] = updated.tailscaleExitNode
             if (patch.crunchTimeAlertsEnabled != null) prefs[Keys.CRUNCH_TIME_ALERTS_ENABLED] = updated.crunchTimeAlertsEnabled
+            if (patch.commercialDetectionEnabled != null) prefs[Keys.COMMERCIAL_DETECTION_ENABLED] = updated.commercialDetectionEnabled
+            if (patch.autoSkipCommercials != null) prefs[Keys.AUTO_SKIP_COMMERCIALS] = updated.autoSkipCommercials
+            if (patch.autoMuteCommercials != null) prefs[Keys.AUTO_MUTE_COMMERCIALS] = updated.autoMuteCommercials
+            if (patch.otaGithubRepo != null) prefs[Keys.OTA_GITHUB_REPO] = updated.otaGithubRepo
+            if (patch.otaGithubToken != null) prefs[Keys.OTA_GITHUB_TOKEN] = updated.otaGithubToken
+            if (patch.liveTimeshiftEnabled != null) prefs[Keys.LIVE_TIMESHIFT_ENABLED] = updated.liveTimeshiftEnabled
+            if (patch.assistantFeedbackLogging != null) prefs[Keys.ASSISTANT_FEEDBACK_LOGGING] = updated.assistantFeedbackLogging
+            if (patch.smartAudioProfile != null) prefs[Keys.SMART_AUDIO_PROFILE] = updated.smartAudioProfile.name
         }
         return result
     }
@@ -238,6 +267,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         applyPatch(SettingsPatch(assistantCustomPrompt = prompt))
     }
 
+    suspend fun updateAssistantLocalModelUrl(url: String) {
+        applyPatch(SettingsPatch(assistantLocalModelUrl = url))
+    }
+
     suspend fun updateTrimAmazonAppsOnBoot(enabled: Boolean) {
         applyPatch(SettingsPatch(trimAmazonAppsOnBoot = enabled))
     }
@@ -248,6 +281,34 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateCrunchTimeAlertsEnabled(enabled: Boolean) {
         applyPatch(SettingsPatch(crunchTimeAlertsEnabled = enabled))
+    }
+
+    suspend fun updateCommercialDetectionEnabled(enabled: Boolean) {
+        applyPatch(SettingsPatch(commercialDetectionEnabled = enabled))
+    }
+
+    suspend fun updateAutoSkipCommercials(enabled: Boolean) {
+        applyPatch(SettingsPatch(autoSkipCommercials = enabled))
+    }
+
+    suspend fun updateAutoMuteCommercials(enabled: Boolean) {
+        applyPatch(SettingsPatch(autoMuteCommercials = enabled))
+    }
+
+    suspend fun updateOtaConfig(repo: String, token: String) {
+        applyPatch(SettingsPatch(otaGithubRepo = repo, otaGithubToken = token))
+    }
+
+    suspend fun updateLiveTimeshiftEnabled(enabled: Boolean) {
+        applyPatch(SettingsPatch(liveTimeshiftEnabled = enabled))
+    }
+
+    suspend fun updateAssistantFeedbackLogging(enabled: Boolean) {
+        applyPatch(SettingsPatch(assistantFeedbackLogging = enabled))
+    }
+
+    suspend fun updateSmartAudioProfile(profile: SmartAudioProfile) {
+        applyPatch(SettingsPatch(smartAudioProfile = profile))
     }
 
     suspend fun updateTailscaleExitNode(exitNode: String) {

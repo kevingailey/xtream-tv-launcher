@@ -5,6 +5,7 @@ import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
+import com.xtreamtv.launcher.data.model.SmartAudioProfile
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.root.RemapButtonAction
 import com.xtreamtv.launcher.data.root.RootToolsParsers
@@ -65,6 +66,7 @@ enum class SettingKey(
     ASSISTANT_STT_MODEL("assistantSttModel", "Speech-to-Text (STT) Model", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
     ASSISTANT_TTS_MODEL("assistantTtsModel", "Text-to-Speech (TTS) Model", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
     ASSISTANT_TTS_VOICE("assistantTtsVoice", "TTS Voice", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
+    ASSISTANT_LOCAL_MODEL_URL("assistantLocalModelUrl", "On-Device LLM GGUF URL", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
     PRIVATE_DNS_HOST("privateDnsHost", "Private DNS / Ad Blocker", "Root Power Tools", SettingInputType.TEXT),
     SWAPPINESS_PROFILE("swappinessProfile", "Memory Swappiness Profile", "Root Power Tools", SettingInputType.SINGLE_SELECT),
     BUTTON_REMAP_ENABLED("buttonRemapEnabled", "Remap Fire TV Remote Buttons", "Root Power Tools", SettingInputType.TOGGLE),
@@ -78,7 +80,15 @@ enum class SettingKey(
     TRIM_AMAZON_APPS_ON_BOOT("trimAmazonAppsOnBoot", "Trim Idle Amazon Apps on Boot", "Root Power Tools", SettingInputType.TOGGLE),
     TAILSCALE_REMOTE_ADB("tailscaleRemoteAdb", "Remote ADB over Tailscale (:5555)", "Tailscale, Rows & Launcher", SettingInputType.TOGGLE),
     TAILSCALE_EXIT_NODE("tailscaleExitNode", "Tailscale Exit Node", "Tailscale, Rows & Launcher", SettingInputType.TEXT),
-    CRUNCH_TIME_ALERTS_ENABLED("crunchTimeAlertsEnabled", "Crunch-Time Sports Alerts", "Playback & Display", SettingInputType.TOGGLE)
+    CRUNCH_TIME_ALERTS_ENABLED("crunchTimeAlertsEnabled", "Crunch-Time Sports Alerts", "Playback & Display", SettingInputType.TOGGLE),
+    COMMERCIAL_DETECTION_ENABLED("commercialDetectionEnabled", "AI CC Commercial Detection", "Playback & Catch-Up", SettingInputType.TOGGLE),
+    AUTO_SKIP_COMMERCIALS("autoSkipCommercials", "Auto-Skip Detected Commercials", "Playback & Catch-Up", SettingInputType.TOGGLE),
+    AUTO_MUTE_COMMERCIALS("autoMuteCommercials", "Auto-Mute Live TV Commercials", "Playback & Catch-Up", SettingInputType.TOGGLE),
+    OTA_GITHUB_REPO("otaGithubRepo", "GitHub Releases Repo", "Root Power Tools", SettingInputType.TEXT),
+    OTA_GITHUB_TOKEN("otaGithubToken", "GitHub PAT (Private Repo)", "Root Power Tools", SettingInputType.PASSWORD),
+    LIVE_TIMESHIFT_ENABLED("liveTimeshiftEnabled", "Live TV Timeshift Buffer", "Playback & Catch-Up", SettingInputType.TOGGLE),
+    ASSISTANT_FEEDBACK_LOGGING("assistantFeedbackLogging", "Log Voice Turns for LFM2 Fine-Tune", "Voice Assistant (OpenAI API)", SettingInputType.TOGGLE),
+    SMART_AUDIO_PROFILE("smartAudioProfile", "Smart Audio Profile", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT)
 }
 
 @Serializable
@@ -124,6 +134,7 @@ data class SettingsPatch(
     val assistantSttModel: String? = null,
     val assistantTtsModel: String? = null,
     val assistantTtsVoice: String? = null,
+    val assistantLocalModelUrl: String? = null,
     val privateDnsHost: String? = null,
     val swappinessProfile: SwappinessProfile? = null,
     val buttonRemapEnabled: Boolean? = null,
@@ -137,7 +148,15 @@ data class SettingsPatch(
     val trimAmazonAppsOnBoot: Boolean? = null,
     val tailscaleRemoteAdb: Boolean? = null,
     val tailscaleExitNode: String? = null,
-    val crunchTimeAlertsEnabled: Boolean? = null
+    val crunchTimeAlertsEnabled: Boolean? = null,
+    val commercialDetectionEnabled: Boolean? = null,
+    val autoSkipCommercials: Boolean? = null,
+    val autoMuteCommercials: Boolean? = null,
+    val otaGithubRepo: String? = null,
+    val otaGithubToken: String? = null,
+    val liveTimeshiftEnabled: Boolean? = null,
+    val assistantFeedbackLogging: Boolean? = null,
+    val smartAudioProfile: SmartAudioProfile? = null
 )
 
 object SettingsSchema {
@@ -183,6 +202,10 @@ object SettingsSchema {
             }
 
             SettingKey.SWAPPINESS_PROFILE -> SwappinessProfile.entries.map {
+                SettingOption(value = it.name, label = it.label)
+            }
+
+            SettingKey.SMART_AUDIO_PROFILE -> SmartAudioProfile.entries.map {
                 SettingOption(value = it.name, label = it.label)
             }
 
@@ -241,6 +264,7 @@ object SettingsSchema {
         put(SettingKey.ASSISTANT_STT_MODEL.jsonKey, settings.assistantSttModel)
         put(SettingKey.ASSISTANT_TTS_MODEL.jsonKey, settings.assistantTtsModel)
         put(SettingKey.ASSISTANT_TTS_VOICE.jsonKey, settings.assistantTtsVoice)
+        put(SettingKey.ASSISTANT_LOCAL_MODEL_URL.jsonKey, settings.assistantLocalModelUrl)
         put(SettingKey.PRIVATE_DNS_HOST.jsonKey, settings.privateDnsHost)
         put(SettingKey.SWAPPINESS_PROFILE.jsonKey, settings.swappinessProfile.name)
         put(SettingKey.BUTTON_REMAP_ENABLED.jsonKey, settings.buttonRemapEnabled)
@@ -255,6 +279,14 @@ object SettingsSchema {
         put(SettingKey.TAILSCALE_REMOTE_ADB.jsonKey, settings.tailscaleRemoteAdb)
         put(SettingKey.TAILSCALE_EXIT_NODE.jsonKey, settings.tailscaleExitNode)
         put(SettingKey.CRUNCH_TIME_ALERTS_ENABLED.jsonKey, settings.crunchTimeAlertsEnabled)
+        put(SettingKey.COMMERCIAL_DETECTION_ENABLED.jsonKey, settings.commercialDetectionEnabled)
+        put(SettingKey.AUTO_SKIP_COMMERCIALS.jsonKey, settings.autoSkipCommercials)
+        put(SettingKey.AUTO_MUTE_COMMERCIALS.jsonKey, settings.autoMuteCommercials)
+        put(SettingKey.OTA_GITHUB_REPO.jsonKey, settings.otaGithubRepo)
+        put(SettingKey.OTA_GITHUB_TOKEN.jsonKey, settings.otaGithubToken)
+        put(SettingKey.LIVE_TIMESHIFT_ENABLED.jsonKey, settings.liveTimeshiftEnabled)
+        put(SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey, settings.assistantFeedbackLogging)
+        put(SettingKey.SMART_AUDIO_PROFILE.jsonKey, settings.smartAudioProfile.name)
     }
 
     fun parsePatch(body: JsonObject): SettingsPatch {
@@ -342,6 +374,9 @@ object SettingsSchema {
         val assistantTtsVoice = body[SettingKey.ASSISTANT_TTS_VOICE.jsonKey]?.let {
             requireString(SettingKey.ASSISTANT_TTS_VOICE, it)
         }
+        val assistantLocalModelUrl = body[SettingKey.ASSISTANT_LOCAL_MODEL_URL.jsonKey]?.let {
+            requireString(SettingKey.ASSISTANT_LOCAL_MODEL_URL, it)
+        }
         val privateDnsHost = body[SettingKey.PRIVATE_DNS_HOST.jsonKey]?.let { elem ->
             val raw = requireString(SettingKey.PRIVATE_DNS_HOST, elem)
             RootToolsParsers.validatePrivateDnsHost(raw)
@@ -386,6 +421,30 @@ object SettingsSchema {
         val crunchTimeAlertsEnabled = body[SettingKey.CRUNCH_TIME_ALERTS_ENABLED.jsonKey]?.let {
             requireBoolean(SettingKey.CRUNCH_TIME_ALERTS_ENABLED, it)
         }
+        val commercialDetectionEnabled = body[SettingKey.COMMERCIAL_DETECTION_ENABLED.jsonKey]?.let {
+            requireBoolean(SettingKey.COMMERCIAL_DETECTION_ENABLED, it)
+        }
+        val autoSkipCommercials = body[SettingKey.AUTO_SKIP_COMMERCIALS.jsonKey]?.let {
+            requireBoolean(SettingKey.AUTO_SKIP_COMMERCIALS, it)
+        }
+        val autoMuteCommercials = body[SettingKey.AUTO_MUTE_COMMERCIALS.jsonKey]?.let {
+            requireBoolean(SettingKey.AUTO_MUTE_COMMERCIALS, it)
+        }
+        val otaGithubRepo = body[SettingKey.OTA_GITHUB_REPO.jsonKey]?.let {
+            requireString(SettingKey.OTA_GITHUB_REPO, it)
+        }
+        val otaGithubToken = body[SettingKey.OTA_GITHUB_TOKEN.jsonKey]?.let {
+            requireString(SettingKey.OTA_GITHUB_TOKEN, it)
+        }
+        val liveTimeshiftEnabled = body[SettingKey.LIVE_TIMESHIFT_ENABLED.jsonKey]?.let {
+            requireBoolean(SettingKey.LIVE_TIMESHIFT_ENABLED, it)
+        }
+        val assistantFeedbackLogging = body[SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey]?.let {
+            requireBoolean(SettingKey.ASSISTANT_FEEDBACK_LOGGING, it)
+        }
+        val smartAudioProfile = body[SettingKey.SMART_AUDIO_PROFILE.jsonKey]?.let {
+            requireEnum(SettingKey.SMART_AUDIO_PROFILE, it, SmartAudioProfile.entries)
+        }
 
         return SettingsPatch(
             serverUrl = serverUrl,
@@ -414,6 +473,7 @@ object SettingsSchema {
             assistantSttModel = assistantSttModel,
             assistantTtsModel = assistantTtsModel,
             assistantTtsVoice = assistantTtsVoice,
+            assistantLocalModelUrl = assistantLocalModelUrl,
             privateDnsHost = privateDnsHost,
             swappinessProfile = swappinessProfile,
             buttonRemapEnabled = buttonRemapEnabled,
@@ -427,7 +487,15 @@ object SettingsSchema {
             trimAmazonAppsOnBoot = trimAmazonAppsOnBoot,
             tailscaleRemoteAdb = tailscaleRemoteAdb,
             tailscaleExitNode = tailscaleExitNode,
-            crunchTimeAlertsEnabled = crunchTimeAlertsEnabled
+            crunchTimeAlertsEnabled = crunchTimeAlertsEnabled,
+            commercialDetectionEnabled = commercialDetectionEnabled,
+            autoSkipCommercials = autoSkipCommercials,
+            autoMuteCommercials = autoMuteCommercials,
+            otaGithubRepo = otaGithubRepo,
+            otaGithubToken = otaGithubToken,
+            liveTimeshiftEnabled = liveTimeshiftEnabled,
+            assistantFeedbackLogging = assistantFeedbackLogging,
+            smartAudioProfile = smartAudioProfile
         )
     }
 
@@ -467,6 +535,7 @@ object SettingsSchema {
             assistantSttModel = patch.assistantSttModel?.trim() ?: current.assistantSttModel,
             assistantTtsModel = patch.assistantTtsModel?.trim() ?: current.assistantTtsModel,
             assistantTtsVoice = patch.assistantTtsVoice?.trim() ?: current.assistantTtsVoice,
+            assistantLocalModelUrl = patch.assistantLocalModelUrl?.trim() ?: current.assistantLocalModelUrl,
             privateDnsHost = patch.privateDnsHost?.let { RootToolsParsers.validatePrivateDnsHost(it) ?: current.privateDnsHost }
                 ?: current.privateDnsHost,
             swappinessProfile = patch.swappinessProfile ?: current.swappinessProfile,
@@ -481,7 +550,15 @@ object SettingsSchema {
             trimAmazonAppsOnBoot = patch.trimAmazonAppsOnBoot ?: current.trimAmazonAppsOnBoot,
             tailscaleRemoteAdb = patch.tailscaleRemoteAdb ?: current.tailscaleRemoteAdb,
             tailscaleExitNode = patch.tailscaleExitNode?.trim() ?: current.tailscaleExitNode,
-            crunchTimeAlertsEnabled = patch.crunchTimeAlertsEnabled ?: current.crunchTimeAlertsEnabled
+            crunchTimeAlertsEnabled = patch.crunchTimeAlertsEnabled ?: current.crunchTimeAlertsEnabled,
+            commercialDetectionEnabled = patch.commercialDetectionEnabled ?: current.commercialDetectionEnabled,
+            autoSkipCommercials = patch.autoSkipCommercials ?: current.autoSkipCommercials,
+            autoMuteCommercials = patch.autoMuteCommercials ?: current.autoMuteCommercials,
+            otaGithubRepo = patch.otaGithubRepo?.trim()?.ifBlank { "kevingailey/xtream-tv-launcher" } ?: current.otaGithubRepo,
+            otaGithubToken = patch.otaGithubToken?.trim() ?: current.otaGithubToken,
+            liveTimeshiftEnabled = patch.liveTimeshiftEnabled ?: current.liveTimeshiftEnabled,
+            assistantFeedbackLogging = patch.assistantFeedbackLogging ?: current.assistantFeedbackLogging,
+            smartAudioProfile = patch.smartAudioProfile ?: current.smartAudioProfile
         )
     }
 
@@ -592,6 +669,7 @@ object SettingsUiManifest {
         SettingKey.ASSISTANT_STT_MODEL to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_TTS_MODEL to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_TTS_VOICE to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_LOCAL_MODEL_URL to "SettingsOverlay.kt",
         SettingKey.PRIVATE_DNS_HOST to "SettingsOverlay.kt",
         SettingKey.SWAPPINESS_PROFILE to "SettingsOverlay.kt",
         SettingKey.BUTTON_REMAP_ENABLED to "SettingsOverlay.kt",
@@ -605,7 +683,15 @@ object SettingsUiManifest {
         SettingKey.TRIM_AMAZON_APPS_ON_BOOT to "SettingsOverlay.kt",
         SettingKey.TAILSCALE_REMOTE_ADB to "SettingsOverlay.kt",
         SettingKey.TAILSCALE_EXIT_NODE to "SettingsOverlay.kt",
-        SettingKey.CRUNCH_TIME_ALERTS_ENABLED to "SettingsOverlay.kt"
+        SettingKey.CRUNCH_TIME_ALERTS_ENABLED to "SettingsOverlay.kt",
+        SettingKey.COMMERCIAL_DETECTION_ENABLED to "SettingsOverlay.kt",
+        SettingKey.AUTO_SKIP_COMMERCIALS to "SettingsOverlay.kt",
+        SettingKey.AUTO_MUTE_COMMERCIALS to "SettingsOverlay.kt",
+        SettingKey.OTA_GITHUB_REPO to "SettingsOverlay.kt",
+        SettingKey.OTA_GITHUB_TOKEN to "SettingsOverlay.kt",
+        SettingKey.LIVE_TIMESHIFT_ENABLED to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_FEEDBACK_LOGGING to "SettingsOverlay.kt",
+        SettingKey.SMART_AUDIO_PROFILE to "SettingsOverlay.kt"
     )
 
     val TV_UI_SETTING_KEYS: Set<SettingKey> = TV_UI_SURFACE_BY_KEY.keys

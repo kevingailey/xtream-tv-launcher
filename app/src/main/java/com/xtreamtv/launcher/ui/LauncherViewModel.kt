@@ -19,6 +19,9 @@ import com.xtreamtv.launcher.data.assistant.AssistantHarness
 import com.xtreamtv.launcher.data.assistant.AssistantPhase
 import com.xtreamtv.launcher.data.assistant.AssistantReply
 import com.xtreamtv.launcher.data.assistant.AssistantUiState
+import com.xtreamtv.launcher.data.assistant.LocalLlmManager
+import com.xtreamtv.launcher.data.assistant.LocalLlmState
+import com.xtreamtv.launcher.data.assistant.LocalLlmTestResult
 import com.xtreamtv.launcher.data.assistant.LocalSttTranscriber
 import com.xtreamtv.launcher.data.assistant.LocalTtsManager
 import com.xtreamtv.launcher.data.assistant.LocalTtsState
@@ -26,6 +29,11 @@ import com.xtreamtv.launcher.data.assistant.OpenAiAssistantClient
 import com.xtreamtv.launcher.data.assistant.SYSTEM_MODEL_ID
 import com.xtreamtv.launcher.data.assistant.SystemSttRecognizer
 import com.xtreamtv.launcher.data.assistant.SystemTtsEngine
+import com.xtreamtv.launcher.data.assistant.VoiceFeedbackStore
+import com.xtreamtv.launcher.data.player.LiveTimeshiftServer
+import com.xtreamtv.launcher.data.update.OtaUpdateManager
+import com.xtreamtv.launcher.data.update.OtaUpdateState
+import com.xtreamtv.launcher.data.model.SmartAudioProfile
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.captions.CaptionTranscriptBuffer
@@ -153,6 +161,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val voiceRecorder = VoiceRecorder()
     private val assistantAudioPlayer = AssistantAudioPlayer(application)
     private val localTts = LocalTtsManager.forContext(application)
+    private val localLlm = LocalLlmManager.forContext(
+        context = application,
+        tailnetProxyProvider = { embeddedTailscale.state.value.forwardProxyAddr.takeIf { it.isNotBlank() } }
+    )
+    private val voiceFeedbackStore = VoiceFeedbackStore(java.io.File(application.filesDir, "assistant_feedback.json"))
+    private val otaUpdateManager = OtaUpdateManager(application, rootTools)
     private val systemTts = SystemTtsEngine(application)
     private val systemStt = SystemSttRecognizer(application)
     private val aiCaptionModels = AiCaptionModelManager.forContext(application)
@@ -215,6 +229,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val ready = aiCaptionModels.refreshState(model) as? ModelDownloadState.Ready
                 ?: return@AssistantHarness Result.failure(IllegalStateException("AI CC model (${model.name}) not downloaded"))
             LocalSttTranscriber.transcribeWav(ready.paths, bytes)
+        },
+        onLocalChatCompletion = { messages, tools ->
+            if (!localLlm.isModelReady()) {
+                Result.failure(
+                    IllegalStateException("On-device LLM model not downloaded. Open Settings → Voice Assistant to download LFM2-350M.")
+                )
+            } else {
+                localLlm.completeWithLocalServer(assistantClient, messages, tools)
+            }
+        },
+        onRecordFeedback = { userText, reply, toolCalls, source, contextLine ->
+            voiceFeedbackStore.recordTurn(userText, reply, toolCalls, source, contextLine)
+            refreshFeedbackCounts()
         }
     )
     private val webSettingsServer = LocalWebSettingsServer(
@@ -256,6 +283,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onLocalTtsDownload = { localTts.downloadModel() },
         onLocalTtsDelete = { localTts.deleteModel() },
         onLocalTtsTest = { engine -> testTtsInternal(engine) },
+        onLocalLlmDownload = { urlOverride ->
+            val targetUrl = urlOverride?.trim()?.takeIf { it.isNotBlank() }
+                ?: _uiState.value.settings.assistantLocalModelUrl
+            localLlm.downloadModel(targetUrl)
+        },
+        onLocalLlmDelete = { localLlm.deleteModel() },
+        onLocalLlmStop = { localLlm.stopServer() },
+        onLocalLlmTest = { testLocalLlmInternal() },
+        onOtaCheck = {
+            val s = _uiState.value.settings
+            otaUpdateManager.checkForUpdate(s.otaGithubRepo, s.otaGithubToken)
+        },
+        onOtaInstall = {
+            val s = _uiState.value.settings
+            otaUpdateManager.downloadAndInstall(s.otaGithubRepo, s.otaGithubToken)
+        },
+        onListFeedback = { voiceFeedbackStore.listEntries(100) },
+        onRateFeedback = { id, rating, tool, argsJson, reply ->
+            voiceFeedbackStore.rateEntry(id, rating, tool, argsJson, reply).also { refreshFeedbackCounts() }
+        },
+        onExportFeedbackJsonl = { voiceFeedbackStore.exportTrainingJsonl(assistantHarness.toolsSchema()) },
+        onClearFeedback = {
+            voiceFeedbackStore.clear()
+            refreshFeedbackCounts()
+        },
         onRootHealth = { refreshSystemHealthInternal() },
         onRootScreenshot = { rootTools.captureScreenPng() },
         onRootCec = { action -> rootTools.hdmiCecPower(action) },
@@ -395,6 +447,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         observeReminders()
         observeMicLevel()
         observeLocalTts()
+        observeLocalLlm()
+        observeOtaState()
+        refreshFeedbackCounts()
+        LiveTimeshiftServer.wipeStaleSessions(application.cacheDir)
         startReminderTicker()
         observeSportsBoard()
         startSportsRefresher()
@@ -481,7 +537,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             liveCategories = state.liveCategories,
             liveChannels = webChannels,
             assistantState = state.assistantState,
-            reminders = state.showReminders
+            reminders = state.showReminders,
+            otaUpdateState = state.otaUpdateState,
+            feedbackCounts = voiceFeedbackStore.counts()
         )
     }
 
@@ -581,7 +639,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     isLive = true,
                     canRestart = playback.channel.hasCatchUp,
                     aiCcEnabled = state.aiCcEnabled,
-                    nativeCcEnabled = state.nativeCcEnabled
+                    nativeCcEnabled = state.nativeCcEnabled,
+                    inCommercial = state.inCommercialBreak,
+                    commercialSpanCount = state.commercialSpanCount
                 )
                 is FullscreenPlaybackTarget.CatchUp -> RemoteNowPlaying(
                     screen = "Catch-Up Replay",
@@ -591,7 +651,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     isLive = false,
                     canRestart = true,
                     aiCcEnabled = state.aiCcEnabled,
-                    nativeCcEnabled = state.nativeCcEnabled
+                    nativeCcEnabled = state.nativeCcEnabled,
+                    inCommercial = state.inCommercialBreak,
+                    commercialSpanCount = state.commercialSpanCount
                 )
                 is FullscreenPlaybackTarget.Movie -> RemoteNowPlaying(
                     screen = "Movie Player",
@@ -601,7 +663,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     isLive = false,
                     canRestart = false,
                     aiCcEnabled = state.aiCcEnabled,
-                    nativeCcEnabled = state.nativeCcEnabled
+                    nativeCcEnabled = state.nativeCcEnabled,
+                    inCommercial = state.inCommercialBreak,
+                    commercialSpanCount = state.commercialSpanCount
                 )
                 is FullscreenPlaybackTarget.Episode -> RemoteNowPlaying(
                     screen = "Series Player",
@@ -611,7 +675,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     isLive = false,
                     canRestart = false,
                     aiCcEnabled = state.aiCcEnabled,
-                    nativeCcEnabled = state.nativeCcEnabled
+                    nativeCcEnabled = state.nativeCcEnabled,
+                    inCommercial = state.inCommercialBreak,
+                    commercialSpanCount = state.commercialSpanCount
                 )
             }
         }
@@ -715,6 +781,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 }
                 RemoteAction.STOP -> closeFullscreenPlayer()
                 RemoteAction.TOGGLE_AI_CC, RemoteAction.TOGGLE_CC -> Unit
+                RemoteAction.SKIP_COMMERCIAL -> {
+                    val playback = state.fullscreenPlayback
+                    if (playback == null || playback is FullscreenPlaybackTarget.Live) {
+                        showTemporaryBanner("Commercial skip is available during Catch-Up, Movies, or Series playback.")
+                    } else {
+                        _uiState.update { it.copy(skipCommercialNonce = it.skipCommercialNonce + 1) }
+                    }
+                }
                 RemoteAction.RESTART_SHOW -> {
                     val channel = (state.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
                         ?: (state.focusedTarget as? FocusedTarget.Channel)?.channel
@@ -1118,6 +1192,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             cancelLivePreview()
             CaptionEnginePool.releaseAll()
             localTts.releaseRuntime()
+        localLlm.releaseRuntime()
             LocalSttTranscriber.releaseWarm()
         } else {
             loadInstalledApps()
@@ -2292,6 +2367,37 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepository.updatePreloadAiCaptionEngine(enabled) }
     }
 
+    fun setCommercialDetectionEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateCommercialDetectionEnabled(enabled)
+            if (!enabled) {
+                _uiState.update { it.copy(inCommercialBreak = false) }
+            }
+            showTemporaryBanner(if (enabled) "Commercial detection enabled" else "Commercial detection disabled")
+        }
+    }
+
+    fun setAutoSkipCommercials(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateAutoSkipCommercials(enabled)
+            showTemporaryBanner(if (enabled) "Auto-skip commercials enabled" else "Auto-skip commercials disabled")
+        }
+    }
+
+    fun setAutoMuteCommercials(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateAutoMuteCommercials(enabled)
+            showTemporaryBanner(if (enabled) "Live auto-mute commercials enabled" else "Live auto-mute commercials disabled")
+        }
+    }
+
+    fun reportCommercialStatus(inCommercial: Boolean, spanCount: Int) {
+        _uiState.update { s ->
+            if (s.inCommercialBreak == inCommercial && s.commercialSpanCount == spanCount) s
+            else s.copy(inCommercialBreak = inCommercial, commercialSpanCount = spanCount)
+        }
+    }
+
     fun toggleBufferProfile() {
         val next = if (_uiState.value.settings.bufferProfile == BufferProfile.FAST_ZAP) {
             BufferProfile.TRAVEL_HIGH
@@ -2500,6 +2606,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         cancelLivePreview()
         CaptionEnginePool.releaseAll()
         localTts.releaseRuntime()
+        localLlm.releaseRuntime()
         LocalSttTranscriber.releaseWarm()
     }
 
@@ -3135,6 +3242,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     setAiCcEnabled(step.boolArg)
                     summaries.add(if (step.boolArg) "AI CC on" else "AI CC off")
                 }
+                "smart_audio" -> {
+                    val profile = runCatching { SmartAudioProfile.valueOf(step.arg.uppercase()) }
+                        .getOrDefault(SmartAudioProfile.NIGHT_MODE)
+                    setSmartAudioProfile(profile)
+                    summaries.add("audio ${profile.name.lowercase()}")
+                }
                 "sleep_timer" -> {
                     val mins = step.intArg.takeIf { it > 0 } ?: 45
                     val res = handleSleepTimer("set", mins, step.boolArg)
@@ -3642,6 +3755,195 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun observeLocalLlm() {
+        viewModelScope.launch {
+            localLlm.state.collectLatest { llmState ->
+                _uiState.update { it.copy(assistantState = it.assistantState.copy(localLlmState = llmState)) }
+            }
+        }
+    }
+
+    private fun observeOtaState() {
+        viewModelScope.launch {
+            otaUpdateManager.state.collectLatest { ota ->
+                _uiState.update { it.copy(otaUpdateState = ota) }
+            }
+        }
+    }
+
+    private fun refreshFeedbackCounts() {
+        val counts = voiceFeedbackStore.counts()
+        _uiState.update {
+            it.copy(
+                feedbackTotalCount = counts.total,
+                feedbackRatedCount = counts.good + counts.corrected
+            )
+        }
+    }
+
+    fun setOtaConfig(repo: String, token: String) {
+        viewModelScope.launch {
+            settingsRepository.updateOtaConfig(repo, token)
+            showTemporaryBanner("Saved OTA update settings")
+        }
+    }
+
+    fun checkOtaUpdate() {
+        viewModelScope.launch {
+            val s = _uiState.value.settings
+            otaUpdateManager.checkForUpdate(s.otaGithubRepo, s.otaGithubToken).onSuccess { rel ->
+                showTemporaryBanner(
+                    if (rel.isNewer) "Update available: ${rel.tagName}" else "Up to date (${rel.tagName})"
+                )
+            }.onFailure { err ->
+                showTemporaryBanner("Update check failed: ${err.message}")
+            }
+        }
+    }
+
+    fun installOtaUpdate() {
+        viewModelScope.launch {
+            val s = _uiState.value.settings
+            showTemporaryBanner("Downloading & verifying update…")
+            otaUpdateManager.downloadAndInstall(s.otaGithubRepo, s.otaGithubToken).onFailure { err ->
+                showTemporaryBanner("OTA install failed: ${err.message}")
+            }
+        }
+    }
+
+    fun setLiveTimeshiftEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateLiveTimeshiftEnabled(enabled)
+            showTemporaryBanner(if (enabled) "Live TV timeshift enabled" else "Live TV timeshift disabled")
+        }
+    }
+
+    fun setAssistantFeedbackLogging(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateAssistantFeedbackLogging(enabled)
+            showTemporaryBanner(if (enabled) "Voice feedback logging enabled" else "Voice feedback logging disabled")
+        }
+    }
+
+    fun setSmartAudioProfile(profile: SmartAudioProfile) {
+        viewModelScope.launch {
+            settingsRepository.updateSmartAudioProfile(profile)
+            showTemporaryBanner("Audio: ${profile.label}")
+        }
+    }
+
+    fun cycleSmartAudioProfile() {
+        val entries = SmartAudioProfile.entries
+        val cur = _uiState.value.settings.smartAudioProfile
+        val next = entries[(entries.indexOf(cur) + 1) % entries.size]
+        setSmartAudioProfile(next)
+    }
+
+    fun buildLiveTimeshiftUpstreamUrl(channel: LiveChannel): String {
+        val state = _uiState.value
+        val s = state.settings
+        if (s.demoMode) return ""
+        val base = state.activeBaseUrl.ifBlank { s.serverUrl }
+        if (base.isBlank()) return ""
+        return XtreamUrlBuilder.liveUrl(
+            serverUrl = base,
+            username = s.username,
+            password = s.password,
+            streamId = channel.streamId,
+            format = com.xtreamtv.launcher.data.model.StreamFormat.MPEG_TS
+        )
+    }
+
+    fun currentTailnetProxyAddr(): String? =
+        embeddedTailscale.state.value.forwardProxyAddr.takeIf { it.isNotBlank() }
+
+    fun setAssistantLocalModelUrl(url: String) {
+        viewModelScope.launch {
+            settingsRepository.updateAssistantLocalModelUrl(url.trim())
+            showTemporaryBanner("Saved local LLM model URL")
+        }
+    }
+
+    fun downloadLocalLlmModel(urlOverride: String? = null) {
+        val url = urlOverride?.trim()?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.settings.assistantLocalModelUrl
+        viewModelScope.launch {
+            localLlm.downloadModel(url).onSuccess {
+                showTemporaryBanner("On-device LLM ready")
+            }.onFailure { err ->
+                showTemporaryBanner("Local LLM download error: ${err.message}")
+            }
+        }
+    }
+
+    fun deleteLocalLlmModel() {
+        viewModelScope.launch {
+            localLlm.deleteModel()
+            showTemporaryBanner("Deleted on-device LLM model")
+        }
+    }
+
+    fun stopLocalLlmServer() {
+        localLlm.stopServer()
+        showTemporaryBanner("Unloaded on-device LLM from RAM")
+    }
+
+    fun testLocalLlm() {
+        viewModelScope.launch {
+            showTemporaryBanner("Testing on-device LFM2…")
+            testLocalLlmInternal().onSuccess { res ->
+                val summary = if (res.toolCalls.isNotEmpty()) {
+                    "LFM2 OK (${res.durationMs}ms): ${res.toolCalls.joinToString(", ")}"
+                } else {
+                    "LFM2 OK (${res.durationMs}ms): ${res.reply.take(60)}"
+                }
+                showTemporaryBanner(summary)
+            }.onFailure { err ->
+                showTemporaryBanner("Local LLM error: ${err.message}")
+            }
+        }
+    }
+
+    private suspend fun testLocalLlmInternal(): Result<LocalLlmTestResult> {
+        val msgs = kotlinx.serialization.json.buildJsonArray {
+            add(kotlinx.serialization.json.buildJsonObject {
+                put("role", kotlinx.serialization.json.JsonPrimitive("system"))
+                put("content", kotlinx.serialization.json.JsonPrimitive("You are a concise TV voice assistant. Use the change_channel tool to tune channels."))
+            })
+            add(kotlinx.serialization.json.buildJsonObject {
+                put("role", kotlinx.serialization.json.JsonPrimitive("user"))
+                put("content", kotlinx.serialization.json.JsonPrimitive("Switch to ESPN"))
+            })
+        }
+        val tools = kotlinx.serialization.json.buildJsonArray {
+            add(kotlinx.serialization.json.buildJsonObject {
+                put("type", kotlinx.serialization.json.JsonPrimitive("function"))
+                put("function", kotlinx.serialization.json.buildJsonObject {
+                    put("name", kotlinx.serialization.json.JsonPrimitive("change_channel"))
+                    put("description", kotlinx.serialization.json.JsonPrimitive("Tune live TV by channel name or number."))
+                    put("parameters", kotlinx.serialization.json.buildJsonObject {
+                        put("type", kotlinx.serialization.json.JsonPrimitive("object"))
+                        put("properties", kotlinx.serialization.json.buildJsonObject {
+                            put("query", kotlinx.serialization.json.buildJsonObject {
+                                put("type", kotlinx.serialization.json.JsonPrimitive("string"))
+                            })
+                        })
+                        put("required", kotlinx.serialization.json.buildJsonArray {
+                            add(kotlinx.serialization.json.JsonPrimitive("query"))
+                        })
+                    })
+                })
+            })
+        }
+        return localLlm.completeWithLocalServer(assistantClient, msgs, tools).map { choice ->
+            LocalLlmTestResult(
+                reply = choice.content.orEmpty(),
+                toolCalls = choice.toolCalls.map { "${it.name}(${it.argumentsJson})" },
+                durationMs = localLlm.lastInferenceDurationMs()
+            )
+        }
+    }
+
     fun downloadLocalTtsModel() {
         viewModelScope.launch { localTts.downloadModel() }
     }
@@ -3804,6 +4106,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         assistantSpeakJob = null
         assistantAudioPlayer.stop()
         localTts.releaseRuntime()
+        localLlm.releaseRuntime()
         LocalSttTranscriber.releaseWarm()
         systemTts.release()
         buttonRemapper.stop()

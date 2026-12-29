@@ -52,6 +52,12 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
 
     @Volatile
     var onSpanTranscribed: ((startMs: Long, endMs: Long) -> Unit)? = null
+
+    @Volatile
+    var onAudioFrameRms: ((rms: Float, frameDurationMs: Long, mediaPosMs: Long) -> Unit)? = null
+
+    @Volatile
+    var onSpeechCueForDetector: ((text: String, mediaPosMs: Long) -> Unit)? = null
     private val formatter = RollingCaptionFormatter(maxCharsPerLine = 48, maxLines = 2)
     private val inferenceDispatcher = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "XtreamAiCC").apply { isDaemon = true }
@@ -211,6 +217,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         var pendingLen = 0
         var lastSpeechMs = 0L
         var lastCaptionEmitMs = 0L
+        var lastDetectorPartialMs = 0L
         var lastText = ""
         var utteranceStartPosMs = -1L
         var utteranceLastPosMs = -1L
@@ -265,6 +272,16 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                 if (pendingLen == VAD_WINDOW_SIZE) {
                     pendingLen = 0
                     val nowMs = System.currentTimeMillis()
+                    val rmsCallback = onAudioFrameRms
+                    if (rmsCallback != null) {
+                        var sumSq = 0f
+                        for (sIdx in 0 until VAD_WINDOW_SIZE) {
+                            val s = pendingSamples[sIdx]
+                            sumSq += s * s
+                        }
+                        val rms = kotlin.math.sqrt((sumSq / VAD_WINDOW_SIZE).coerceAtLeast(0f))
+                        rmsCallback.invoke(rms, 32L, chunkMediaPosMs)
+                    }
                     localVad.acceptWaveform(pendingSamples)
                     val speechNow = localVad.isSpeechDetected()
                     if (speechNow) lastSpeechMs = nowMs
@@ -286,12 +303,17 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                             CaptionTranscriptBuffer.updatePartial(text)
                             _captionLines.value = formatter.currentDisplayLines()
                             lastCaptionEmitMs = nowMs
+                            if (text.length >= 16 && (nowMs - lastDetectorPartialMs) >= 2_500L) {
+                                lastDetectorPartialMs = nowMs
+                                onSpeechCueForDetector?.invoke(text, chunkMediaPosMs)
+                            }
                         }
                         if (localRecognizer.isEndpoint(localStream)) {
                             if (text.isNotEmpty()) {
                                 Log.i(TAG, "Caption: $text")
                                 formatter.commitEndpoint(text)
                                 CaptionTranscriptBuffer.recordFinal(text)
+                                onSpeechCueForDetector?.invoke(text, chunkMediaPosMs)
                                 if (utteranceStartPosMs >= 0L) {
                                     onTimedCueCommitted?.invoke(
                                         utteranceStartPosMs,
@@ -311,6 +333,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                         Log.i(TAG, "Caption: $lastText")
                         formatter.commitEndpoint(lastText)
                         CaptionTranscriptBuffer.recordFinal(lastText)
+                        onSpeechCueForDetector?.invoke(lastText, chunkMediaPosMs)
                         if (utteranceStartPosMs >= 0L) {
                             onTimedCueCommitted?.invoke(
                                 utteranceStartPosMs,

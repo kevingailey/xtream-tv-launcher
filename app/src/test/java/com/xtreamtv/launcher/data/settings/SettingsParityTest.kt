@@ -9,6 +9,7 @@ import com.xtreamtv.launcher.data.model.HomeRowConfig
 import com.xtreamtv.launcher.data.model.HomeRowKind
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
+import com.xtreamtv.launcher.data.model.SmartAudioProfile
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.root.RemapButtonAction
 import com.xtreamtv.launcher.data.root.SwappinessProfile
@@ -98,6 +99,9 @@ class SettingsParityTest {
         val swapDesc = descriptors.getValue(SettingKey.SWAPPINESS_PROFILE.jsonKey)
         assertEquals(SwappinessProfile.entries.map { it.name }, swapDesc.options.map { it.value })
 
+        val smartAudioDesc = descriptors.getValue(SettingKey.SMART_AUDIO_PROFILE.jsonKey)
+        assertEquals(SmartAudioProfile.entries.map { it.name }, smartAudioDesc.options.map { it.value })
+
         listOf(
             SettingKey.REMAP_ALEXA_ACTION,
             SettingKey.REMAP_LIVE_TV_ACTION,
@@ -150,6 +154,7 @@ class SettingsParityTest {
             SettingKey.ASSISTANT_STT_MODEL to (settingsOverlay.contains("state.settings.assistantSttModel") && settingsOverlay.contains("onSaveAssistantSettings")),
             SettingKey.ASSISTANT_TTS_MODEL to (settingsOverlay.contains("state.settings.assistantTtsModel") && settingsOverlay.contains("onSaveAssistantSettings")),
             SettingKey.ASSISTANT_TTS_VOICE to (settingsOverlay.contains("state.settings.assistantTtsVoice") && settingsOverlay.contains("onSaveAssistantSettings")),
+            SettingKey.ASSISTANT_LOCAL_MODEL_URL to (settingsOverlay.contains("state.settings.assistantLocalModelUrl") && settingsOverlay.contains("onSaveAssistantLocalModelUrl")),
             SettingKey.PRIVATE_DNS_HOST to (settingsOverlay.contains("state.settings.privateDnsHost") && settingsOverlay.contains("onApplyPrivateDns")),
             SettingKey.SWAPPINESS_PROFILE to (settingsOverlay.contains("state.settings.swappinessProfile") && settingsOverlay.contains("SwappinessProfile.entries") && settingsOverlay.contains("onSelectSwappinessProfile")),
             SettingKey.BUTTON_REMAP_ENABLED to (settingsOverlay.contains("state.settings.buttonRemapEnabled") && settingsOverlay.contains("onToggleButtonRemapEnabled")),
@@ -163,7 +168,15 @@ class SettingsParityTest {
             SettingKey.TRIM_AMAZON_APPS_ON_BOOT to (settingsOverlay.contains("state.settings.trimAmazonAppsOnBoot") && settingsOverlay.contains("onToggleTrimAmazonAppsOnBoot")),
             SettingKey.TAILSCALE_REMOTE_ADB to (settingsOverlay.contains("state.settings.tailscaleRemoteAdb") && settingsOverlay.contains("onToggleTailscaleRemoteAdb")),
             SettingKey.TAILSCALE_EXIT_NODE to (settingsOverlay.contains("state.settings.tailscaleExitNode") && settingsOverlay.contains("onSaveTailscaleExitNode")),
-            SettingKey.CRUNCH_TIME_ALERTS_ENABLED to (settingsOverlay.contains("state.settings.crunchTimeAlertsEnabled") && settingsOverlay.contains("onToggleCrunchTimeAlertsEnabled"))
+            SettingKey.CRUNCH_TIME_ALERTS_ENABLED to (settingsOverlay.contains("state.settings.crunchTimeAlertsEnabled") && settingsOverlay.contains("onToggleCrunchTimeAlertsEnabled")),
+            SettingKey.COMMERCIAL_DETECTION_ENABLED to (settingsOverlay.contains("state.settings.commercialDetectionEnabled") && settingsOverlay.contains("onToggleCommercialDetectionEnabled")),
+            SettingKey.AUTO_SKIP_COMMERCIALS to (settingsOverlay.contains("state.settings.autoSkipCommercials") && settingsOverlay.contains("onToggleAutoSkipCommercials")),
+            SettingKey.AUTO_MUTE_COMMERCIALS to (settingsOverlay.contains("state.settings.autoMuteCommercials") && settingsOverlay.contains("onToggleAutoMuteCommercials")),
+            SettingKey.OTA_GITHUB_REPO to (settingsOverlay.contains("state.settings.otaGithubRepo") && settingsOverlay.contains("onSaveOtaConfig")),
+            SettingKey.OTA_GITHUB_TOKEN to (settingsOverlay.contains("state.settings.otaGithubToken") && settingsOverlay.contains("onSaveOtaConfig")),
+            SettingKey.LIVE_TIMESHIFT_ENABLED to (settingsOverlay.contains("state.settings.liveTimeshiftEnabled") && settingsOverlay.contains("onToggleLiveTimeshiftEnabled")),
+            SettingKey.ASSISTANT_FEEDBACK_LOGGING to (settingsOverlay.contains("state.settings.assistantFeedbackLogging") && settingsOverlay.contains("onToggleAssistantFeedbackLogging")),
+            SettingKey.SMART_AUDIO_PROFILE to (settingsOverlay.contains("state.settings.smartAudioProfile") && settingsOverlay.contains("SmartAudioProfile.entries") && settingsOverlay.contains("onSelectSmartAudioProfile"))
         )
 
         checks.forEach { (key, present) ->
@@ -270,6 +283,7 @@ class SettingsParityTest {
                 put(SettingKey.ASSISTANT_STT_MODEL.jsonKey, "whisper-large-v3")
                 put(SettingKey.ASSISTANT_TTS_MODEL.jsonKey, "kokoro-tts")
                 put(SettingKey.ASSISTANT_TTS_VOICE.jsonKey, "nova")
+                put(SettingKey.ASSISTANT_LOCAL_MODEL_URL.jsonKey, "http://100.64.0.10:9000/lfm2-350m-xtream.gguf")
                 put(SettingKey.PRIVATE_DNS_HOST.jsonKey, "dns.adguard-dns.com")
                 put(SettingKey.SWAPPINESS_PROFILE.jsonKey, SwappinessProfile.AI_OPTIMIZED.name)
                 put(SettingKey.BUTTON_REMAP_ENABLED.jsonKey, true)
@@ -284,6 +298,14 @@ class SettingsParityTest {
                 put(SettingKey.TAILSCALE_REMOTE_ADB.jsonKey, true)
                 put(SettingKey.TAILSCALE_EXIT_NODE.jsonKey, "home-exit.ts.net")
                 put(SettingKey.CRUNCH_TIME_ALERTS_ENABLED.jsonKey, false)
+                put(SettingKey.COMMERCIAL_DETECTION_ENABLED.jsonKey, false)
+                put(SettingKey.AUTO_SKIP_COMMERCIALS.jsonKey, true)
+                put(SettingKey.AUTO_MUTE_COMMERCIALS.jsonKey, true)
+                put(SettingKey.OTA_GITHUB_REPO.jsonKey, "acme/my-tv-fork")
+                put(SettingKey.OTA_GITHUB_TOKEN.jsonKey, "ghp_test123")
+                put(SettingKey.LIVE_TIMESHIFT_ENABLED.jsonKey, false)
+                put(SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey, false)
+                put(SettingKey.SMART_AUDIO_PROFILE.jsonKey, SmartAudioProfile.NIGHT_MODE.name)
             }
 
             val postResp = httpPostJson("$base/api/settings", payload.toString())
@@ -316,6 +338,7 @@ class SettingsParityTest {
                 assistantSttModel = "whisper-large-v3",
                 assistantTtsModel = "kokoro-tts",
                 assistantTtsVoice = "nova",
+                assistantLocalModelUrl = "http://100.64.0.10:9000/lfm2-350m-xtream.gguf",
                 privateDnsHost = "dns.adguard-dns.com",
                 swappinessProfile = SwappinessProfile.AI_OPTIMIZED,
                 buttonRemapEnabled = true,
@@ -329,7 +352,15 @@ class SettingsParityTest {
                 trimAmazonAppsOnBoot = true,
                 tailscaleRemoteAdb = true,
                 tailscaleExitNode = "home-exit.ts.net",
-                crunchTimeAlertsEnabled = false
+                crunchTimeAlertsEnabled = false,
+                commercialDetectionEnabled = false,
+                autoSkipCommercials = true,
+                autoMuteCommercials = true,
+                otaGithubRepo = "acme/my-tv-fork",
+                otaGithubToken = "ghp_test123",
+                liveTimeshiftEnabled = false,
+                assistantFeedbackLogging = false,
+                smartAudioProfile = SmartAudioProfile.NIGHT_MODE
             )
             assertEquals(expected, store.readCurrent())
 
@@ -363,6 +394,7 @@ class SettingsParityTest {
             assertEquals(expected.assistantSttModel, afterSettings.getValue("assistantSttModel").jsonPrimitive.content)
             assertEquals(expected.assistantTtsModel, afterSettings.getValue("assistantTtsModel").jsonPrimitive.content)
             assertEquals(expected.assistantTtsVoice, afterSettings.getValue("assistantTtsVoice").jsonPrimitive.content)
+            assertEquals(expected.assistantLocalModelUrl, afterSettings.getValue("assistantLocalModelUrl").jsonPrimitive.content)
             assertEquals(expected.privateDnsHost, afterSettings.getValue("privateDnsHost").jsonPrimitive.content)
             assertEquals(expected.swappinessProfile.name, afterSettings.getValue("swappinessProfile").jsonPrimitive.content)
             assertEquals(expected.buttonRemapEnabled, afterSettings.getValue("buttonRemapEnabled").jsonPrimitive.boolean)
@@ -377,6 +409,14 @@ class SettingsParityTest {
             assertEquals(expected.tailscaleRemoteAdb, afterSettings.getValue("tailscaleRemoteAdb").jsonPrimitive.boolean)
             assertEquals(expected.tailscaleExitNode, afterSettings.getValue("tailscaleExitNode").jsonPrimitive.content)
             assertEquals(expected.crunchTimeAlertsEnabled, afterSettings.getValue("crunchTimeAlertsEnabled").jsonPrimitive.boolean)
+            assertEquals(expected.commercialDetectionEnabled, afterSettings.getValue("commercialDetectionEnabled").jsonPrimitive.boolean)
+            assertEquals(expected.autoSkipCommercials, afterSettings.getValue("autoSkipCommercials").jsonPrimitive.boolean)
+            assertEquals(expected.autoMuteCommercials, afterSettings.getValue("autoMuteCommercials").jsonPrimitive.boolean)
+            assertEquals(expected.otaGithubRepo, afterSettings.getValue("otaGithubRepo").jsonPrimitive.content)
+            assertEquals(expected.otaGithubToken, afterSettings.getValue("otaGithubToken").jsonPrimitive.content)
+            assertEquals(expected.liveTimeshiftEnabled, afterSettings.getValue("liveTimeshiftEnabled").jsonPrimitive.boolean)
+            assertEquals(expected.assistantFeedbackLogging, afterSettings.getValue("assistantFeedbackLogging").jsonPrimitive.boolean)
+            assertEquals(expected.smartAudioProfile.name, afterSettings.getValue("smartAudioProfile").jsonPrimitive.content)
 
             // 5. Invalid enum value returns 400 and does NOT mutate store
             val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""")

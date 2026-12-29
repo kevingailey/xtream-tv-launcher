@@ -1,0 +1,505 @@
+package com.xtreamtv.launcher.data.assistant
+
+import android.content.Context
+import android.util.Log
+import com.xtreamtv.launcher.data.captions.CaptionEnginePool
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ServerSocket
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+sealed interface LocalLlmState {
+    data object NotDownloaded : LocalLlmState
+    data class Downloading(val progressPercent: Int, val stage: String) : LocalLlmState
+    data class Ready(
+        val totalBytes: Long,
+        val fileName: String,
+        val serverRunning: Boolean = false
+    ) : LocalLlmState
+    data class Error(val message: String) : LocalLlmState
+}
+
+enum class LocalLlmPreset(
+    val id: String,
+    val label: String,
+    val approxSizeMb: Int,
+    val url: String
+) {
+    LFM2_350M_Q4(
+        id = "lfm2-350m-q4",
+        label = "LFM2-350M Q4_K_M · ~230 MB (Fire TV Stick)",
+        approxSizeMb = 230,
+        url = "https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q4_K_M.gguf"
+    ),
+    LFM2_700M_Q4(
+        id = "lfm2-700m-q4",
+        label = "LFM2-700M Q4_K_M · ~450 MB (64-bit TV)",
+        approxSizeMb = 450,
+        url = "https://huggingface.co/LiquidAI/LFM2-700M-GGUF/resolve/main/LFM2-700M-Q4_K_M.gguf"
+    )
+}
+
+data class LocalLlmTestResult(
+    val reply: String,
+    val toolCalls: List<String>,
+    val durationMs: Long
+)
+
+class LocalLlmManager private constructor(
+    private val modelDir: File,
+    private val nativeLibDir: File,
+    private val tailnetProxyProvider: () -> String?
+) {
+    private val baseClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val healthClient = OkHttpClient.Builder()
+        .connectTimeout(2, TimeUnit.SECONDS)
+        .readTimeout(2, TimeUnit.SECONDS)
+        .build()
+
+    private val llmDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "XtreamLocalLLM").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val _state = MutableStateFlow(inspectCurrentState())
+    val state: StateFlow<LocalLlmState> = _state.asStateFlow()
+
+    @Volatile
+    private var serverProcess: Process? = null
+    @Volatile
+    private var activePort: Int = 0
+    @Volatile
+    private var activeModelPath: String = ""
+    @Volatile
+    private var lastInferenceMs: Long = 0L
+
+    private var idleReleaseJob: Job? = null
+    private val logLock = Any()
+    private val stderrTail = ArrayDeque<String>()
+
+    fun lastInferenceDurationMs(): Long = lastInferenceMs
+
+    fun refreshState(): LocalLlmState {
+        val current = _state.value
+        if (current is LocalLlmState.Downloading) return current
+        val next = inspectCurrentState()
+        _state.value = next
+        return next
+    }
+
+    fun hasBinary(): Boolean {
+        val bin = serverBinaryFile()
+        return bin.exists() && bin.canExecute()
+    }
+
+    fun isModelReady(): Boolean = locateGgufFile() != null
+
+    suspend fun downloadModel(rawUrl: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanUrl = rawUrl.trim()
+        if (cleanUrl.isBlank()) {
+            val err = "On-device LLM GGUF URL is empty"
+            _state.value = LocalLlmState.Error(err)
+            return@withContext Result.failure(IllegalArgumentException(err))
+        }
+        if (_state.value is LocalLlmState.Downloading) {
+            return@withContext Result.failure(IllegalStateException("Local LLM download already in progress"))
+        }
+        if (!modelDir.exists() && !modelDir.mkdirs()) {
+            val err = "Cannot create LLM directory: ${modelDir.absolutePath}"
+            _state.value = LocalLlmState.Error(err)
+            return@withContext Result.failure(IOException(err))
+        }
+
+        stopServer()
+        val fileName = deriveGgufFileName(cleanUrl)
+        val tmpFile = File(modelDir, "$fileName.tmp")
+        val targetFile = File(modelDir, fileName)
+
+        return@withContext runCatching {
+            _state.value = LocalLlmState.Downloading(0, "Downloading $fileName…")
+            val req = Request.Builder()
+                .url(cleanUrl)
+                .header("User-Agent", "XtreamTVLauncher/1.0")
+                .get()
+                .build()
+            downloadClientForUrl(cleanUrl).newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code} downloading GGUF model")
+                }
+                val body = resp.body ?: throw IOException("Empty response body downloading GGUF model")
+                val expectedBytes = body.contentLength().takeIf { it > 0L } ?: APPROX_FALLBACK_BYTES
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var downloaded = 0L
+                        var lastEmitMs = 0L
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= 250L) {
+                                lastEmitMs = now
+                                val pct = ((downloaded * 98L) / expectedBytes).toInt().coerceIn(0, 98)
+                                val mbDone = downloaded / (1024L * 1024L)
+                                _state.value = LocalLlmState.Downloading(pct, "Downloading $fileName (${mbDone} MB)…")
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+            }
+
+            if (!hasGgufMagicHeader(tmpFile)) {
+                throw IOException("Downloaded file is not a valid GGUF model (bad magic header)")
+            }
+
+            // Replace any previous .gguf so storage stays lean on Fire TV Stick
+            modelDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".gguf", ignoreCase = true) && f.canonicalPath != targetFile.canonicalPath) {
+                    runCatching { f.delete() }
+                }
+            }
+            if (targetFile.exists()) targetFile.delete()
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+
+            val size = targetFile.length()
+            Log.i(TAG, "Local GGUF ready: ${targetFile.name} (${size / (1024 * 1024)} MB)")
+            _state.value = LocalLlmState.Ready(totalBytes = size, fileName = targetFile.name, serverRunning = false)
+            Unit
+        }.onFailure { err ->
+            runCatching { tmpFile.delete() }
+            Log.w(TAG, "Local GGUF download failed: ${err.message}", err)
+            _state.value = LocalLlmState.Error(err.message ?: "Failed to download GGUF model")
+        }
+    }
+
+    suspend fun deleteModel() = withContext(Dispatchers.IO) {
+        stopServer()
+        if (modelDir.exists()) {
+            modelDir.deleteRecursively()
+        }
+        _state.value = LocalLlmState.NotDownloaded
+        Log.i(TAG, "Local LLM model deleted")
+    }
+
+    suspend fun ensureServerRunning(): Result<String> = withContext(llmDispatcher) {
+        runCatching {
+            val bin = serverBinaryFile()
+            if (!bin.exists()) {
+                throw IllegalStateException("libllama_server.so missing from native library dir")
+            }
+            if (!bin.canExecute()) {
+                runCatching { bin.setExecutable(true) }
+            }
+            val modelFile = locateGgufFile()
+                ?: throw IllegalStateException("No local GGUF model downloaded. Open Settings → Voice Assistant to download LFM2-350M.")
+
+            val existing = serverProcess
+            if (existing != null && existing.isAlive && activePort > 0 && activeModelPath == modelFile.absolutePath) {
+                scheduleIdleRelease()
+                return@runCatching "http://127.0.0.1:$activePort/v1"
+            }
+
+            destroyProcessLocked()
+
+            val port = findFreeLocalPort()
+            val cmd = listOf(
+                bin.absolutePath,
+                "--host", "127.0.0.1",
+                "--port", port.toString(),
+                "-m", modelFile.absolutePath,
+                "-c", CONTEXT_SIZE.toString(),
+                "-t", INFERENCE_THREADS.toString(),
+                "-b", BATCH_SIZE.toString(),
+                "-ub", UBATCH_SIZE.toString(),
+                "--parallel", "1",
+                "--jinja",
+                "--no-webui",
+                "--cache-reuse", "64"
+            )
+            synchronized(logLock) { stderrTail.clear() }
+            Log.i(TAG, "Starting llama-server on 127.0.0.1:$port with ${modelFile.name}")
+            val startMs = System.currentTimeMillis()
+            val pb = ProcessBuilder(cmd)
+                .directory(modelDir.takeIf { it.exists() })
+                .redirectErrorStream(true)
+            pb.environment()["LD_LIBRARY_PATH"] = nativeLibDir.absolutePath
+            val proc = pb.start()
+            serverProcess = proc
+            activePort = port
+            activeModelPath = modelFile.absolutePath
+            startLogDrainThread(proc)
+
+            val healthUrl = "http://127.0.0.1:$port/health"
+            val deadlineMs = startMs + STARTUP_TIMEOUT_MS
+            var healthy = false
+            while (System.currentTimeMillis() < deadlineMs) {
+                if (!proc.isAlive) {
+                    val exit = runCatching { proc.exitValue() }.getOrDefault(-1)
+                    val tail = recentStderr()
+                    destroyProcessLocked()
+                    throw IOException("llama-server exited early (code=$exit): $tail")
+                }
+                val ok = runCatching {
+                    healthClient.newCall(Request.Builder().url(healthUrl).get().build()).execute().use { r ->
+                        r.code == 200
+                    }
+                }.getOrDefault(false)
+                if (ok) {
+                    healthy = true
+                    break
+                }
+                delay(250L)
+            }
+            if (!healthy) {
+                val tail = recentStderr()
+                destroyProcessLocked()
+                throw IOException("llama-server failed to become healthy within ${STARTUP_TIMEOUT_MS / 1000}s: $tail")
+            }
+
+            val bootMs = System.currentTimeMillis() - startMs
+            Log.i(TAG, "llama-server ready in ${bootMs}ms on port $port")
+            _state.value = LocalLlmState.Ready(
+                totalBytes = modelFile.length(),
+                fileName = modelFile.name,
+                serverRunning = true
+            )
+            scheduleIdleRelease()
+            "http://127.0.0.1:$port/v1"
+        }
+    }
+
+    suspend fun completeWithLocalServer(
+        client: OpenAiAssistantClient,
+        messages: JsonArray,
+        tools: JsonArray
+    ): Result<ChatCompletionChoice> = withContext(llmDispatcher) {
+        idleReleaseJob?.cancel()
+        CaptionEnginePool.setPausedForAssistantSpeech(true)
+        try {
+            val baseUrl = ensureServerRunning().getOrElse { return@withContext Result.failure(it) }
+            val t0 = System.currentTimeMillis()
+            val result = client.chatCompletion(
+                baseUrl = baseUrl,
+                apiKey = "",
+                model = "lfm2",
+                messages = messages,
+                tools = tools,
+                temperature = 0.1,
+                maxTokens = 256
+            )
+            val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+            lastInferenceMs = elapsed
+            Log.i(
+                TAG,
+                String.format(
+                    Locale.US,
+                    "Local LLM round completed in %dms (ok=%s, toolCalls=%d)",
+                    elapsed,
+                    result.isSuccess,
+                    result.getOrNull()?.toolCalls?.size ?: 0
+                )
+            )
+            result
+        } finally {
+            CaptionEnginePool.setPausedForAssistantSpeech(false)
+            scheduleIdleRelease()
+        }
+    }
+
+    fun stopServer() {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
+        runtimeScope.launch(llmDispatcher) {
+            destroyProcessLocked()
+            val file = locateGgufFile()
+            if (file != null && _state.value !is LocalLlmState.Downloading) {
+                _state.value = LocalLlmState.Ready(
+                    totalBytes = file.length(),
+                    fileName = file.name,
+                    serverRunning = false
+                )
+            }
+        }
+    }
+
+    fun releaseRuntime() {
+        stopServer()
+    }
+
+    private fun scheduleIdleRelease() {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = runtimeScope.launch {
+            delay(IDLE_RELEASE_MS)
+            withContext(llmDispatcher) {
+                if (serverProcess != null) {
+                    Log.i(TAG, "Stopping llama-server after idle timeout to reclaim RAM")
+                    destroyProcessLocked()
+                    val file = locateGgufFile()
+                    if (file != null && _state.value !is LocalLlmState.Downloading) {
+                        _state.value = LocalLlmState.Ready(
+                            totalBytes = file.length(),
+                            fileName = file.name,
+                            serverRunning = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun destroyProcessLocked() {
+        val proc = serverProcess
+        serverProcess = null
+        activePort = 0
+        activeModelPath = ""
+        if (proc != null) {
+            runCatching { proc.destroy() }
+            val exited = runCatching { proc.waitFor(2, TimeUnit.SECONDS) }.getOrDefault(false)
+            if (!exited) {
+                runCatching { proc.destroyForcibly() }
+            }
+            Log.i(TAG, "llama-server stopped")
+        }
+    }
+
+    private fun startLogDrainThread(proc: Process) {
+        Thread({
+            runCatching {
+                BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+                    while (true) {
+                        val line = br.readLine() ?: break
+                        synchronized(logLock) {
+                            stderrTail.addLast(line)
+                            while (stderrTail.size > MAX_STDERR_LINES) stderrTail.removeFirst()
+                        }
+                        if (line.contains("error", ignoreCase = true) || line.contains("warn", ignoreCase = true)) {
+                            Log.d(TAG, "[llama-server] $line")
+                        }
+                    }
+                }
+            }
+        }, "XtreamLlamaLog").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun recentStderr(): String = synchronized(logLock) {
+        stderrTail.takeLast(8).joinToString(" | ").take(420)
+    }
+
+    private fun serverBinaryFile(): File = File(nativeLibDir, "libllama_server.so")
+
+    private fun locateGgufFile(): File? {
+        if (!modelDir.exists()) return null
+        return modelDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) && it.length() >= MIN_GGUF_BYTES }
+            ?.maxByOrNull { it.lastModified() }
+    }
+
+    private fun inspectCurrentState(): LocalLlmState {
+        val file = locateGgufFile() ?: return LocalLlmState.NotDownloaded
+        val running = serverProcess?.isAlive == true && activePort > 0
+        return LocalLlmState.Ready(totalBytes = file.length(), fileName = file.name, serverRunning = running)
+    }
+
+    private fun downloadClientForUrl(url: String): OkHttpClient {
+        if (OpenAiAssistantClient.isLoopbackHostUrl(url)) return baseClient
+        val proxyAddr = tailnetProxyProvider()?.trim().orEmpty()
+        if (proxyAddr.isBlank() || !OpenAiAssistantClient.isTailnetHostUrl(url)) return baseClient
+        val host = proxyAddr.substringBefore(':').trim()
+        val port = proxyAddr.substringAfter(':', "").toIntOrNull() ?: return baseClient
+        if (host.isBlank() || port !in 1..65535) return baseClient
+        return baseClient.newBuilder()
+            .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port)))
+            .build()
+    }
+
+    private fun findFreeLocalPort(): Int = ServerSocket(0).use { it.localPort }
+
+    companion object {
+        private const val TAG = "XtreamLocalLLM"
+        const val LOCAL_MODEL_ID = "on-device"
+        private const val MIN_GGUF_BYTES = 10L * 1024L * 1024L
+        private const val APPROX_FALLBACK_BYTES = 240L * 1024L * 1024L
+        private const val STARTUP_TIMEOUT_MS = 35_000L
+        private const val IDLE_RELEASE_MS = 90_000L
+        private const val CONTEXT_SIZE = 2048
+        private const val INFERENCE_THREADS = 3
+        private const val BATCH_SIZE = 256
+        private const val UBATCH_SIZE = 128
+        private const val MAX_STDERR_LINES = 40
+
+        fun deriveGgufFileName(url: String): String {
+            val cleanPath = url.substringBefore('?').substringBefore('#').trimEnd('/')
+            val last = cleanPath.substringAfterLast('/').trim()
+            val sanitized = last.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+            return if (sanitized.endsWith(".gguf", ignoreCase = true) && sanitized.length > 5) {
+                sanitized
+            } else {
+                "local-model.gguf"
+            }
+        }
+
+        fun hasGgufMagicHeader(file: File): Boolean {
+            if (!file.exists() || file.length() < 4L) return false
+            val magic = ByteArray(4)
+            val read = runCatching { FileInputStream(file).use { it.read(magic) } }.getOrDefault(0)
+            return read == 4 &&
+                magic[0] == 'G'.code.toByte() &&
+                magic[1] == 'G'.code.toByte() &&
+                magic[2] == 'U'.code.toByte() &&
+                magic[3] == 'F'.code.toByte()
+        }
+
+        @Volatile
+        private var instance: LocalLlmManager? = null
+
+        fun forContext(
+            context: Context,
+            tailnetProxyProvider: () -> String? = { null }
+        ): LocalLlmManager {
+            return instance ?: synchronized(this) {
+                instance ?: LocalLlmManager(
+                    modelDir = File(context.applicationContext.filesDir, "ai_llm"),
+                    nativeLibDir = File(context.applicationContext.applicationInfo.nativeLibraryDir),
+                    tailnetProxyProvider = tailnetProxyProvider
+                ).also { instance = it }
+            }
+        }
+    }
+}

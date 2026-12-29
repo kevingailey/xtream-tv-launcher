@@ -710,6 +710,13 @@ object WebSettingsHtml {
         </label>
         <button type="button" class="small" id="btnAsstGotoModels" style="margin-left:auto">Configure Models</button>
       </div>
+      <div class="btn-row" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;align-items:center">
+        <span class="list-meta" id="feedbackSummaryBadge">LFM2 Feedback: 0 logged</span>
+        <button type="button" class="small" id="btnFeedbackRefresh">Refresh Log</button>
+        <a class="btn small" href="/api/assistant/feedback/export.jsonl" download="real_examples.jsonl" style="text-decoration:none">Export real_examples.jsonl</a>
+        <button type="button" class="small danger" id="btnFeedbackClear">Clear Log</button>
+      </div>
+      <div id="feedbackList" style="margin-top:8px;max-height:220px;overflow-y:auto"></div>
     </section>
 
     <section class="card">
@@ -805,9 +812,10 @@ object WebSettingsHtml {
         <button type="button" data-remote-action="volume_down">🔉 Vol −</button>
         <button type="button" data-remote-action="volume_up">🔊 Vol +</button>
       </div>
-      <div class="ctrl-grid" style="grid-template-columns:repeat(2,1fr);margin-top:8px">
+      <div class="ctrl-grid" style="grid-template-columns:repeat(3,1fr);margin-top:8px">
         <button type="button" id="btnRemoteAiCc" data-remote-action="toggle_ai_cc">AI CC: OFF</button>
         <button type="button" id="btnRemoteCc" data-remote-action="toggle_cc">CC: OFF</button>
+        <button type="button" id="btnRemoteSkipAd" data-remote-action="skip_commercial">⏭ Skip Ad</button>
       </div>
       <div class="ctrl-grid" style="grid-template-columns:repeat(2,1fr);margin-top:8px">
         <button type="button" data-remote-action="tv_wake">☀ Wake TV (CEC)</button>
@@ -1121,6 +1129,50 @@ object WebSettingsHtml {
         <span class="slider"></span>
       </label>
     </div>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">AI CC Commercial Detection</div>
+        <div class="list-meta">Detect ad breaks via AI CC phrases, audio splice dips, and SCTE-35 markers</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-commercialDetectionEnabled" data-setting-key="commercialDetectionEnabled">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">Auto-Skip Detected Commercials</div>
+        <div class="list-meta">Automatically skip marked or detected ad breaks on Catch-Up, Movies, and Series</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-autoSkipCommercials" data-setting-key="autoSkipCommercials">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">Auto-Mute Live TV Commercials</div>
+        <div class="list-meta">Mute live TV during detected ad breaks and unmute when the show returns</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-autoMuteCommercials" data-setting-key="autoMuteCommercials">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">Live TV Timeshift Buffer</div>
+        <div class="list-meta">Record a bounded local ring buffer (~256 MB) so Live TV can pause, rewind, and skip ads</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-liveTimeshiftEnabled" data-setting-key="liveTimeshiftEnabled">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="field" style="margin-top:8px">
+      <label class="lbl">Smart Audio Profile (5.1 → 2.1 Dialogue Boost &amp; Night Mode)</label>
+      <div class="pills" id="f-smartAudioProfile" data-setting-key="smartAudioProfile"></div>
+    </div>
     <div class="field">
       <label class="lbl">Hero Preview Dwell Delay</label>
       <div class="pills" id="f-previewDwellMs" data-setting-key="previewDwellMs"></div>
@@ -1279,6 +1331,7 @@ object WebSettingsHtml {
     <div class="btn-row">
       <button type="button" class="primary small" id="btnSaveAssistant">Save Assistant</button>
       <button type="button" class="small" id="btnFetchAsstModels">Fetch Models</button>
+      <button type="button" class="small" id="btnUseLocalLlm">Chat: On-Device (LFM2)</button>
       <button type="button" class="small" id="btnUseLocalTts">TTS: On-Device (Piper)</button>
       <button type="button" class="small" id="btnUseSystemTts">TTS: System (Android)</button>
       <button type="button" class="small" id="btnUseLocalStt">STT: On-Device (AI CC)</button>
@@ -1291,8 +1344,31 @@ object WebSettingsHtml {
       <span class="list-meta" id="localTtsStatus" style="align-self:center"></span>
     </div>
     <div class="field" style="margin-top:10px">
+      <label class="lbl" for="f-assistantLocalModelUrl">On-Device LLM GGUF URL (LFM2-350M / 700M)</label>
+      <input id="f-assistantLocalModelUrl" data-setting-key="assistantLocalModelUrl" type="url" placeholder="https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q4_K_M.gguf" autocomplete="off">
+    </div>
+    <div class="btn-row" style="margin-top:6px">
+      <button type="button" class="small" id="btnPresetLfm350">LFM2-350M (Stick)</button>
+      <button type="button" class="small" id="btnPresetLfm700">LFM2-700M (64-bit)</button>
+      <button type="button" class="primary small" id="btnDownloadLocalLlm">Download GGUF</button>
+      <button type="button" class="small" id="btnTestLocalLlm">Test Local LLM</button>
+      <button type="button" class="small" id="btnStopLocalLlm">Unload RAM</button>
+      <button type="button" class="small danger" id="btnDeleteLocalLlm">Delete GGUF</button>
+      <span class="list-meta" id="localLlmStatus" style="align-self:center"></span>
+    </div>
+    <div class="field" style="margin-top:10px">
       <label class="lbl" for="f-assistantCustomPrompt">Custom Instructions</label>
       <input id="f-assistantCustomPrompt" data-setting-key="assistantCustomPrompt" type="text" placeholder="e.g. When I say the game, check MLB or ESPN" autocomplete="off">
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">Log Voice Turns for LFM2 Fine-Tune</div>
+        <div class="list-meta">Keep turns locally so you can rate them and export real_examples.jsonl for Colab</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-assistantFeedbackLogging" data-setting-key="assistantFeedbackLogging">
+        <span class="slider"></span>
+      </label>
     </div>
     <div id="asstModelChips" class="chips" style="margin-top:8px"></div>
     <div id="asstSettingsMsg"></div>
@@ -1314,6 +1390,25 @@ object WebSettingsHtml {
       <button type="button" class="small danger" id="btnRootReboot">Reboot Stick</button>
     </div>
     <div id="rootHealthMsg"></div>
+
+    <div class="field" style="border-top:1px solid var(--border);padding-top:12px;margin-top:12px">
+      <label class="lbl">OTA Self-Updater (Root · GitHub Releases)</label>
+      <div class="row2">
+        <div class="field">
+          <label class="lbl" for="f-otaGithubRepo">GitHub Repo (owner/repo)</label>
+          <input id="f-otaGithubRepo" data-setting-key="otaGithubRepo" type="text" placeholder="kevingailey/xtream-tv-launcher" autocomplete="off">
+        </div>
+        <div class="field">
+          <label class="lbl" for="f-otaGithubToken">GitHub PAT (Private Repo)</label>
+          <input id="f-otaGithubToken" data-setting-key="otaGithubToken" type="password" placeholder="Optional for public repos" autocomplete="off">
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:4px">
+        <button type="button" class="small" id="btnOtaCheck">Check for Update</button>
+        <button type="button" class="primary small" id="btnOtaInstall">Install Latest</button>
+        <span class="list-meta" id="otaStatus" style="align-self:center"></span>
+      </div>
+    </div>
 
     <div class="field" style="border-top:1px solid var(--border);padding-top:12px;margin-top:10px">
       <label class="lbl">Memory Swappiness Profile</label>
@@ -1427,11 +1522,15 @@ window.__INITIAL_STATE__ = $safeState;
   let draft = deepClone(appState.settings || {});
   const HANDLED_KEYS = new Set([
     "serverUrl", "username", "password", "tintColor", "sidebarName", "sidebarIcon", "streamFormat",
-    "catchUpFormat", "bufferProfile", "aiCaptionModel", "preloadAiCaptionEngine", "previewDwellMs", "mutePreview", "rowOrder",
+    "catchUpFormat", "bufferProfile", "aiCaptionModel", "preloadAiCaptionEngine",
+    "commercialDetectionEnabled", "autoSkipCommercials", "autoMuteCommercials",
+    "liveTimeshiftEnabled", "smartAudioProfile", "assistantFeedbackLogging",
+    "otaGithubRepo", "otaGithubToken",
+    "previewDwellMs", "mutePreview", "rowOrder",
     "hiddenRowIds", "favoriteChannelIds", "demoMode",
     "autoStartTailscale", "bootToLastChannel", "travelWifiPriority",
     "assistantBaseUrl", "assistantApiKey", "assistantChatModel",
-    "assistantSttModel", "assistantTtsModel", "assistantTtsVoice",
+    "assistantSttModel", "assistantTtsModel", "assistantTtsVoice", "assistantLocalModelUrl",
     "privateDnsHost", "swappinessProfile", "buttonRemapEnabled",
     "remapAlexaAction", "remapLiveTvAction",
     "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action",
@@ -1746,6 +1845,13 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-mutePreview").checked = Boolean(draft.mutePreview);
     document.getElementById("f-crunchTimeAlertsEnabled").checked = Boolean(draft.crunchTimeAlertsEnabled);
     document.getElementById("f-preloadAiCaptionEngine").checked = Boolean(draft.preloadAiCaptionEngine);
+    document.getElementById("f-commercialDetectionEnabled").checked = Boolean(draft.commercialDetectionEnabled);
+    document.getElementById("f-autoSkipCommercials").checked = Boolean(draft.autoSkipCommercials);
+    document.getElementById("f-autoMuteCommercials").checked = Boolean(draft.autoMuteCommercials);
+    document.getElementById("f-liveTimeshiftEnabled").checked = Boolean(draft.liveTimeshiftEnabled);
+    document.getElementById("f-assistantFeedbackLogging").checked = Boolean(draft.assistantFeedbackLogging);
+    document.getElementById("f-otaGithubRepo").value = draft.otaGithubRepo || "";
+    document.getElementById("f-otaGithubToken").value = draft.otaGithubToken || "";
     document.getElementById("f-demoMode").checked = Boolean(draft.demoMode);
     document.getElementById("f-autoStartTailscale").checked = Boolean(draft.autoStartTailscale);
     document.getElementById("f-bootToLastChannel").checked = Boolean(draft.bootToLastChannel);
@@ -1755,6 +1861,7 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-assistantSttModel").value = draft.assistantSttModel || "";
     document.getElementById("f-assistantTtsModel").value = draft.assistantTtsModel || "";
     document.getElementById("f-assistantTtsVoice").value = draft.assistantTtsVoice || "";
+    document.getElementById("f-assistantLocalModelUrl").value = draft.assistantLocalModelUrl || "";
     document.getElementById("f-assistantCustomPrompt").value = draft.assistantCustomPrompt || "";
     document.getElementById("f-privateDnsHost").value = draft.privateDnsHost || "";
     document.getElementById("f-buttonRemapEnabled").checked = Boolean(draft.buttonRemapEnabled);
@@ -1767,6 +1874,7 @@ window.__INITIAL_STATE__ = $safeState;
     renderPills("f-catchUpFormat", "catchUpFormat");
     renderPills("f-bufferProfile", "bufferProfile");
     renderPills("f-aiCaptionModel", "aiCaptionModel");
+    renderPills("f-smartAudioProfile", "smartAudioProfile");
     renderPills("f-previewDwellMs", "previewDwellMs", v => Number(v));
     renderPills("f-swappinessProfile", "swappinessProfile");
     ["remapAlexaAction", "remapLiveTvAction", "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action"].forEach(k => {
@@ -1891,6 +1999,26 @@ window.__INITIAL_STATE__ = $safeState;
     draft.preloadAiCaptionEngine = e.target.checked;
     patchSettings({ preloadAiCaptionEngine: draft.preloadAiCaptionEngine });
   };
+  document.getElementById("f-commercialDetectionEnabled").onchange = (e) => {
+    draft.commercialDetectionEnabled = e.target.checked;
+    patchSettings({ commercialDetectionEnabled: draft.commercialDetectionEnabled });
+  };
+  document.getElementById("f-autoSkipCommercials").onchange = (e) => {
+    draft.autoSkipCommercials = e.target.checked;
+    patchSettings({ autoSkipCommercials: draft.autoSkipCommercials });
+  };
+  document.getElementById("f-autoMuteCommercials").onchange = (e) => {
+    draft.autoMuteCommercials = e.target.checked;
+    patchSettings({ autoMuteCommercials: draft.autoMuteCommercials });
+  };
+  document.getElementById("f-liveTimeshiftEnabled").onchange = (e) => {
+    draft.liveTimeshiftEnabled = e.target.checked;
+    patchSettings({ liveTimeshiftEnabled: draft.liveTimeshiftEnabled });
+  };
+  document.getElementById("f-assistantFeedbackLogging").onchange = (e) => {
+    draft.assistantFeedbackLogging = e.target.checked;
+    patchSettings({ assistantFeedbackLogging: draft.assistantFeedbackLogging });
+  };
 
   document.getElementById("f-demoMode").onchange = (e) => {
     draft.demoMode = e.target.checked;
@@ -1940,6 +2068,13 @@ window.__INITIAL_STATE__ = $safeState;
     draft.mutePreview = document.getElementById("f-mutePreview").checked;
     draft.crunchTimeAlertsEnabled = document.getElementById("f-crunchTimeAlertsEnabled").checked;
     draft.preloadAiCaptionEngine = document.getElementById("f-preloadAiCaptionEngine").checked;
+    draft.commercialDetectionEnabled = document.getElementById("f-commercialDetectionEnabled").checked;
+    draft.autoSkipCommercials = document.getElementById("f-autoSkipCommercials").checked;
+    draft.autoMuteCommercials = document.getElementById("f-autoMuteCommercials").checked;
+    draft.liveTimeshiftEnabled = document.getElementById("f-liveTimeshiftEnabled").checked;
+    draft.assistantFeedbackLogging = document.getElementById("f-assistantFeedbackLogging").checked;
+    draft.otaGithubRepo = document.getElementById("f-otaGithubRepo").value;
+    draft.otaGithubToken = document.getElementById("f-otaGithubToken").value;
     draft.demoMode = document.getElementById("f-demoMode").checked;
     draft.autoStartTailscale = document.getElementById("f-autoStartTailscale").checked;
     draft.bootToLastChannel = document.getElementById("f-bootToLastChannel").checked;
@@ -1949,6 +2084,7 @@ window.__INITIAL_STATE__ = $safeState;
     draft.assistantSttModel = document.getElementById("f-assistantSttModel").value;
     draft.assistantTtsModel = document.getElementById("f-assistantTtsModel").value;
     draft.assistantTtsVoice = document.getElementById("f-assistantTtsVoice").value;
+    draft.assistantLocalModelUrl = document.getElementById("f-assistantLocalModelUrl").value;
     draft.assistantCustomPrompt = document.getElementById("f-assistantCustomPrompt").value;
     draft.privateDnsHost = document.getElementById("f-privateDnsHost").value;
     draft.buttonRemapEnabled = document.getElementById("f-buttonRemapEnabled").checked;
@@ -2590,8 +2726,93 @@ window.__INITIAL_STATE__ = $safeState;
       assistantChatModel: document.getElementById("f-assistantChatModel").value,
       assistantSttModel: document.getElementById("f-assistantSttModel").value,
       assistantTtsModel: document.getElementById("f-assistantTtsModel").value,
-      assistantTtsVoice: document.getElementById("f-assistantTtsVoice").value
+      assistantTtsVoice: document.getElementById("f-assistantTtsVoice").value,
+      assistantLocalModelUrl: document.getElementById("f-assistantLocalModelUrl").value
     });
+  };
+
+  const LFM350_URL = "https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q4_K_M.gguf";
+  const LFM700_URL = "https://huggingface.co/LiquidAI/LFM2-700M-GGUF/resolve/main/LFM2-700M-Q4_K_M.gguf";
+
+  function renderLocalLlmStatus(llm) {
+    const el = document.getElementById("localLlmStatus");
+    if (!el || !llm) return;
+    if (llm.status === "READY") {
+      const mb = Math.max(1, Math.round((llm.totalBytes || 0) / (1024 * 1024)));
+      const runTag = llm.serverRunning ? " · Running" : " · Idle";
+      el.textContent = (llm.fileName || "GGUF") + " (" + mb + " MB" + runTag + ")";
+    } else if (llm.status === "DOWNLOADING") {
+      el.textContent = (llm.stage || "Downloading…") + " " + (llm.progressPercent || 0) + "%";
+    } else if (llm.status === "ERROR") {
+      el.textContent = "Error: " + (llm.message || "failed");
+    } else {
+      el.textContent = "No GGUF downloaded";
+    }
+  }
+
+  document.getElementById("btnUseLocalLlm").onclick = async () => {
+    document.getElementById("f-assistantChatModel").value = "on-device";
+    await patchSettings({ assistantChatModel: "on-device" });
+    setToast("Using on-device LFM2 chat model", "ok");
+  };
+
+  document.getElementById("btnPresetLfm350").onclick = async () => {
+    document.getElementById("f-assistantLocalModelUrl").value = LFM350_URL;
+    await patchSettings({ assistantLocalModelUrl: LFM350_URL });
+  };
+
+  document.getElementById("btnPresetLfm700").onclick = async () => {
+    document.getElementById("f-assistantLocalModelUrl").value = LFM700_URL;
+    await patchSettings({ assistantLocalModelUrl: LFM700_URL });
+  };
+
+  document.getElementById("btnDownloadLocalLlm").onclick = async () => {
+    const url = document.getElementById("f-assistantLocalModelUrl").value.trim();
+    await patchSettings({ assistantLocalModelUrl: url });
+    const el = document.getElementById("localLlmStatus");
+    if (el) el.textContent = "Starting GGUF download…";
+    try {
+      const res = await fetch("/api/assistant/llm/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      renderLocalLlmStatus(data.localLlm);
+      setToast("Local LLM GGUF ready!", "ok");
+    } catch (err) {
+      if (el) el.textContent = "Error: " + err.message;
+      setToast("GGUF download error: " + err.message, "err");
+    }
+  };
+
+  document.getElementById("btnTestLocalLlm").onclick = async () => {
+    const el = document.getElementById("localLlmStatus");
+    if (el) el.textContent = "Testing LFM2 on TV…";
+    try {
+      const res = await fetch("/api/assistant/llm/test", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      const detail = (data.toolCalls && data.toolCalls.length) ? data.toolCalls.join(", ") : (data.reply || "OK");
+      if (el) el.textContent = "OK in " + data.durationMs + "ms: " + detail;
+    } catch (err) {
+      if (el) el.textContent = "Error: " + err.message;
+    }
+  };
+
+  document.getElementById("btnStopLocalLlm").onclick = async () => {
+    const res = await fetch("/api/assistant/llm/stop", { method: "POST" });
+    const data = await res.json();
+    if (data.localLlm) renderLocalLlmStatus(data.localLlm);
+    setToast("Unloaded local LLM from RAM", "ok");
+  };
+
+  document.getElementById("btnDeleteLocalLlm").onclick = async () => {
+    const res = await fetch("/api/assistant/llm/delete", { method: "POST" });
+    const data = await res.json();
+    if (data.localLlm) renderLocalLlmStatus(data.localLlm);
+    setToast("Deleted local LLM GGUF", "ok");
   };
 
   function renderLocalTtsStatus(tts) {
@@ -2879,6 +3100,7 @@ window.__INITIAL_STATE__ = $safeState;
           statusEl.textContent = data.assistant.errorMessage || data.assistant.phase || "Ready";
         }
         if (data.assistant.localTts) renderLocalTtsStatus(data.assistant.localTts);
+        if (data.assistant.localLlm) renderLocalLlmStatus(data.assistant.localLlm);
       }
       if (data.reminders) renderRemindersList(data.reminders);
     } catch (_) {}
@@ -3326,6 +3548,117 @@ window.__INITIAL_STATE__ = $safeState;
       showRootMsg("rootHealthMsg", err.message, false);
     }
   };
+  function renderOtaStatus(ota) {
+    const el = document.getElementById("otaStatus");
+    if (!el || !ota) return;
+    if (ota.status === "AVAILABLE") el.textContent = "Update available: " + ota.tagName + " (current v" + ota.currentVersion + ")";
+    else if (ota.status === "UP_TO_DATE") el.textContent = "Up to date (" + ota.latestTag + ")";
+    else if (ota.status === "DOWNLOADING") el.textContent = (ota.stage || "Downloading…") + " " + (ota.progressPercent || 0) + "%";
+    else if (ota.status === "INSTALLING") el.textContent = "Installing " + ota.tagName + "…";
+    else if (ota.status === "INSTALLED") el.textContent = "Installed " + ota.tagName + "!";
+    else if (ota.status === "ERROR") el.textContent = "Error: " + (ota.message || "failed");
+    else el.textContent = "Current v" + (ota.currentVersion || "?");
+  }
+
+  document.getElementById("btnOtaCheck").onclick = async () => {
+    await patchSettings({
+      otaGithubRepo: document.getElementById("f-otaGithubRepo").value,
+      otaGithubToken: document.getElementById("f-otaGithubToken").value
+    });
+    const el = document.getElementById("otaStatus");
+    if (el) el.textContent = "Checking GitHub Releases…";
+    try {
+      const res = await fetch("/api/ota/check", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      renderOtaStatus(data.ota);
+    } catch (err) {
+      if (el) el.textContent = "Error: " + err.message;
+    }
+  };
+
+  document.getElementById("btnOtaInstall").onclick = async () => {
+    const el = document.getElementById("otaStatus");
+    if (el) el.textContent = "Downloading, verifying SHA-256 & installing…";
+    try {
+      const res = await fetch("/api/ota/install", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      renderOtaStatus(data.ota);
+      setToast("OTA update installed! Relaunching…", "ok");
+    } catch (err) {
+      if (el) el.textContent = "Error: " + err.message;
+    }
+  };
+
+  async function refreshFeedbackLog() {
+    try {
+      const res = await fetch("/api/assistant/feedback");
+      if (!res.ok) return;
+      const data = await res.json();
+      const badge = document.getElementById("feedbackSummaryBadge");
+      if (badge) badge.textContent = "LFM2 Feedback: " + data.total + " logged (" + data.good + " 👍, " + data.corrected + " fixed)";
+      const box = document.getElementById("feedbackList");
+      if (!box) return;
+      box.innerHTML = "";
+      (data.entries || []).slice(0, 20).forEach(e => {
+        const row = document.createElement("div");
+        row.className = "list-item";
+        const info = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "list-title";
+        title.textContent = e.userText;
+        const meta = document.createElement("div");
+        meta.className = "list-meta";
+        const tcText = (e.toolCalls || []).map(t => t.name + "(" + t.argumentsJson + ")").join(", ") || "no tool";
+        meta.textContent = e.source + " · " + tcText + " · [" + e.rating + "]";
+        info.appendChild(title);
+        info.appendChild(meta);
+        row.appendChild(info);
+        const btns = document.createElement("div");
+        btns.className = "btn-row";
+        btns.style.marginTop = "0";
+        const goodBtn = document.createElement("button");
+        goodBtn.type = "button";
+        goodBtn.className = "small";
+        goodBtn.textContent = "👍";
+        goodBtn.onclick = async () => {
+          await fetch("/api/assistant/feedback/rate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: e.id, rating: "good" })
+          });
+          refreshFeedbackLog();
+        };
+        const fixBtn = document.createElement("button");
+        fixBtn.type = "button";
+        fixBtn.className = "small";
+        fixBtn.textContent = "✎ Fix";
+        fixBtn.onclick = async () => {
+          const tool = prompt("Correct tool name (blank = text reply):", e.correctedTool || ((e.toolCalls && e.toolCalls[0]) ? e.toolCalls[0].name : ""));
+          if (tool === null) return;
+          const args = tool.trim() ? (prompt("Correct JSON arguments:", e.correctedArgsJson || ((e.toolCalls && e.toolCalls[0]) ? e.toolCalls[0].argumentsJson : "{}")) || "{}") : "{}";
+          await fetch("/api/assistant/feedback/rate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: e.id, rating: "corrected", correctedTool: tool.trim(), correctedArgsJson: args })
+          });
+          refreshFeedbackLog();
+        };
+        btns.appendChild(goodBtn);
+        btns.appendChild(fixBtn);
+        row.appendChild(btns);
+        box.appendChild(row);
+      });
+    } catch (_) {}
+  }
+
+  document.getElementById("btnFeedbackRefresh").onclick = refreshFeedbackLog;
+  document.getElementById("btnFeedbackClear").onclick = async () => {
+    await fetch("/api/assistant/feedback/clear", { method: "POST" });
+    refreshFeedbackLog();
+  };
+
   document.getElementById("btnRootReboot").onclick = async () => {
     if (!confirm("Reboot the Fire TV Stick now?")) return;
     try {

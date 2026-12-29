@@ -54,5 +54,6 @@ data class AssistantUiState(
     val history: List<AssistantTurn> = emptyList(),
     val availableModels: List<String> = emptyList(),
     val isLoadingModels: Boolean = false,
-    val localTtsState: LocalTtsState = LocalTtsState.NotDownloaded
+    val localTtsState: LocalTtsState = LocalTtsState.NotDownloaded,
+    val localLlmState: LocalLlmState = LocalLlmState.NotDownloaded
 )

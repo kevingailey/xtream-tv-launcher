@@ -132,17 +132,19 @@ class TvRoutineStore(private val storageFile: File?) {
             "volume_down",
             "mute",
             "launch_app",
-            "run_shortcut"
+            "run_shortcut",
+            "smart_audio"
         )
 
         fun defaultRoutines(): List<TvRoutine> = listOf(
             TvRoutine(
                 id = "bedtime",
                 name = "Bedtime",
-                description = "Tune favorite/last channel, enable AI CC, and set a 45-min HDMI-CEC sleep timer",
+                description = "Tune favorite/last channel, enable AI CC, Night Mode audio, and 45-min sleep timer",
                 steps = listOf(
                     RoutineStep(action = "tune_channel", arg = ""),
                     RoutineStep(action = "ai_cc", boolArg = true),
+                    RoutineStep(action = "smart_audio", arg = "NIGHT_MODE"),
                     RoutineStep(action = "sleep_timer", intArg = 45)
                 ),
                 builtIn = true
@@ -171,9 +173,9 @@ class TvRoutineStore(private val storageFile: File?) {
             TvRoutine(
                 id = "quiet",
                 name = "Quiet Mode",
-                description = "Mute TV and turn on AI closed captions",
+                description = "Switch to Night Mode DRC audio and turn on AI closed captions",
                 steps = listOf(
-                    RoutineStep(action = "mute"),
+                    RoutineStep(action = "smart_audio", arg = "NIGHT_MODE"),
                     RoutineStep(action = "ai_cc", boolArg = true)
                 ),
                 builtIn = true

@@ -27,6 +27,7 @@ import com.xtreamtv.launcher.data.model.XtreamAccountInfo
 import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
 import com.xtreamtv.launcher.data.network.WifiUiState
 import com.xtreamtv.launcher.data.root.SystemHealthSnapshot
+import com.xtreamtv.launcher.data.update.OtaUpdateState
 
 sealed interface ConnectionState {
     data object Unconfigured : ConnectionState
@@ -82,6 +83,9 @@ data class LauncherUiState(
     val fullscreenPlayback: FullscreenPlaybackTarget? = null,
     val aiCcEnabled: Boolean = false,
     val nativeCcEnabled: Boolean = false,
+    val inCommercialBreak: Boolean = false,
+    val commercialSpanCount: Int = 0,
+    val skipCommercialNonce: Int = 0,
     val detailsOverlay: ActiveDetailsOverlay? = null,
     val catchUpOverlay: CatchUpOverlayState? = null,
     val isSettingsOpen: Boolean = false,
@@ -116,7 +120,10 @@ data class LauncherUiState(
     val webSettingsUrl: String = "",
     val isRefreshing: Boolean = false,
     val connectionTestResult: ConnectionTestResult? = null,
-    val statusBannerMessage: String? = null
+    val statusBannerMessage: String? = null,
+    val otaUpdateState: OtaUpdateState = OtaUpdateState.Idle("1.0.0"),
+    val feedbackTotalCount: Int = 0,
+    val feedbackRatedCount: Int = 0
 ) {
     val visibleHomeRows: List<HomeRowConfig> by lazy(LazyThreadSafetyMode.NONE) {
         allRows.filter { row ->

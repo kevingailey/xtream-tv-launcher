@@ -51,6 +51,7 @@ class OpenAiAssistantClient(
     private var cachedProxyClient: OkHttpClient? = null
 
     private fun clientForUrl(url: String): OkHttpClient {
+        if (isLoopbackHostUrl(url)) return client
         val proxyAddr = tailnetProxyProvider()?.trim().orEmpty()
         if (proxyAddr.isBlank()) return client
         if (!useProxyForAllProvider() && !isTailnetHostUrl(url)) return client
@@ -173,7 +174,9 @@ class OpenAiAssistantClient(
         apiKey: String,
         model: String,
         messages: JsonArray,
-        tools: JsonArray
+        tools: JsonArray,
+        temperature: Double = 0.3,
+        maxTokens: Int? = null
     ): Result<ChatCompletionChoice> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${normalizeBaseUrl(baseUrl)}/chat/completions"
@@ -184,7 +187,10 @@ class OpenAiAssistantClient(
                     put("tools", tools)
                     put("tool_choice", "auto")
                 }
-                put("temperature", 0.3)
+                put("temperature", temperature)
+                if (maxTokens != null && maxTokens > 0) {
+                    put("max_tokens", maxTokens)
+                }
             }.toString()
             val req = Request.Builder()
                 .url(url)
@@ -204,10 +210,10 @@ class OpenAiAssistantClient(
                 }
                 val message = choices[0].jsonObject["message"]?.jsonObject
                     ?: throw IOException("Chat choice missing 'message'")
-                val content = message["content"]?.let { elem ->
+                val rawContent = message["content"]?.let { elem ->
                     runCatching { elem.jsonPrimitive.contentOrNull }.getOrNull()
                 }
-                val toolCalls = message["tool_calls"]?.let { elem ->
+                val jsonToolCalls = message["tool_calls"]?.let { elem ->
                     runCatching { elem.jsonArray }.getOrNull()
                 }.orEmpty().mapIndexedNotNull { idx, item ->
                     val tc = runCatching { item.jsonObject }.getOrNull() ?: return@mapIndexedNotNull null
@@ -217,16 +223,39 @@ class OpenAiAssistantClient(
                     val id = tc["id"]?.jsonPrimitive?.contentOrNull ?: "call_$idx"
                     ChatToolCall(id = id, name = name, argumentsJson = args)
                 }
-                ChatCompletionChoice(
-                    content = content,
-                    toolCalls = toolCalls,
-                    rawMessage = message
-                )
+                if (jsonToolCalls.isNotEmpty() || rawContent.isNullOrBlank()) {
+                    ChatCompletionChoice(
+                        content = rawContent,
+                        toolCalls = jsonToolCalls,
+                        rawMessage = message
+                    )
+                } else {
+                    val parsed = LocalToolCallParser.parse(rawContent)
+                    if (parsed.calls.isNotEmpty()) {
+                        ChatCompletionChoice(
+                            content = parsed.cleanedContent.ifBlank { null },
+                            toolCalls = parsed.calls,
+                            rawMessage = message
+                        )
+                    } else {
+                        ChatCompletionChoice(
+                            content = rawContent,
+                            toolCalls = emptyList(),
+                            rawMessage = message
+                        )
+                    }
+                }
             }
         }
     }
 
     companion object {
+        fun isLoopbackHostUrl(url: String): Boolean {
+            val host = runCatching { URI(url.trim()).host.orEmpty() }.getOrDefault("").lowercase()
+                .removePrefix("[").removeSuffix("]")
+            return host == "127.0.0.1" || host == "localhost" || host == "::1"
+        }
+
         fun isTailnetHostUrl(url: String): Boolean {
             val host = runCatching { URI(url.trim()).host.orEmpty() }.getOrDefault("").lowercase()
             return host.startsWith("100.") || host.endsWith(".ts.net")
