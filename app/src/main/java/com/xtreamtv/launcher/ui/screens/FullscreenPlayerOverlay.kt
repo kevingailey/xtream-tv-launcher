@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -350,9 +351,9 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    LaunchedEffect(showOsd) {
+    LaunchedEffect(showOsd, target, errorMessage) {
         if (showOsd && errorMessage == null) {
-            delay(80L)
+            delay(120L)
             runCatching { firstOsdFocus.requestFocus() }
         }
     }
@@ -380,10 +381,16 @@ fun FullscreenPlayerOverlay(
             .background(Color.Black)
             .focusRequester(rootFocusRequester)
             .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown && showOsd && errorMessage == null) {
+                    osdTick++
+                }
+                false
+            }
             .onKeyEvent { keyEvent ->
                 if (keyEvent.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (keyEvent.nativeKeyEvent.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                    KeyEvent.KEYCODE_CHANNEL_UP -> {
                         if (target is FullscreenPlaybackTarget.Live) {
                             onTuneAdjacentChannel(+1)
                             showOsd = true
@@ -391,7 +398,7 @@ fun FullscreenPlayerOverlay(
                             true
                         } else false
                     }
-                    KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    KeyEvent.KEYCODE_CHANNEL_DOWN -> {
                         if (target is FullscreenPlaybackTarget.Live) {
                             onTuneAdjacentChannel(-1)
                             showOsd = true
@@ -399,7 +406,29 @@ fun FullscreenPlayerOverlay(
                             true
                         } else false
                     }
-                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (showOsd && errorMessage == null) {
+                            showOsd = false
+                            runCatching { rootFocusRequester.requestFocus() }
+                            true
+                        } else if (target is FullscreenPlaybackTarget.Live) {
+                            onTuneAdjacentChannel(+1)
+                            showOsd = true
+                            osdTick++
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (showOsd && errorMessage == null) {
+                            true
+                        } else if (target is FullscreenPlaybackTarget.Live) {
+                            onTuneAdjacentChannel(-1)
+                            showOsd = true
+                            osdTick++
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (isSeekable) {
                             val nextPos = (exoPlayer.currentPosition - 15_000L).coerceAtLeast(0L)
                             exoPlayer.seekTo(nextPos)
@@ -409,8 +438,29 @@ fun FullscreenPlayerOverlay(
                             true
                         } else false
                     }
-                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (isSeekable) {
+                            val maxPos = if (exoPlayer.duration > 0L) exoPlayer.duration else Long.MAX_VALUE
+                            val nextPos = (exoPlayer.currentPosition + 30_000L).coerceAtMost(maxPos)
+                            exoPlayer.seekTo(nextPos)
+                            positionMs = nextPos
+                            showOsd = true
+                            osdTick++
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (!showOsd && isSeekable) {
+                            val nextPos = (exoPlayer.currentPosition - 15_000L).coerceAtLeast(0L)
+                            exoPlayer.seekTo(nextPos)
+                            positionMs = nextPos
+                            showOsd = true
+                            osdTick++
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (!showOsd && isSeekable) {
                             val maxPos = if (exoPlayer.duration > 0L) exoPlayer.duration else Long.MAX_VALUE
                             val nextPos = (exoPlayer.currentPosition + 30_000L).coerceAtMost(maxPos)
                             exoPlayer.seekTo(nextPos)
@@ -427,9 +477,11 @@ fun FullscreenPlayerOverlay(
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        showOsd = !showOsd
-                        if (showOsd) osdTick++
-                        true
+                        if (!showOsd) {
+                            showOsd = true
+                            osdTick++
+                            true
+                        } else false
                     }
                     else -> false
                 }
@@ -465,7 +517,7 @@ fun FullscreenPlayerOverlay(
             !ccNotice.isNullOrBlank() -> ccNotice
             else -> null
         }
-        val captionBottomPad = if (showOsd && errorMessage == null) 148.dp else 44.dp
+        val captionBottomPad = if (showOsd && errorMessage == null) 210.dp else 44.dp
         if (activeOverlayBanner != null) {
             Box(
                 modifier = Modifier
@@ -543,8 +595,7 @@ fun FullscreenPlayerOverlay(
                     }
                     PlayerPillButton(
                         label = if (nativeCcEnabled) "CC: ON" else "CC",
-                        accent = nativeCcEnabled,
-                        modifier = Modifier.focusRequester(firstOsdFocus)
+                        accent = nativeCcEnabled
                     ) {
                         if (!nativeCcEnabled && !hasNativeCaptions) {
                             ccNotice = "No embedded CC on this stream — try AI CC"
@@ -589,80 +640,6 @@ fun FullscreenPlayerOverlay(
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 24.dp, end = 36.dp)
-                ) {
-                    when (target) {
-                        is FullscreenPlaybackTarget.Live -> {
-                            if (target.channel.hasCatchUp) {
-                                PlayerPillButton("↺ Restart Show", accent = true) {
-                                    onRestartCurrentShow(target.channel)
-                                }
-                                PlayerPillButton("Catch-Up") {
-                                    onOpenCatchUp(target.channel)
-                                }
-                            }
-                        }
-                        is FullscreenPlaybackTarget.CatchUp -> {
-                            PlayerPillButton("● Go Live", primary = true) {
-                                onGoLive(target.channel)
-                            }
-                        }
-                        is FullscreenPlaybackTarget.Episode -> {
-                            val idx = target.seasonEpisodes.indexOfFirst { it.id == target.episode.id }
-                            val nextEp = if (idx >= 0 && idx + 1 < target.seasonEpisodes.size) {
-                                target.seasonEpisodes[idx + 1]
-                            } else null
-                            if (nextEp != null) {
-                                PlayerPillButton("Next Episode ▶", primary = true) {
-                                    onPlayNextEpisode(target.series, nextEp, target.seasonEpisodes)
-                                }
-                            }
-                        }
-                        is FullscreenPlaybackTarget.Movie -> Unit
-                    }
-                    PlayerPillButton(
-                        label = if (nativeCcEnabled) "CC: ON" else "CC",
-                        accent = nativeCcEnabled,
-                        modifier = Modifier.focusRequester(firstOsdFocus)
-                    ) {
-                        if (!nativeCcEnabled && !hasNativeCaptions) {
-                            ccNotice = "No embedded CC on this stream — try AI CC"
-                        } else {
-                            nativeCcEnabled = !nativeCcEnabled
-                            if (nativeCcEnabled) aiCcEnabled = false
-                        }
-                        osdTick++
-                    }
-                    PlayerPillButton(
-                        label = if (aiCcEnabled) {
-                            when (val ms = modelState) {
-                                is ModelDownloadState.Downloading -> "AI CC ${ms.progressPercent}%"
-                                else -> "AI CC: ON"
-                            }
-                        } else "AI CC",
-                        accent = aiCcEnabled
-                    ) {
-                        val turningOn = !aiCcEnabled
-                        aiCcEnabled = turningOn
-                        if (turningOn) {
-                            nativeCcEnabled = false
-                            if (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error) {
-                                scope.launch { modelManager.downloadModels(aiCaptionModel) }
-                            }
-                        }
-                        osdTick++
-                    }
-                    PlayerPillButton(
-                        label = if (bufferProfile == BufferProfile.TRAVEL_HIGH) "Buffer: Travel" else "Buffer: Fast",
-                        accent = bufferProfile == BufferProfile.TRAVEL_HIGH
-                    ) { onToggleBufferProfile() }
-                    PlayerPillButton("Exit") { onClose() }
-                }
-
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -670,11 +647,11 @@ fun FullscreenPlayerOverlay(
                         .background(
                             Brush.verticalGradient(
                                 0f to Color.Transparent,
-                                0.4f to TvColors.Background.copy(alpha = 0.72f),
-                                1f to TvColors.Background.copy(alpha = 0.95f)
+                                0.35f to TvColors.Background.copy(alpha = 0.72f),
+                                1f to TvColors.Background.copy(alpha = 0.96f)
                             )
                         )
-                        .padding(horizontal = 42.dp, vertical = 28.dp)
+                        .padding(horizontal = 42.dp, vertical = 26.dp)
                 ) {
                     when (target) {
                         is FullscreenPlaybackTarget.Live -> {
@@ -720,8 +697,6 @@ fun FullscreenPlayerOverlay(
                                         .clip(RoundedCornerShape(2.dp))
                                 )
                             }
-                            Spacer(Modifier.height(8.dp))
-                            Text("▲▼ Channel  •  OK Info  •  Back Exit", color = TvColors.TextMuted, fontSize = 11.sp)
                         }
 
                         is FullscreenPlaybackTarget.CatchUp -> {
@@ -746,8 +721,6 @@ fun FullscreenPlayerOverlay(
                                     .height(3.dp)
                                     .clip(RoundedCornerShape(2.dp))
                             )
-                            Spacer(Modifier.height(8.dp))
-                            Text("◀▶ Seek (-15s/+30s)  •  OK Info  •  Back Exit", color = TvColors.TextMuted, fontSize = 11.sp)
                         }
 
                         is FullscreenPlaybackTarget.Movie -> {
@@ -766,8 +739,6 @@ fun FullscreenPlayerOverlay(
                                     .height(3.dp)
                                     .clip(RoundedCornerShape(2.dp))
                             )
-                            Spacer(Modifier.height(8.dp))
-                            Text("◀▶ Seek (-15s/+30s)  •  OK Info  •  Back Exit", color = TvColors.TextMuted, fontSize = 11.sp)
                         }
 
                         is FullscreenPlaybackTarget.Episode -> {
@@ -793,9 +764,88 @@ fun FullscreenPlayerOverlay(
                                     .clip(RoundedCornerShape(2.dp))
                             )
                             Spacer(Modifier.height(8.dp))
-                            Text("◀▶ Seek (-15s/+30s)  •  OK Info  •  Back Exit", color = TvColors.TextMuted, fontSize = 11.sp)
                         }
                     }
+
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PlayerPillButton(
+                            label = if (aiCcEnabled) {
+                                when (val ms = modelState) {
+                                    is ModelDownloadState.Downloading -> "AI CC ${ms.progressPercent}%"
+                                    else -> "AI CC: ON"
+                                }
+                            } else "AI CC",
+                            accent = aiCcEnabled,
+                            modifier = Modifier.focusRequester(firstOsdFocus)
+                        ) {
+                            val turningOn = !aiCcEnabled
+                            aiCcEnabled = turningOn
+                            if (turningOn) {
+                                nativeCcEnabled = false
+                                if (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error) {
+                                    scope.launch { modelManager.downloadModels(aiCaptionModel) }
+                                }
+                            }
+                            osdTick++
+                        }
+                        PlayerPillButton(
+                            label = if (nativeCcEnabled) "CC: ON" else "CC",
+                            accent = nativeCcEnabled
+                        ) {
+                            if (!nativeCcEnabled && !hasNativeCaptions) {
+                                ccNotice = "No embedded CC on this stream — try AI CC"
+                            } else {
+                                nativeCcEnabled = !nativeCcEnabled
+                                if (nativeCcEnabled) aiCcEnabled = false
+                            }
+                            osdTick++
+                        }
+                        when (target) {
+                            is FullscreenPlaybackTarget.Live -> {
+                                if (target.channel.hasCatchUp) {
+                                    PlayerPillButton("↺ Restart Show", accent = true) {
+                                        onRestartCurrentShow(target.channel)
+                                    }
+                                    PlayerPillButton("Catch-Up") {
+                                        onOpenCatchUp(target.channel)
+                                    }
+                                }
+                            }
+                            is FullscreenPlaybackTarget.CatchUp -> {
+                                PlayerPillButton("● Go Live", primary = true) {
+                                    onGoLive(target.channel)
+                                }
+                            }
+                            is FullscreenPlaybackTarget.Episode -> {
+                                val idx = target.seasonEpisodes.indexOfFirst { it.id == target.episode.id }
+                                val nextEp = if (idx >= 0 && idx + 1 < target.seasonEpisodes.size) {
+                                    target.seasonEpisodes[idx + 1]
+                                } else null
+                                if (nextEp != null) {
+                                    PlayerPillButton("Next Episode ▶", primary = true) {
+                                        onPlayNextEpisode(target.series, nextEp, target.seasonEpisodes)
+                                    }
+                                }
+                            }
+                            is FullscreenPlaybackTarget.Movie -> Unit
+                        }
+                        PlayerPillButton(
+                            label = if (bufferProfile == BufferProfile.TRAVEL_HIGH) "Buffer: Travel" else "Buffer: Fast",
+                            accent = bufferProfile == BufferProfile.TRAVEL_HIGH
+                        ) { onToggleBufferProfile() }
+                        PlayerPillButton("Exit") { onClose() }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (target is FullscreenPlaybackTarget.Live) {
+                            "◀▶ Controls  •  ▲ Hide HUD  •  ▲▼ Channel (HUD hidden)  •  Back Exit"
+                        } else {
+                            "◀▶ Controls / Seek  •  ▲ Hide HUD  •  Back Exit"
+                        },
+                        color = TvColors.TextMuted,
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
