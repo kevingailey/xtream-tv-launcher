@@ -687,11 +687,14 @@ object WebSettingsHtml {
       </div>
       <div id="asstChatLog" class="chat-box"></div>
       <div class="pills" style="margin-bottom:10px">
-        <button type="button" class="pill" data-asst-prompt="Switch to CNN">Switch to CNN</button>
-        <button type="button" class="pill" data-asst-prompt="What's on ESPN tonight?">What's on ESPN tonight?</button>
-        <button type="button" class="pill" data-asst-prompt="Remind me when SportsCenter starts">Remind me for SportsCenter</button>
-        <button type="button" class="pill" data-asst-prompt="Turn on AI captions">Turn on AI CC</button>
-        <button type="button" class="pill" data-asst-prompt="List my reminders">List reminders</button>
+        <button type="button" class="pill" data-asst-prompt="What live games are on right now?">Live sports</button>
+        <button type="button" class="pill" data-asst-prompt="What's on my favorite channels right now?">Favorites now</button>
+        <button type="button" class="pill" data-asst-prompt="What did they just say?">What did they say?</button>
+        <button type="button" class="pill" data-asst-prompt="Switch to the previous channel">Previous ch</button>
+        <button type="button" class="pill" data-asst-prompt="Set a 30 minute sleep timer">Sleep 30m</button>
+        <button type="button" class="pill" data-asst-prompt="Restart this show">Restart show</button>
+        <button type="button" class="pill" data-asst-prompt="Resume what I was watching">Resume VOD</button>
+        <button type="button" class="pill" data-asst-prompt="Turn on AI captions">AI CC on</button>
       </div>
       <div class="chat-composer" style="margin-bottom:8px">
         <button type="button" class="small" id="btnAsstMic" title="Speak">🎤</button>

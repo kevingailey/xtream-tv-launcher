@@ -28,11 +28,14 @@ import com.xtreamtv.launcher.data.assistant.SystemSttRecognizer
 import com.xtreamtv.launcher.data.assistant.SystemTtsEngine
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
+import com.xtreamtv.launcher.data.captions.CaptionTranscriptBuffer
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
 import com.xtreamtv.launcher.data.harness.DeepLinkExecutor
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.HarnessShortcutStore
+import com.xtreamtv.launcher.data.harness.LiveSportsClient
+import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.assistant.ShowReminderStore
 import com.xtreamtv.launcher.data.assistant.VoiceRecorder
@@ -119,6 +122,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val buttonRemapper = RemoteButtonRemapper(rootTools)
     private val shortcutStore = HarnessShortcutStore(File(application.filesDir, "harness_shortcuts.json"))
     private val deepLinkExecutor = DeepLinkExecutor(application, appsRepository, rootTools)
+    private val liveSportsClient = LiveSportsClient()
     private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
     private val assistantClient = OpenAiAssistantClient(
         tailnetProxyProvider = { embeddedTailscale.state.value.forwardProxyAddr.takeIf { it.isNotBlank() } },
@@ -154,6 +158,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onRunShortcut = { query, param -> runShortcutForHarness(query, if (param.isNotBlank()) mapOf("param" to param) else emptyMap()) },
         onListTvPeers = { embeddedTailscale.state.value.tvPeers },
         onControlTvPeer = { tvQuery, action, arg -> controlTailscaleTvPeer(tvQuery, action, arg) },
+        onPlaybackControl = { action, steps -> handlePlaybackControlForHarness(action, steps) },
+        onRestartShow = { channelQuery -> handleRestartShowForHarness(channelQuery) },
+        onSleepTimer = { action, minutes, whenShowEnds -> handleSleepTimer(action, minutes, whenShowEnds) },
+        onPreviousChannel = { tunePreviousLiveChannel() },
+        onToggleFavorite = { channelQuery -> toggleFavoriteForHarness(channelQuery) },
+        vodMoviesProvider = { _uiState.value.vodMovies },
+        vodSeriesProvider = { _uiState.value.vodSeries },
+        continueWatchingProvider = { _uiState.value.continueWatching },
+        onPlayVod = { kind, query, resumeLatest -> playVodForHarness(kind, query, resumeLatest) },
+        onFindLiveSports = { league, team, liveOnly -> findLiveSportsForHarness(league, team, liveOnly) },
+        onGetRecentCaptions = { seconds -> getRecentCaptionsForHarness(seconds) },
         onLocalTts = { text ->
             if (localTts.refreshState() !is LocalTtsState.Ready) {
                 localTts.downloadModel().getOrElse { return@AssistantHarness Result.failure(it) }
@@ -233,7 +248,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onTailscalePeerControl = { peer, action, arg -> controlTailscaleTvPeer(peer, action, arg) },
         onTaildropList = { embeddedTailscale.refreshTaildropFiles() },
         onTaildropReceive = { name, autoApply, installApk -> receiveTaildropInternal(name, autoApply, installApk) },
-        onTaildropDelete = { name -> embeddedTailscale.deleteTaildropFile(name) }
+        onTaildropDelete = { name -> embeddedTailscale.deleteTaildropFile(name) },
+        onFindLiveSports = { league, team, liveOnly -> findLiveSportsForHarness(league, team, liveOnly) },
+        onGetRecentCaptions = { seconds -> getRecentCaptionsForHarness(seconds) },
+        onSleepTimer = { action, minutes, whenShowEnds -> handleSleepTimer(action, minutes, whenShowEnds) },
+        onSleepTimerInfo = { sleepTimerEndsAtMs to sleepTimerLabel }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -254,6 +273,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var autoTuneJob: Job? = null
     private var travelFallbackJob: Job? = null
     private var reminderTickerJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    @Volatile
+    private var sleepTimerEndsAtMs: Long? = null
+    @Volatile
+    private var sleepTimerLabel: String = ""
+    @Volatile
+    private var previousLiveChannelId: String = ""
     private var bootAutoTuneAttempted: Boolean = false
     private var bootAmazonTrimAttempted: Boolean = false
     private var loadedFromCacheOnly: Boolean = false
@@ -1540,6 +1566,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         channelList: List<LiveChannel>,
         streamUrl: String
     ) {
+        val currentPlayingId = (_uiState.value.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel?.streamId
+            ?: _uiState.value.lastWatchedChannelId
+        if (currentPlayingId.isNotBlank() && currentPlayingId != channel.streamId) {
+            previousLiveChannelId = currentPlayingId
+        }
         viewModelScope.launch {
             settingsRepository.updateLastWatchedChannelId(channel.streamId)
         }
@@ -2509,6 +2540,182 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun handlePlaybackControlForHarness(action: String, steps: Int): Result<String> {
+        val mapped = when (action.trim().lowercase()) {
+            "play_pause", "pause", "play" -> RemoteAction.PLAY_PAUSE
+            "rewind", "back" -> RemoteAction.REWIND
+            "fast_forward", "forward", "ff" -> RemoteAction.FAST_FORWARD
+            "stop" -> RemoteAction.STOP
+            "mute" -> RemoteAction.VOLUME_MUTE
+            "volume_up" -> RemoteAction.VOLUME_UP
+            "volume_down" -> RemoteAction.VOLUME_DOWN
+            else -> return Result.failure(IllegalArgumentException("Unsupported playback action '$action'"))
+        }
+        val repeats = if (mapped in setOf(RemoteAction.VOLUME_UP, RemoteAction.VOLUME_DOWN, RemoteAction.REWIND, RemoteAction.FAST_FORWARD)) {
+            steps.coerceIn(1, 5)
+        } else 1
+        repeat(repeats) { handleRemoteCommand(RemoteCommand(mapped)) }
+        return Result.success("Sent ${mapped.apiName}" + if (repeats > 1) " (×$repeats)" else "")
+    }
+
+    private fun handleRestartShowForHarness(channelQuery: String): Result<String> {
+        val state = _uiState.value
+        val ch = if (channelQuery.isNotBlank()) {
+            val q = channelQuery.trim().lowercase()
+            state.liveChannels.firstOrNull { it.number.equals(q, ignoreCase = true) }
+                ?: state.liveChannels.firstOrNull { it.name.equals(q, ignoreCase = true) }
+                ?: state.liveChannels.firstOrNull { it.name.lowercase().contains(q) }
+        } else {
+            (state.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+                ?: (state.focusedTarget as? FocusedTarget.Channel)?.channel
+        } ?: return Result.failure(IllegalArgumentException("No matching live channel to restart"))
+        restartCurrentProgram(ch)
+        return Result.success("Restarting ${ch.currentProgram?.title ?: ch.name}")
+    }
+
+    private suspend fun handleSleepTimer(action: String, minutes: Int?, whenShowEnds: Boolean): Result<String> {
+        val now = System.currentTimeMillis()
+        when (action.trim().lowercase()) {
+            "status" -> {
+                val end = sleepTimerEndsAtMs
+                return if (end == null || end <= now) {
+                    Result.success("No sleep timer is active.")
+                } else {
+                    val minsLeft = ((end - now) + 59_999L) / 60_000L
+                    Result.success("Sleep timer active: $minsLeft min left ($sleepTimerLabel).")
+                }
+            }
+            "cancel" -> {
+                sleepTimerJob?.cancel()
+                sleepTimerJob = null
+                sleepTimerEndsAtMs = null
+                sleepTimerLabel = ""
+                showTemporaryBanner("Sleep timer cancelled")
+                return Result.success("Sleep timer cancelled.")
+            }
+            "set" -> {
+                val delayMs: Long
+                val label: String
+                if (whenShowEnds) {
+                    val liveCh = (_uiState.value.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+                        ?: return Result.failure(IllegalStateException("Start a live channel first to sleep when the show ends."))
+                    val hydrated = hydrateChannelEpg(liveCh, forceRefresh = liveCh.currentProgram == null)
+                    val prog = hydrated.currentProgram
+                        ?: return Result.failure(IllegalStateException("No current EPG end time found for ${liveCh.name}."))
+                    delayMs = (prog.endTimeMs - now).coerceAtLeast(60_000L)
+                    label = "when '${prog.title}' ends"
+                } else {
+                    val mins = (minutes ?: 30).coerceIn(1, 480)
+                    delayMs = mins * 60_000L
+                    label = "${mins}m timer"
+                }
+                sleepTimerJob?.cancel()
+                val endsAt = now + delayMs
+                sleepTimerEndsAtMs = endsAt
+                sleepTimerLabel = label
+                val minsLeft = ((delayMs + 59_999L) / 60_000L)
+                sleepTimerJob = viewModelScope.launch {
+                    delay(delayMs)
+                    sleepTimerEndsAtMs = null
+                    sleepTimerLabel = ""
+                    closeFullscreenPlayer()
+                    rootTools.hdmiCecPower("sleep")
+                }
+                showTemporaryBanner("Sleep timer set: $minsLeft min ($label)")
+                return Result.success("Sleep timer set for $minsLeft min ($label).")
+            }
+            else -> return Result.failure(IllegalArgumentException("Invalid sleep timer action '$action'"))
+        }
+    }
+
+    private fun tunePreviousLiveChannel(): Result<String> {
+        val prevId = previousLiveChannelId
+        if (prevId.isBlank()) {
+            return Result.failure(IllegalStateException("No previous channel recorded yet."))
+        }
+        val ch = _uiState.value.liveChannels.firstOrNull { it.streamId == prevId }
+            ?: return Result.failure(IllegalStateException("Previous channel is no longer in the lineup."))
+        viewModelScope.launch {
+            closeTransientOverlays()
+            playLiveChannel(ch)
+        }
+        return Result.success("Switched back to ${ch.name}")
+    }
+
+    private fun toggleFavoriteForHarness(channelQuery: String): Result<String> {
+        val state = _uiState.value
+        val ch = if (channelQuery.isNotBlank()) {
+            val q = channelQuery.trim().lowercase()
+            state.liveChannels.firstOrNull { it.number.equals(q, ignoreCase = true) }
+                ?: state.liveChannels.firstOrNull { it.name.equals(q, ignoreCase = true) }
+                ?: state.liveChannels.firstOrNull { it.name.lowercase().contains(q) }
+        } else {
+            (state.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+                ?: (state.focusedTarget as? FocusedTarget.Channel)?.channel
+        } ?: return Result.failure(IllegalArgumentException("No matching channel to favorite"))
+        val willBeFav = ch.streamId !in state.settings.favoriteChannelIds
+        toggleFavoriteChannel(ch.streamId)
+        return Result.success(if (willBeFav) "Added ${ch.name} to favorites" else "Removed ${ch.name} from favorites")
+    }
+
+    private fun playVodForHarness(kind: String, idOrQuery: String, resumeLatest: Boolean): Result<String> {
+        val state = _uiState.value
+        if (resumeLatest) {
+            val latest = state.continueWatching.firstOrNull()
+                ?: return Result.failure(IllegalStateException("Continue Watching is empty."))
+            viewModelScope.launch {
+                closeTransientOverlays()
+                resumeHistoryItem(latest)
+            }
+            return Result.success("Resuming ${latest.title}")
+        }
+        val q = idOrQuery.trim().lowercase()
+        if (q.isBlank()) {
+            return Result.failure(IllegalArgumentException("Provide a movie/series title or set resume_latest=true"))
+        }
+        if (kind == "continue" || kind == "auto") {
+            state.continueWatching.firstOrNull { it.key.equals(q, true) || it.title.lowercase().contains(q) }?.let { item ->
+                viewModelScope.launch {
+                    closeTransientOverlays()
+                    resumeHistoryItem(item)
+                }
+                return Result.success("Resuming ${item.title}")
+            }
+        }
+        if (kind == "movie" || kind == "auto") {
+            state.vodMovies.firstOrNull { it.streamId == idOrQuery.trim() || it.name.equals(q, true) || it.name.lowercase().contains(q) }?.let { movie ->
+                viewModelScope.launch {
+                    closeTransientOverlays()
+                    playMovie(movie)
+                }
+                return Result.success("Playing movie ${movie.name}")
+            }
+        }
+        if (kind == "series" || kind == "auto") {
+            state.vodSeries.firstOrNull { it.seriesId == idOrQuery.trim() || it.name.equals(q, true) || it.name.lowercase().contains(q) }?.let { series ->
+                viewModelScope.launch {
+                    closeTransientOverlays()
+                    openSeriesDetails(series)
+                }
+                return Result.success("Opening series ${series.name}")
+            }
+        }
+        return Result.failure(IllegalArgumentException("No movie or series matched '$idOrQuery'"))
+    }
+
+    private suspend fun findLiveSportsForHarness(
+        league: String,
+        team: String,
+        liveOnly: Boolean
+    ): List<SportsMatchSuggestion> {
+        val games = liveSportsClient.fetchGames(league = league, teamQuery = team, liveOnly = liveOnly)
+        val channels = _uiState.value.liveChannels
+        return games.map { LiveSportsClient.matchGameToChannelsAndApps(it, channels) }
+    }
+
+    private fun getRecentCaptionsForHarness(seconds: Int): Pair<Boolean, String> =
+        _uiState.value.aiCcEnabled to CaptionTranscriptBuffer.recentText(seconds)
+
     fun openAssistantOverlay() {
         cancelLivePreview()
         _uiState.update {
@@ -2951,6 +3158,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         autoTuneJob?.cancel()
         travelFallbackJob?.cancel()
         reminderTickerJob?.cancel()
+        sleepTimerJob?.cancel()
         voiceRecorder.cancel()
         systemStt.cancel()
         assistantAudioPlayer.stop()

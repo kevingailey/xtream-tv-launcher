@@ -109,6 +109,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
             // Drop stale audio buffered from previous channel or session.
         }
         formatter.clear()
+        CaptionTranscriptBuffer.clear()
         _captionLines.value = emptyList()
     }
 
@@ -240,6 +241,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                         if (text.isNotEmpty() && text != lastText) {
                             lastText = text
                             formatter.updatePartial(text)
+                            CaptionTranscriptBuffer.updatePartial(text)
                             _captionLines.value = formatter.currentDisplayLines()
                             lastCaptionEmitMs = nowMs
                         }
@@ -247,6 +249,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                             if (text.isNotEmpty()) {
                                 Log.i(TAG, "Caption: $text")
                                 formatter.commitEndpoint(text)
+                                CaptionTranscriptBuffer.recordFinal(text)
                                 _captionLines.value = formatter.currentDisplayLines()
                                 lastCaptionEmitMs = nowMs
                             }
@@ -256,6 +259,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                     } else if (lastText.isNotEmpty()) {
                         Log.i(TAG, "Caption: $lastText")
                         formatter.commitEndpoint(lastText)
+                        CaptionTranscriptBuffer.recordFinal(lastText)
                         _captionLines.value = formatter.currentDisplayLines()
                         lastText = ""
                         lastCaptionEmitMs = nowMs

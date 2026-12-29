@@ -2,10 +2,14 @@ package com.xtreamtv.launcher.data.assistant
 
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
+import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.TailscaleTvPeer
 import com.xtreamtv.launcher.data.model.TvAppInfo
+import com.xtreamtv.launcher.data.model.VodMovie
+import com.xtreamtv.launcher.data.model.VodSeries
+import com.xtreamtv.launcher.data.model.WatchHistoryItem
 import com.xtreamtv.launcher.data.web.RemoteNowPlaying
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -39,6 +43,17 @@ class AssistantHarness(
     private val onRunShortcut: (suspend (query: String, param: String) -> DeepLinkLaunchResult)? = null,
     private val onListTvPeers: (() -> List<TailscaleTvPeer>)? = null,
     private val onControlTvPeer: (suspend (tvQuery: String, action: String, arg: String) -> Result<String>)? = null,
+    private val onPlaybackControl: ((action: String, steps: Int) -> Result<String>)? = null,
+    private val onRestartShow: ((channelQuery: String) -> Result<String>)? = null,
+    private val onSleepTimer: (suspend (action: String, minutes: Int?, whenShowEnds: Boolean) -> Result<String>)? = null,
+    private val onPreviousChannel: (() -> Result<String>)? = null,
+    private val onToggleFavorite: ((channelQuery: String) -> Result<String>)? = null,
+    private val vodMoviesProvider: () -> List<VodMovie> = { emptyList() },
+    private val vodSeriesProvider: () -> List<VodSeries> = { emptyList() },
+    private val continueWatchingProvider: () -> List<WatchHistoryItem> = { emptyList() },
+    private val onPlayVod: ((kind: String, idOrQuery: String, resumeLatest: Boolean) -> Result<String>)? = null,
+    private val onFindLiveSports: (suspend (league: String, team: String, liveOnly: Boolean) -> List<SportsMatchSuggestion>)? = null,
+    private val onGetRecentCaptions: ((seconds: Int) -> Pair<Boolean, String>)? = null,
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
     private val onLocalStt: (suspend (audioBytes: ByteArray, mimeType: String) -> Result<String>)? = null,
@@ -572,6 +587,256 @@ class AssistantHarness(
                 }
             }
 
+            "playback_control" -> {
+                val action = args.str("action").trim().lowercase()
+                val steps = (args.int("steps") ?: 1).coerceIn(1, 5)
+                val handler = onPlaybackControl
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Playback control unavailable")
+                    }.toString() to null
+                } else {
+                    handler.invoke(action, steps).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject { put("ok", true); put("message", msg) }.toString() to msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject { put("ok", false); put("error", err.message ?: "Control failed") }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "restart_show" -> {
+                val channelQuery = args.str("channel")
+                val handler = onRestartShow
+                if (handler == null) {
+                    buildJsonObject { put("ok", false); put("error", "Catch-up restart unavailable") }.toString() to null
+                } else {
+                    handler.invoke(channelQuery).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject { put("ok", true); put("message", msg) }.toString() to msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject { put("ok", false); put("error", err.message ?: "Restart failed") }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "sleep_timer" -> {
+                val action = args.str("action").trim().lowercase().ifBlank { "status" }
+                val minutes = args.int("minutes")
+                val whenShowEnds = args["when_show_ends"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+                val handler = onSleepTimer
+                if (handler == null) {
+                    buildJsonObject { put("ok", false); put("error", "Sleep timer unavailable") }.toString() to null
+                } else {
+                    handler.invoke(action, minutes, whenShowEnds).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject { put("ok", true); put("message", msg) }.toString() to if (action == "status") null else msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject { put("ok", false); put("error", err.message ?: "Sleep timer failed") }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "whats_on_favorites" -> {
+                val favIds = settingsProvider().favoriteChannelIds
+                val favChannels = channelsProvider().filter { it.streamId in favIds }
+                if (favChannels.isEmpty()) {
+                    buildJsonObject {
+                        put("ok", true)
+                        put("count", 0)
+                        put("favorites", buildJsonArray {})
+                        put("note", "No favorite channels pinned yet.")
+                    }.toString() to null
+                } else {
+                    val needHydration = favChannels.filter { it.currentProgram == null }.take(10)
+                    val hydratedMap = if (needHydration.isNotEmpty()) {
+                        hydrateChannels(needHydration).associateBy { it.streamId }
+                    } else {
+                        emptyMap()
+                    }
+                    val nowMs = nowMsProvider()
+                    val items = favChannels.take(15).map { ch ->
+                        val resolved = hydratedMap[ch.streamId] ?: ch
+                        buildJsonObject {
+                            put("streamId", resolved.streamId)
+                            put("number", resolved.number)
+                            put("name", resolved.name)
+                            put("currentProgram", resolved.currentProgram?.title ?: "")
+                            put("remainingMinutes", resolved.currentProgram?.remainingMinutes(nowMs) ?: -1)
+                            put("nextProgram", resolved.nextProgram?.title ?: "")
+                        }
+                    }
+                    buildJsonObject {
+                        put("ok", true)
+                        put("count", items.size)
+                        put("favorites", JsonArray(items))
+                    }.toString() to null
+                }
+            }
+
+            "previous_channel" -> {
+                val handler = onPreviousChannel
+                if (handler == null) {
+                    buildJsonObject { put("ok", false); put("error", "Previous channel unavailable") }.toString() to null
+                } else {
+                    handler.invoke().fold(
+                        onSuccess = { msg ->
+                            buildJsonObject { put("ok", true); put("message", msg) }.toString() to msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject { put("ok", false); put("error", err.message ?: "No previous channel") }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "toggle_favorite" -> {
+                val channelQuery = args.str("channel")
+                val handler = onToggleFavorite
+                if (handler == null) {
+                    buildJsonObject { put("ok", false); put("error", "Favorite toggle unavailable") }.toString() to null
+                } else {
+                    handler.invoke(channelQuery).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject { put("ok", true); put("message", msg) }.toString() to msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject { put("ok", false); put("error", err.message ?: "Could not toggle favorite") }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "search_vod" -> {
+                val query = args.str("query").trim().lowercase()
+                val kind = args.str("kind").trim().lowercase().ifBlank { "all" }
+                val results = mutableListOf<JsonObject>()
+                if (kind == "all" || kind == "continue") {
+                    continueWatchingProvider().filter { item ->
+                        query.isBlank() || item.title.lowercase().contains(query) || item.subtitle.orEmpty().lowercase().contains(query)
+                    }.take(4).forEach { item ->
+                        results.add(buildJsonObject {
+                            put("kind", "continue")
+                            put("id", item.key)
+                            put("title", item.title)
+                            put("subtitle", item.subtitle ?: "")
+                            put("remainingMinutes", item.remainingMinutes ?: -1)
+                        })
+                    }
+                }
+                if (kind == "all" || kind == "movie") {
+                    vodMoviesProvider().filter { m ->
+                        query.isBlank() || m.name.lowercase().contains(query) || m.genre.orEmpty().lowercase().contains(query)
+                    }.take(6).forEach { m ->
+                        results.add(buildJsonObject {
+                            put("kind", "movie")
+                            put("id", m.streamId)
+                            put("title", m.name)
+                            put("year", m.releaseDate ?: "")
+                        })
+                    }
+                }
+                if (kind == "all" || kind == "series") {
+                    vodSeriesProvider().filter { s ->
+                        query.isBlank() || s.name.lowercase().contains(query) || s.genre.orEmpty().lowercase().contains(query)
+                    }.take(6).forEach { s ->
+                        results.add(buildJsonObject {
+                            put("kind", "series")
+                            put("id", s.seriesId)
+                            put("title", s.name)
+                            put("year", s.releaseDate ?: "")
+                        })
+                    }
+                }
+                val capped = results.take(12)
+                buildJsonObject {
+                    put("ok", true)
+                    put("count", capped.size)
+                    put("results", JsonArray(capped))
+                }.toString() to null
+            }
+
+            "play_vod" -> {
+                val query = args.str("query")
+                val kind = args.str("kind").trim().lowercase().ifBlank { "auto" }
+                val resumeLatest = args["resume_latest"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+                val handler = onPlayVod
+                if (handler == null) {
+                    buildJsonObject { put("ok", false); put("error", "VOD playback unavailable") }.toString() to null
+                } else {
+                    handler.invoke(kind, query, resumeLatest).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject { put("ok", true); put("message", msg) }.toString() to msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject { put("ok", false); put("error", err.message ?: "VOD item not found") }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "find_live_sports" -> {
+                val league = args.str("league").ifBlank { "all" }
+                val team = args.str("team")
+                val liveOnly = args["live_only"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+                val handler = onFindLiveSports
+                if (handler == null) {
+                    buildJsonObject { put("ok", false); put("error", "Live sports lookup unavailable") }.toString() to null
+                } else {
+                    val games = handler.invoke(league, team, liveOnly).take(12)
+                    buildJsonObject {
+                        put("ok", true)
+                        put("count", games.size)
+                        put("games", buildJsonArray {
+                            games.forEach { s ->
+                                val g = s.game
+                                add(buildJsonObject {
+                                    put("league", g.league)
+                                    put("shortName", g.shortName)
+                                    put("name", g.name)
+                                    put("state", g.state)
+                                    put("status", g.statusDetail)
+                                    put("score", if (g.awayTeam.isNotBlank() && g.homeTeam.isNotBlank()) "${g.awayTeam} ${g.awayScore} - ${g.homeTeam} ${g.homeScore}" else "")
+                                    put("broadcasts", buildJsonArray { g.broadcasts.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                                    put("matchedChannels", buildJsonArray {
+                                        s.matchedChannels.forEach { (sid, cname) ->
+                                            add(buildJsonObject {
+                                                put("streamId", sid)
+                                                put("name", cname)
+                                            })
+                                        }
+                                    })
+                                    put("suggestedApps", buildJsonArray { s.suggestedApps.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                                })
+                            }
+                        })
+                    }.toString() to null
+                }
+            }
+
+            "what_did_they_say" -> {
+                val seconds = (args.int("seconds") ?: 60).coerceIn(10, 90)
+                val (enabled, transcript) = onGetRecentCaptions?.invoke(seconds) ?: (false to "")
+                buildJsonObject {
+                    put("ok", true)
+                    put("aiCcEnabled", enabled)
+                    put("windowSeconds", seconds)
+                    put("transcript", transcript)
+                    if (!enabled && transcript.isBlank()) {
+                        put("note", "AI captions are currently off. Offer to turn AI captions on with toggle_ai_cc.")
+                    } else if (transcript.isBlank()) {
+                        put("note", "No recent speech captured in the last ${seconds}s.")
+                    }
+                }.toString() to null
+            }
+
             else -> buildJsonObject {
                 put("ok", false)
                 put("error", "Unknown tool '${call.name}'")
@@ -624,7 +889,7 @@ class AssistantHarness(
             $appsLine
             $shortcutsLine
             $peersLine
-            Use the provided tools to change channels, search the live TV guide for upcoming showtimes, set/list/cancel show reminders, toggle AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, open specific app deep links, or control other TVs on the tailnet.
+            Use the provided tools to change channels, jump back to the previous channel, check/toggle favorites, search the live TV guide or live sports scoreboards (and match to channels or apps), search/resume movies and series, control playback/volume, restart live shows via Catch-Up, set a sleep timer, set/list/cancel show reminders, toggle or recall recent AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, open specific app deep links, or control other TVs on the tailnet.
             Keep replies short (1-2 sentences) so they read and speak naturally on a TV.$customLine
         """.trimIndent()
     }
@@ -749,6 +1014,123 @@ class AssistantHarness(
                 put("arg", propString("Optional argument (channel ID for tune_channel, or prompt text for ask)"))
             },
             required = listOf("tv", "action")
+        ))
+        add(toolDef(
+            name = "playback_control",
+            description = "Control current playback and TV volume (play/pause, rewind, fast forward, stop, mute, volume up/down).",
+            properties = buildJsonObject {
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("play_pause", "rewind", "fast_forward", "stop", "mute", "volume_up", "volume_down").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                    put("description", "Playback or volume action")
+                })
+                put("steps", propInt("Optional repeat count (1-5) for volume or seek"))
+            },
+            required = listOf("action")
+        ))
+        add(toolDef(
+            name = "restart_show",
+            description = "Restart the currently airing live show from the beginning using Catch-Up.",
+            properties = buildJsonObject {
+                put("channel", propString("Optional channel name/number; omit to restart the currently playing channel"))
+            },
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "sleep_timer",
+            description = "Set, check, or cancel a TV sleep timer (turns off TV via HDMI-CEC when done).",
+            properties = buildJsonObject {
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("set", "status", "cancel").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                    put("description", "set, status, or cancel")
+                })
+                put("minutes", propInt("Minutes from now when action is 'set' (default 30)"))
+                put("when_show_ends", buildJsonObject {
+                    put("type", "boolean")
+                    put("description", "If true, sleep when the currently airing live show ends")
+                })
+            },
+            required = listOf("action")
+        ))
+        add(toolDef(
+            name = "whats_on_favorites",
+            description = "List what is currently airing and up next on the user's pinned favorite channels.",
+            properties = buildJsonObject {},
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "previous_channel",
+            description = "Switch back to the previously watched live TV channel.",
+            properties = buildJsonObject {},
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "toggle_favorite",
+            description = "Add or remove a live channel from favorites (defaults to currently playing channel).",
+            properties = buildJsonObject {
+                put("channel", propString("Optional channel name or number"))
+            },
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "search_vod",
+            description = "Search movies, TV series, and Continue Watching items.",
+            properties = buildJsonObject {
+                put("query", propString("Title or genre keyword"))
+                put("kind", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("all", "continue", "movie", "series").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                })
+            },
+            required = listOf("query")
+        ))
+        add(toolDef(
+            name = "play_vod",
+            description = "Resume Continue Watching or play/open a movie or TV series by title or ID.",
+            properties = buildJsonObject {
+                put("query", propString("Movie/series title or ID"))
+                put("kind", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("auto", "continue", "movie", "series").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                })
+                put("resume_latest", buildJsonObject {
+                    put("type", "boolean")
+                    put("description", "Set true to immediately resume the most recent Continue Watching item")
+                })
+            },
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "find_live_sports",
+            description = "Search live and upcoming NFL/NBA/MLB/NHL/college/soccer games, scores, broadcasts, and matching Xtream channels or streaming apps.",
+            properties = buildJsonObject {
+                put("league", propString("League: all, nfl, nba, mlb, nhl, ncaaf, ncaab, mls, or epl"))
+                put("team", propString("Optional team name keyword"))
+                put("live_only", buildJsonObject {
+                    put("type", "boolean")
+                    put("description", "If true, only return games currently in progress")
+                })
+            },
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "what_did_they_say",
+            description = "Read the last 10-90 seconds of on-device AI closed caption transcript to answer what was just said on TV.",
+            properties = buildJsonObject {
+                put("seconds", propInt("How many seconds back to look (default 60, max 90)"))
+            },
+            required = emptyList()
         ))
     }
 

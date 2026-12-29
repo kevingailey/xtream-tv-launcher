@@ -7,6 +7,7 @@ import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
+import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import java.util.Base64
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
@@ -181,7 +182,13 @@ class LocalWebSettingsServer(
     },
     private val onTaildropDelete: suspend (name: String) -> Result<Unit> = {
         Result.failure(UnsupportedOperationException("Taildrop unavailable"))
-    }
+    },
+    private val onFindLiveSports: suspend (league: String, team: String, liveOnly: Boolean) -> List<SportsMatchSuggestion> = { _, _, _ -> emptyList() },
+    private val onGetRecentCaptions: (seconds: Int) -> Pair<Boolean, String> = { false to "" },
+    private val onSleepTimer: suspend (action: String, minutes: Int?, whenShowEnds: Boolean) -> Result<String> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Sleep timer unavailable"))
+    },
+    private val onSleepTimerInfo: () -> Pair<Long?, String> = { null to "" }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
@@ -1092,12 +1099,109 @@ class LocalWebSettingsServer(
                         writeJson(output, if (res.ok) 200 else 400, if (res.ok) "OK" else "Bad Request", deepLinkResultToJson(res).toString())
                     }
 
+                    routeMethod == "GET" && path == "/api/harness/sports" -> {
+                        val params = parseQueryParams(request.path)
+                        val league = params["league"].orEmpty().ifBlank { "all" }
+                        val team = params["team"].orEmpty()
+                        val liveOnly = params["liveOnly"] == "1" || params["liveOnly"].equals("true", ignoreCase = true)
+                        val matches = onFindLiveSports(league, team, liveOnly)
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("count", matches.size)
+                            put("games", buildJsonArray {
+                                matches.forEach { s ->
+                                    val g = s.game
+                                    add(buildJsonObject {
+                                        put("league", g.league)
+                                        put("id", g.id)
+                                        put("shortName", g.shortName)
+                                        put("name", g.name)
+                                        put("state", g.state)
+                                        put("status", g.statusDetail)
+                                        put("homeTeam", g.homeTeam)
+                                        put("homeScore", g.homeScore)
+                                        put("awayTeam", g.awayTeam)
+                                        put("awayScore", g.awayScore)
+                                        put("broadcasts", buildJsonArray { g.broadcasts.forEach { add(JsonPrimitive(it)) } })
+                                        put("matchedChannels", buildJsonArray {
+                                            s.matchedChannels.forEach { (sid, cname) ->
+                                                add(buildJsonObject {
+                                                    put("streamId", sid)
+                                                    put("name", cname)
+                                                })
+                                            }
+                                        })
+                                        put("suggestedApps", buildJsonArray { s.suggestedApps.forEach { add(JsonPrimitive(it)) } })
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/captions" -> {
+                        val params = parseQueryParams(request.path)
+                        val seconds = (params["seconds"]?.toIntOrNull() ?: 60).coerceIn(10, 90)
+                        val (enabled, transcript) = onGetRecentCaptions(seconds)
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("aiCcEnabled", enabled)
+                            put("windowSeconds", seconds)
+                            put("transcript", transcript)
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/sleep-timer" -> {
+                        val (endsAtMs, label) = onSleepTimerInfo()
+                        val now = System.currentTimeMillis()
+                        val active = endsAtMs != null && endsAtMs > now
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("active", active)
+                            put("endsAtMs", if (active) endsAtMs!! else 0L)
+                            put("remainingMinutes", if (active) ((endsAtMs!! - now) + 59_999L) / 60_000L else 0L)
+                            put("label", if (active) label else "")
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/harness/sleep-timer" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase()
+                        if (action !in setOf("set", "cancel", "status")) {
+                            writeError(output, 400, "Bad Request", "Invalid sleep timer action '$action'")
+                            return
+                        }
+                        val minutes = (parsedObj["minutes"] as? JsonPrimitive)?.content?.toIntOrNull()
+                        val whenShowEnds = (parsedObj["whenShowEnds"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+                        onSleepTimer(action, minutes, whenShowEnds).onSuccess { msg ->
+                            val (endsAtMs, label) = onSleepTimerInfo()
+                            val now = System.currentTimeMillis()
+                            val active = endsAtMs != null && endsAtMs > now
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                                put("active", active)
+                                put("endsAtMs", if (active) endsAtMs!! else 0L)
+                                put("label", if (active) label else "")
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "Sleep timer failed")
+                        }
+                    }
+
                     routeMethod == "GET" && path == "/api/harness/manifest" -> {
                         val snap = snapshotProvider()
                         val apps = onListApps()
                         val shortcuts = onListShortcuts()
                         val body = buildJsonObject {
-                            put("version", 2)
+                            put("version", 3)
                             put("tools", buildJsonArray {
                                 listOf(
                                     "change_channel",
@@ -1110,13 +1214,28 @@ class LocalWebSettingsServer(
                                     "list_apps",
                                     "launch_app",
                                     "open_deep_link",
-                                    "run_shortcut"
+                                    "run_shortcut",
+                                    "control_other_tv",
+                                    "playback_control",
+                                    "restart_show",
+                                    "sleep_timer",
+                                    "whats_on_favorites",
+                                    "previous_channel",
+                                    "toggle_favorite",
+                                    "search_vod",
+                                    "play_vod",
+                                    "find_live_sports",
+                                    "what_did_they_say"
                                 ).forEach { add(JsonPrimitive(it)) }
                             })
                             put("endpoints", buildJsonArray {
                                 listOf(
                                     "GET /api/harness/manifest",
                                     "POST /api/assistant/ask",
+                                    "GET /api/harness/sports",
+                                    "GET /api/harness/captions",
+                                    "GET /api/harness/sleep-timer",
+                                    "POST /api/harness/sleep-timer",
                                     "GET /api/apps",
                                     "POST /api/apps/launch",
                                     "POST /api/deeplink",
