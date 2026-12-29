@@ -781,6 +781,26 @@ object WebSettingsHtml {
         <button type="button" id="btnRemoteAiCc" data-remote-action="toggle_ai_cc">AI CC: OFF</button>
         <button type="button" id="btnRemoteCc" data-remote-action="toggle_cc">CC: OFF</button>
       </div>
+      <div class="ctrl-grid" style="grid-template-columns:repeat(2,1fr);margin-top:8px">
+        <button type="button" data-remote-action="tv_wake">☀ Wake TV (CEC)</button>
+        <button type="button" data-remote-action="tv_sleep">⏾ Sleep TV (CEC)</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="chat-head" style="margin-bottom:8px">
+        <h2 style="margin:0">Live TV Screen</h2>
+        <div style="display:flex;gap:8px;align-items:center">
+          <label class="list-meta" style="display:flex;align-items:center;gap:4px;cursor:pointer">
+            <input type="checkbox" id="chkAutoScreen"> Auto 3s
+          </label>
+          <button type="button" class="small" id="btnRefreshScreen">Refresh</button>
+        </div>
+      </div>
+      <div id="tvScreenWrap" style="text-align:center;background:#000;border-radius:10px;overflow:hidden;border:1px solid var(--border);min-height:80px;display:flex;align-items:center;justify-content:center">
+        <img id="tvScreenImg" alt="TV screen preview" style="width:100%;height:auto;display:none">
+        <span class="list-meta" id="tvScreenMsg">Tap Refresh to capture the TV screen (root).</span>
+      </div>
     </section>
 
     <section class="card">
@@ -911,6 +931,51 @@ object WebSettingsHtml {
         <button type="button" class="primary small" id="btnNetTsConnect">Connect</button>
         <button type="button" class="small" id="btnNetTsDisconnect">Disconnect</button>
         <button type="button" class="small danger" id="btnNetTsLogout">Sign Out</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Hotel Wi-Fi Power Tools (Root)</h2>
+      <p class="hint">Spoof Wi-Fi MAC, configure Private DNS ad-blocking, or export saved Wi-Fi passwords.</p>
+      <div id="netMacInfo" class="list-item" style="margin-bottom:10px">
+        <div>
+          <div class="list-title">Wi-Fi MAC Address</div>
+          <div class="list-meta" id="netMacSummary">Loading…</div>
+        </div>
+      </div>
+      <div class="input-group" style="margin-bottom:8px">
+        <input type="text" id="netMacInput" placeholder="02:aa:bb:cc:dd:ee">
+        <button type="button" class="small" id="btnNetMacRandom">Randomize</button>
+      </div>
+      <div class="btn-row" style="margin-top:0;margin-bottom:12px">
+        <button type="button" class="primary small" id="btnNetMacApply">Apply MAC</button>
+        <button type="button" class="small" id="btnNetMacRestore">Restore Factory</button>
+      </div>
+      <div class="list-meta" style="margin-bottom:10px">Warning: changing the Wi-Fi MAC briefly disconnects Wi-Fi and may assign a new DHCP IP.</div>
+      <div id="netMacMsg"></div>
+
+      <div class="field" style="border-top:1px solid var(--border);padding-top:12px;margin-top:10px">
+        <label class="lbl">Private DNS / Ad-Blocker</label>
+        <div class="pills" style="margin-bottom:8px">
+          <button type="button" class="pill" data-dns-preset="">Off</button>
+          <button type="button" class="pill" data-dns-preset="dns.adguard-dns.com">AdGuard</button>
+          <button type="button" class="pill" data-dns-preset="one.one.one.one">Cloudflare</button>
+          <button type="button" class="pill" data-dns-preset="dns.quad9.net">Quad9</button>
+        </div>
+        <div class="input-group">
+          <input type="text" id="netDnsInput" placeholder="dns.adguard-dns.com (blank = off)">
+          <button type="button" class="primary small" id="btnNetDnsApply">Apply DNS</button>
+        </div>
+        <div id="netDnsMsg"></div>
+      </div>
+
+      <div class="field" style="border-top:1px solid var(--border);padding-top:12px;margin-top:10px">
+        <label class="lbl">Saved Wi-Fi Passwords (Backup)</label>
+        <div class="btn-row" style="margin-top:0;margin-bottom:8px">
+          <button type="button" class="small" id="btnRevealWifiCreds">Reveal Saved Passwords</button>
+          <button type="button" class="small" id="btnDownloadWifiCreds" style="display:none">Download JSON</button>
+        </div>
+        <div id="netWifiCredsBox"></div>
       </div>
     </section>
   </div>
@@ -1140,6 +1205,79 @@ object WebSettingsHtml {
     <div id="asstSettingsMsg"></div>
   </section>
 
+  <section class="card" id="card-root-tools">
+    <h2>Root Power Tools (Health, Memory &amp; Button Remap)</h2>
+    <p class="hint">Hardware telemetry, ZRAM/swappiness tuning, Private DNS, and Fire TV remote button remapping.</p>
+    <div id="rootHealthBox" class="list-item" style="margin-bottom:10px">
+      <div>
+        <div class="list-title" id="rootHealthTitle">Loading hardware health…</div>
+        <div class="list-meta" id="rootHealthMeta">—</div>
+      </div>
+    </div>
+    <div class="btn-row" style="margin-top:0;margin-bottom:14px">
+      <button type="button" class="small" id="btnRootRefresh">Refresh Health</button>
+      <button type="button" class="primary small" id="btnRootKillBg">Kill Background Apps</button>
+      <button type="button" class="small" id="btnRootZram1g">Set ZRAM 1 GB</button>
+      <button type="button" class="small danger" id="btnRootReboot">Reboot Stick</button>
+    </div>
+    <div id="rootHealthMsg"></div>
+
+    <div class="field" style="border-top:1px solid var(--border);padding-top:12px;margin-top:10px">
+      <label class="lbl">Memory Swappiness Profile</label>
+      <div class="pills" id="f-swappinessProfile" data-setting-key="swappinessProfile"></div>
+    </div>
+
+    <div class="field">
+      <label class="lbl" for="f-privateDnsHost">Private DNS / Ad Blocker Hostname</label>
+      <div class="input-group">
+        <input id="f-privateDnsHost" data-setting-key="privateDnsHost" type="text" placeholder="dns.adguard-dns.com (blank = off)" autocomplete="off">
+        <button type="button" class="small" id="btnSettingsDnsApply">Apply</button>
+      </div>
+    </div>
+
+    <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:12px">
+      <div>
+        <div class="list-title">Remap Fire TV Remote Buttons</div>
+        <div class="list-meta">Intercept Alexa, Live TV, and branded app buttons via root getevent</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-buttonRemapEnabled" data-setting-key="buttonRemapEnabled">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="list-meta" id="rootRemapStatus" style="margin-bottom:10px">Remapper inactive</div>
+    <div class="row2">
+      <div class="field">
+        <label class="lbl" for="f-remapAlexaAction">Alexa / Voice Button</label>
+        <select class="sel" style="width:100%" id="f-remapAlexaAction" data-setting-key="remapAlexaAction"></select>
+      </div>
+      <div class="field">
+        <label class="lbl" for="f-remapLiveTvAction">Live TV Button</label>
+        <select class="sel" style="width:100%" id="f-remapLiveTvAction" data-setting-key="remapLiveTvAction"></select>
+      </div>
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label class="lbl" for="f-remapApp1Action">App 1 (Prime Video)</label>
+        <select class="sel" style="width:100%" id="f-remapApp1Action" data-setting-key="remapApp1Action"></select>
+      </div>
+      <div class="field">
+        <label class="lbl" for="f-remapApp2Action">App 2 (Netflix)</label>
+        <select class="sel" style="width:100%" id="f-remapApp2Action" data-setting-key="remapApp2Action"></select>
+      </div>
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label class="lbl" for="f-remapApp3Action">App 3 (Disney+)</label>
+        <select class="sel" style="width:100%" id="f-remapApp3Action" data-setting-key="remapApp3Action"></select>
+      </div>
+      <div class="field">
+        <label class="lbl" for="f-remapApp4Action">App 4 (Hulu)</label>
+        <select class="sel" style="width:100%" id="f-remapApp4Action" data-setting-key="remapApp4Action"></select>
+      </div>
+    </div>
+  </section>
+
   <section class="card" id="card-backup">
     <h2>Backup &amp; Restore</h2>
     <p class="hint">Export all settings to JSON or restore them onto a fresh travel stick.</p>
@@ -1182,7 +1320,10 @@ window.__INITIAL_STATE__ = $safeState;
     "hiddenRowIds", "favoriteChannelIds", "demoMode",
     "autoStartTailscale", "bootToLastChannel", "travelWifiPriority",
     "assistantBaseUrl", "assistantApiKey", "assistantChatModel",
-    "assistantSttModel", "assistantTtsModel", "assistantTtsVoice"
+    "assistantSttModel", "assistantTtsModel", "assistantTtsVoice",
+    "privateDnsHost", "swappinessProfile", "buttonRemapEnabled",
+    "remapAlexaAction", "remapLiveTvAction",
+    "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action"
   ]);
 
   const TINT_GLOW = {
@@ -1500,6 +1641,8 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-assistantSttModel").value = draft.assistantSttModel || "";
     document.getElementById("f-assistantTtsModel").value = draft.assistantTtsModel || "";
     document.getElementById("f-assistantTtsVoice").value = draft.assistantTtsVoice || "";
+    document.getElementById("f-privateDnsHost").value = draft.privateDnsHost || "";
+    document.getElementById("f-buttonRemapEnabled").checked = Boolean(draft.buttonRemapEnabled);
     renderPills("f-tintColor", "tintColor");
     renderPills("f-sidebarIcon", "sidebarIcon");
     renderPills("f-streamFormat", "streamFormat");
@@ -1507,6 +1650,10 @@ window.__INITIAL_STATE__ = $safeState;
     renderPills("f-bufferProfile", "bufferProfile");
     renderPills("f-aiCaptionModel", "aiCaptionModel");
     renderPills("f-previewDwellMs", "previewDwellMs", v => Number(v));
+    renderPills("f-swappinessProfile", "swappinessProfile");
+    ["remapAlexaAction", "remapLiveTvAction", "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action"].forEach(k => {
+      renderRemapSelect("f-" + k, k);
+    });
     renderRows();
     renderFavorites();
     renderTravelWifi();
@@ -1679,6 +1826,12 @@ window.__INITIAL_STATE__ = $safeState;
     draft.assistantSttModel = document.getElementById("f-assistantSttModel").value;
     draft.assistantTtsModel = document.getElementById("f-assistantTtsModel").value;
     draft.assistantTtsVoice = document.getElementById("f-assistantTtsVoice").value;
+    draft.privateDnsHost = document.getElementById("f-privateDnsHost").value;
+    draft.buttonRemapEnabled = document.getElementById("f-buttonRemapEnabled").checked;
+    ["remapAlexaAction", "remapLiveTvAction", "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action"].forEach(k => {
+      const sel = document.getElementById("f-" + k);
+      if (sel && sel.value) draft[k] = sel.value;
+    });
     patchSettings(draft);
   };
 
@@ -2086,6 +2239,121 @@ window.__INITIAL_STATE__ = $safeState;
     }
   }
 
+  function renderRemapSelect(elId, key) {
+    const sel = document.getElementById(elId);
+    if (!sel) return;
+    const desc = descriptorFor(key);
+    sel.innerHTML = "";
+    (desc.options || []).forEach(opt => {
+      const o = document.createElement("option");
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (draft[key] === opt.value) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.onchange = () => {
+      draft[key] = sel.value;
+      patchSettings({ [key]: sel.value });
+    };
+  }
+
+  let autoScreenTimer = null;
+  let lastWifiCreds = null;
+
+  function refreshTvScreen() {
+    const img = document.getElementById("tvScreenImg");
+    const msg = document.getElementById("tvScreenMsg");
+    if (!img || !msg) return;
+    msg.textContent = "Capturing…";
+    const nextUrl = "/api/root/screenshot?t=" + Date.now();
+    const loader = new Image();
+    loader.onload = () => {
+      img.src = nextUrl;
+      img.style.display = "block";
+      msg.style.display = "none";
+    };
+    loader.onerror = () => {
+      msg.style.display = "block";
+      msg.textContent = "Screenshot unavailable (requires root).";
+    };
+    loader.src = nextUrl;
+  }
+
+  function renderRootHealth(h) {
+    if (!h) return;
+    const titleEl = document.getElementById("rootHealthTitle");
+    const metaEl = document.getElementById("rootHealthMeta");
+    const macEl = document.getElementById("netMacSummary");
+    const dnsInp = document.getElementById("netDnsInput");
+    const remapEl = document.getElementById("rootRemapStatus");
+    const tempStr = h.socTempC != null ? (h.socTempC.toFixed(1) + "°C") : "—";
+    if (titleEl) {
+      titleEl.textContent = (h.hasRoot ? "Root Active" : "Root Unavailable") + " · SoC " + tempStr + " · Swappiness " + h.swappiness;
+    }
+    if (metaEl) {
+      const mins = Math.floor((h.uptimeSec || 0) / 60);
+      const hrs = Math.floor(mins / 60);
+      const upStr = hrs > 0 ? (hrs + "h " + (mins % 60) + "m") : (mins + "m");
+      metaEl.textContent = "RAM " + h.memUsedMb + "/" + h.memTotalMb + " MB (free " + h.memAvailableMb + " MB) · ZRAM " + h.zramUsedMb + "/" + h.zramTotalMb + " MB (" + (h.zramCompressedMb || 0) + " MB compressed, " + (h.zramAlgorithm || "—") + ") · Up " + upStr;
+    }
+    if (macEl) {
+      macEl.textContent = "Current: " + (h.wifiMacCurrent || "—") + " · Factory: " + (h.wifiMacFactory || "—");
+    }
+    if (dnsInp && !dnsInp.value) {
+      dnsInp.value = h.privateDnsMode === "hostname" ? (h.privateDnsSpecifier || "") : (h.privateDnsMode === "opportunistic" ? "auto" : "");
+    }
+    if (remapEl) {
+      remapEl.textContent = h.remapperRunning
+        ? ("Listening on " + (h.remapperDevice || "input") + (h.lastCapturedKey ? (" · Last key: " + h.lastCapturedKey) : ""))
+        : ("Remapper inactive" + (h.lastCapturedKey ? (" · Last key: " + h.lastCapturedKey) : ""));
+    }
+  }
+
+  async function refreshRootHealth() {
+    try {
+      const res = await fetch("/api/root/health");
+      if (!res.ok) return;
+      const h = await res.json();
+      renderRootHealth(h);
+    } catch (_) {}
+  }
+
+  async function applyRootDns(host, msgElId) {
+    const box = document.getElementById(msgElId);
+    if (box) box.innerHTML = '<div class="msg">Applying DNS…</div>';
+    try {
+      const res = await fetch("/api/root/dns", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hostname: host })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (data.health) renderRootHealth(data.health);
+      draft.privateDnsHost = data.hostname || "";
+      document.getElementById("f-privateDnsHost").value = draft.privateDnsHost;
+      if (box) box.innerHTML = '<div class="msg ok">' + (data.message || "DNS updated") + '</div>';
+    } catch (err) {
+      if (box) {
+        box.innerHTML = "";
+        const d = document.createElement("div");
+        d.className = "msg err";
+        d.textContent = err.message;
+        box.appendChild(d);
+      }
+    }
+  }
+
+  function showRootMsg(elId, text, ok) {
+    const box = document.getElementById(elId);
+    if (!box) return;
+    box.innerHTML = "";
+    const d = document.createElement("div");
+    d.className = "msg " + (ok ? "ok" : "err");
+    d.textContent = text;
+    box.appendChild(d);
+  }
+
   function switchTab(tab) {
     activeTab = VALID_TABS.has(tab) ? tab : "settings";
     ["settings", "remote", "channels", "network", "assistant"].forEach(name => {
@@ -2097,7 +2365,15 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("saveBar").style.display = (activeTab === "settings") ? "block" : "none";
     if (location.hash !== "#" + activeTab) history.replaceState(null, "", "#" + activeTab);
     if (statusPollTimer) { clearInterval(statusPollTimer); statusPollTimer = null; }
-    if (activeTab === "remote") {
+    if (activeTab !== "remote" && autoScreenTimer) {
+      clearInterval(autoScreenTimer);
+      autoScreenTimer = null;
+      const chk = document.getElementById("chkAutoScreen");
+      if (chk) chk.checked = false;
+    }
+    if (activeTab === "settings") {
+      refreshRootHealth();
+    } else if (activeTab === "remote") {
       pollRemoteStatus();
       refreshAssistantPanel();
       statusPollTimer = setInterval(pollRemoteStatus, 2500);
@@ -2105,6 +2381,7 @@ window.__INITIAL_STATE__ = $safeState;
       loadChannels();
     } else if (activeTab === "network") {
       refreshWifiPanel();
+      refreshRootHealth();
       if (appState.diagnostics) renderDiagnostics(appState.diagnostics);
     } else if (activeTab === "assistant") {
       refreshAssistantPanel();
@@ -2622,6 +2899,167 @@ window.__INITIAL_STATE__ = $safeState;
   document.getElementById("btnNetTsConnect").onclick = () => tailscaleAction("connect").then(() => renderWifiPanel(appState.wifi));
   document.getElementById("btnNetTsDisconnect").onclick = () => tailscaleAction("disconnect").then(() => renderWifiPanel(appState.wifi));
   document.getElementById("btnNetTsLogout").onclick = () => tailscaleAction("logout").then(() => renderWifiPanel(appState.wifi));
+
+  document.getElementById("btnRefreshScreen").onclick = refreshTvScreen;
+  document.getElementById("chkAutoScreen").onchange = (e) => {
+    if (autoScreenTimer) { clearInterval(autoScreenTimer); autoScreenTimer = null; }
+    if (e.target.checked) {
+      refreshTvScreen();
+      autoScreenTimer = setInterval(refreshTvScreen, 3000);
+    }
+  };
+  document.getElementById("btnRootRefresh").onclick = refreshRootHealth;
+  document.getElementById("btnRootKillBg").onclick = async () => {
+    try {
+      const res = await fetch("/api/root/maintenance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "kill_background" })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (data.health) renderRootHealth(data.health);
+      showRootMsg("rootHealthMsg", data.message || "Done", true);
+    } catch (err) {
+      showRootMsg("rootHealthMsg", err.message, false);
+    }
+  };
+  document.getElementById("btnRootZram1g").onclick = async () => {
+    try {
+      const res = await fetch("/api/root/maintenance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resize_zram", value: 1024 })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (data.health) renderRootHealth(data.health);
+      showRootMsg("rootHealthMsg", data.message || "ZRAM updated", true);
+    } catch (err) {
+      showRootMsg("rootHealthMsg", err.message, false);
+    }
+  };
+  document.getElementById("btnRootReboot").onclick = async () => {
+    if (!confirm("Reboot the Fire TV Stick now?")) return;
+    try {
+      const res = await fetch("/api/root/maintenance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reboot" })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      showRootMsg("rootHealthMsg", data.message || "Rebooting…", true);
+    } catch (err) {
+      showRootMsg("rootHealthMsg", err.message, false);
+    }
+  };
+  document.getElementById("f-buttonRemapEnabled").onchange = (e) => {
+    draft.buttonRemapEnabled = e.target.checked;
+    patchSettings({ buttonRemapEnabled: draft.buttonRemapEnabled }).then(() => setTimeout(refreshRootHealth, 400));
+  };
+  document.getElementById("btnSettingsDnsApply").onclick = () => {
+    applyRootDns(document.getElementById("f-privateDnsHost").value.trim(), "rootHealthMsg");
+  };
+  document.getElementById("btnNetDnsApply").onclick = () => {
+    applyRootDns(document.getElementById("netDnsInput").value.trim(), "netDnsMsg");
+  };
+  document.querySelectorAll("[data-dns-preset]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const val = btn.getAttribute("data-dns-preset") || "";
+      document.getElementById("netDnsInput").value = val;
+      applyRootDns(val, "netDnsMsg");
+    });
+  });
+  document.getElementById("btnNetMacRandom").onclick = () => {
+    const bytes = new Uint8Array(6);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < 6; i++) bytes[i] = Math.floor(Math.random() * 256);
+    bytes[0] = (bytes[0] & 0xfe) | 0x02;
+    const mac = Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join(":");
+    document.getElementById("netMacInput").value = mac;
+  };
+  document.getElementById("btnNetMacApply").onclick = async () => {
+    const mac = document.getElementById("netMacInput").value.trim();
+    if (!mac) { showRootMsg("netMacMsg", "Enter or randomize a MAC address first", false); return; }
+    if (!confirm("Change wlan0 MAC to " + mac + "? Wi-Fi will reconnect briefly.")) return;
+    try {
+      const res = await fetch("/api/root/mac", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "spoof", mac })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (data.health) renderRootHealth(data.health);
+      showRootMsg("netMacMsg", data.message || "MAC updated", true);
+    } catch (err) {
+      showRootMsg("netMacMsg", err.message, false);
+    }
+  };
+  document.getElementById("btnNetMacRestore").onclick = async () => {
+    if (!confirm("Restore factory Wi-Fi MAC? Wi-Fi will reconnect briefly.")) return;
+    try {
+      const res = await fetch("/api/root/mac", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "restore" })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (data.health) renderRootHealth(data.health);
+      showRootMsg("netMacMsg", data.message || "Factory MAC restored", true);
+    } catch (err) {
+      showRootMsg("netMacMsg", err.message, false);
+    }
+  };
+  document.getElementById("btnRevealWifiCreds").onclick = async () => {
+    const box = document.getElementById("netWifiCredsBox");
+    box.innerHTML = '<div class="list-meta">Reading WifiConfigStore.xml…</div>';
+    try {
+      const res = await fetch("/api/root/wifi-credentials");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      lastWifiCreds = data.credentials || [];
+      box.innerHTML = "";
+      if (!lastWifiCreds.length) {
+        box.innerHTML = '<div class="list-meta">No saved networks found.</div>';
+        return;
+      }
+      lastWifiCreds.forEach(c => {
+        const item = document.createElement("div");
+        item.className = "list-item";
+        const l = document.createElement("div");
+        const t = document.createElement("div");
+        t.className = "list-title";
+        t.textContent = c.ssid + " (" + c.security + ")";
+        const m = document.createElement("div");
+        m.className = "list-meta";
+        m.textContent = c.passphrase ? ("Password: " + c.passphrase) : "Open network";
+        l.appendChild(t);
+        l.appendChild(m);
+        item.appendChild(l);
+        box.appendChild(item);
+      });
+      document.getElementById("btnDownloadWifiCreds").style.display = "inline-flex";
+    } catch (err) {
+      box.innerHTML = "";
+      const d = document.createElement("div");
+      d.className = "msg err";
+      d.textContent = err.message;
+      box.appendChild(d);
+    }
+  };
+  document.getElementById("btnDownloadWifiCreds").onclick = () => {
+    if (!lastWifiCreds) return;
+    const blob = new Blob([JSON.stringify(lastWifiCreds, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "wifi-credentials-backup.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   document.querySelectorAll("[data-remote-action]").forEach(btn => {
     const act = btn.getAttribute("data-remote-action");

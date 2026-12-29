@@ -56,6 +56,9 @@ import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.data.root.FireTvRemoteButton
+import com.xtreamtv.launcher.data.root.RemapButtonAction
+import com.xtreamtv.launcher.data.root.SwappinessProfile
 import com.xtreamtv.launcher.data.settings.SettingsSchema
 import com.xtreamtv.launcher.ui.LauncherUiState
 import com.xtreamtv.launcher.ui.components.QrCodeImage
@@ -105,6 +108,13 @@ fun SettingsOverlay(
     onOpenTailscaleLogin: () -> Unit,
     onOpenCustomizeRows: () -> Unit,
     onOpenHomeLauncherSettings: () -> Unit,
+    onApplyPrivateDns: (String) -> Unit = {},
+    onSelectSwappinessProfile: (SwappinessProfile) -> Unit = {},
+    onToggleButtonRemapEnabled: (Boolean) -> Unit = {},
+    onSelectRemapAction: (FireTvRemoteButton, RemapButtonAction) -> Unit = { _, _ -> },
+    onKillBackgroundApps: () -> Unit = {},
+    onHdmiCecPower: (String) -> Unit = {},
+    onRefreshSystemHealth: () -> Unit = {},
     onClose: () -> Unit
 ) {
     var serverInput by remember(state.settings.serverUrl) { mutableStateOf(state.settings.serverUrl) }
@@ -117,6 +127,7 @@ fun SettingsOverlay(
     var asstSttModelInput by remember(state.settings.assistantSttModel) { mutableStateOf(state.settings.assistantSttModel) }
     var asstTtsModelInput by remember(state.settings.assistantTtsModel) { mutableStateOf(state.settings.assistantTtsModel) }
     var asstTtsVoiceInput by remember(state.settings.assistantTtsVoice) { mutableStateOf(state.settings.assistantTtsVoice) }
+    var dnsHostInput by remember(state.settings.privateDnsHost) { mutableStateOf(state.settings.privateDnsHost) }
     val initialFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
@@ -697,6 +708,91 @@ fun SettingsOverlay(
                 state.assistantState.errorMessage?.let { err ->
                     Spacer(Modifier.height(6.dp))
                     Text(err, color = TvColors.ErrorRed, fontSize = 11.sp)
+                }
+            }
+
+            SettingsCard("Root Power Tools (DNS, Memory & Button Remap)") {
+                val health = state.systemHealth
+                val tempText = health.socTempC?.let { "%.1f°C".format(it) } ?: "—"
+                val rootLabel = if (health.hasRoot) "Root Active" else "Root Status Pending"
+                Text(
+                    "$rootLabel · SoC $tempText · RAM ${health.memUsedMb}/${health.memTotalMb} MB · ZRAM ${health.zramUsedMb}/${health.zramTotalMb} MB",
+                    color = TvColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsBtn("Refresh Health", onClick = onRefreshSystemHealth)
+                    SettingsBtn("Kill Background Apps", onClick = onKillBackgroundApps)
+                    SettingsBtn("Wake TV (CEC)") { onHdmiCecPower("wake") }
+                    SettingsBtn("Sleep TV (CEC)") { onHdmiCecPower("sleep") }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Memory Swappiness Profile (lower keeps AI CC/TTS in RAM)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SwappinessProfile.entries.forEach { profile ->
+                        SettingsPill(profile.label, state.settings.swappinessProfile == profile) {
+                            onSelectSwappinessProfile(profile)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = dnsHostInput,
+                    onValueChange = { dnsHostInput = it },
+                    singleLine = true,
+                    label = { Text("Private DNS / Ad Blocker Hostname (blank = off)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsBtn("Apply DNS", primary = true) { onApplyPrivateDns(dnsHostInput) }
+                    SettingsPill("Off", state.settings.privateDnsHost.isBlank()) {
+                        dnsHostInput = ""
+                        onApplyPrivateDns("")
+                    }
+                    SettingsPill("AdGuard", state.settings.privateDnsHost == "dns.adguard-dns.com") {
+                        dnsHostInput = "dns.adguard-dns.com"
+                        onApplyPrivateDns("dns.adguard-dns.com")
+                    }
+                    SettingsPill("Cloudflare", state.settings.privateDnsHost == "one.one.one.one") {
+                        dnsHostInput = "one.one.one.one"
+                        onApplyPrivateDns("one.one.one.one")
+                    }
+                    SettingsPill("Quad9", state.settings.privateDnsHost == "dns.quad9.net") {
+                        dnsHostInput = "dns.quad9.net"
+                        onApplyPrivateDns("dns.quad9.net")
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Fire TV Remote Button Remapper (Root)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsPill("Remapper: ON", state.settings.buttonRemapEnabled) { onToggleButtonRemapEnabled(true) }
+                    SettingsPill("Remapper: OFF", !state.settings.buttonRemapEnabled) { onToggleButtonRemapEnabled(false) }
+                }
+                Spacer(Modifier.height(8.dp))
+                val remapEntries = listOf(
+                    FireTvRemoteButton.ALEXA to state.settings.remapAlexaAction,
+                    FireTvRemoteButton.LIVE_TV to state.settings.remapLiveTvAction,
+                    FireTvRemoteButton.APP_1 to state.settings.remapApp1Action,
+                    FireTvRemoteButton.APP_2 to state.settings.remapApp2Action,
+                    FireTvRemoteButton.APP_3 to state.settings.remapApp3Action,
+                    FireTvRemoteButton.APP_4 to state.settings.remapApp4Action
+                )
+                val allActions = RemapButtonAction.entries
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    remapEntries.forEach { (btn, currentAction) ->
+                        val nextIdx = (allActions.indexOf(currentAction) + 1) % allActions.size
+                        SettingsPill("${btn.label}: ${currentAction.label}", currentAction != RemapButtonAction.NONE) {
+                            onSelectRemapAction(btn, allActions[nextIdx])
+                        }
+                    }
                 }
             }
         }

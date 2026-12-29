@@ -19,6 +19,7 @@ import com.xtreamtv.launcher.data.model.WatchHistoryItem
 import com.xtreamtv.launcher.data.model.XtreamAccountInfo
 import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
 import com.xtreamtv.launcher.data.network.WifiUiState
+import com.xtreamtv.launcher.data.root.SystemHealthSnapshot
 
 sealed interface ConnectionState {
     data object Unconfigured : ConnectionState
@@ -90,6 +91,7 @@ data class LauncherUiState(
     val captivePortalUrl: String? = null,
     val diagnosticsReport: ConnectionDiagnosticsReport? = null,
     val isRunningDiagnostics: Boolean = false,
+    val systemHealth: SystemHealthSnapshot = SystemHealthSnapshot(),
     val embeddedTailscaleState: EmbeddedTailscaleState = EmbeddedTailscaleState(),
     val webSettingsUrl: String = "",
     val isRefreshing: Boolean = false,

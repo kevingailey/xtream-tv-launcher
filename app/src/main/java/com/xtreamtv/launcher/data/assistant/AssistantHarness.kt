@@ -27,6 +27,7 @@ class AssistantHarness(
     private val nowPlayingProvider: () -> RemoteNowPlaying,
     private val onTuneChannel: (LiveChannel) -> Unit,
     private val onToggleAiCc: ((Boolean) -> Unit)? = null,
+    private val onTvPower: (suspend (action: String) -> Result<String>)? = null,
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
     private val onLocalStt: (suspend (audioBytes: ByteArray, mimeType: String) -> Result<String>)? = null,
@@ -410,6 +411,44 @@ class AssistantHarness(
                 }.toString() to if (onToggleAiCc != null) summary else null
             }
 
+            "tv_power" -> {
+                val rawAction = args.str("action").trim().lowercase().ifBlank { "toggle" }
+                val action = when (rawAction) {
+                    "on", "wake", "wakeup" -> "wake"
+                    "off", "sleep", "standby" -> "sleep"
+                    else -> "toggle"
+                }
+                val handler = onTvPower
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "HDMI-CEC TV power control unavailable")
+                    }.toString() to null
+                } else {
+                    val res = handler.invoke(action)
+                    res.fold(
+                        onSuccess = { msg ->
+                            val summary = when (action) {
+                                "wake" -> "Woke up the TV"
+                                "sleep" -> "Put the TV to sleep"
+                                else -> "Toggled TV power"
+                            }
+                            buildJsonObject {
+                                put("ok", true)
+                                put("action", action)
+                                put("message", msg)
+                            }.toString() to summary
+                        },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "HDMI-CEC command failed")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
             else -> buildJsonObject {
                 put("ok", false)
                 put("error", "Unknown tool '${call.name}'")
@@ -451,7 +490,7 @@ class AssistantHarness(
             You are a concise, helpful living-room TV voice assistant inside an Android TV IPTV launcher.
             Current local date/time: $nowStr (epochMs=$nowMs).
             $playingLine
-            Use the provided tools to change channels, search the live TV guide for upcoming showtimes, set/list/cancel show reminders, or toggle AI closed captions.
+            Use the provided tools to change channels, search the live TV guide for upcoming showtimes, set/list/cancel show reminders, toggle AI closed captions, or turn the TV on/off via HDMI-CEC.
             Keep replies short (1-2 sentences) so they read and speak naturally on a TV.
         """.trimIndent()
     }
@@ -510,6 +549,22 @@ class AssistantHarness(
                 })
             },
             required = listOf("enabled")
+        ))
+        add(toolDef(
+            name = "tv_power",
+            description = "Wake up, put to sleep, or toggle TV power over HDMI-CEC.",
+            properties = buildJsonObject {
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        add(kotlinx.serialization.json.JsonPrimitive("wake"))
+                        add(kotlinx.serialization.json.JsonPrimitive("sleep"))
+                        add(kotlinx.serialization.json.JsonPrimitive("toggle"))
+                    })
+                    put("description", "wake to turn TV on, sleep to put TV in standby, or toggle")
+                })
+            },
+            required = listOf("action")
         ))
     }
 

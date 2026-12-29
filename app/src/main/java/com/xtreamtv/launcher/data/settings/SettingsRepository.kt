@@ -15,6 +15,9 @@ import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.data.root.FireTvRemoteButton
+import com.xtreamtv.launcher.data.root.RemapButtonAction
+import com.xtreamtv.launcher.data.root.SwappinessProfile
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -52,6 +55,15 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val ASSISTANT_STT_MODEL = stringPreferencesKey("assistant_stt_model")
         val ASSISTANT_TTS_MODEL = stringPreferencesKey("assistant_tts_model")
         val ASSISTANT_TTS_VOICE = stringPreferencesKey("assistant_tts_voice")
+        val PRIVATE_DNS_HOST = stringPreferencesKey("private_dns_host")
+        val SWAPPINESS_PROFILE = stringPreferencesKey("swappiness_profile")
+        val BUTTON_REMAP_ENABLED = booleanPreferencesKey("button_remap_enabled")
+        val REMAP_ALEXA_ACTION = stringPreferencesKey("remap_alexa_action")
+        val REMAP_LIVE_TV_ACTION = stringPreferencesKey("remap_live_tv_action")
+        val REMAP_APP1_ACTION = stringPreferencesKey("remap_app1_action")
+        val REMAP_APP2_ACTION = stringPreferencesKey("remap_app2_action")
+        val REMAP_APP3_ACTION = stringPreferencesKey("remap_app3_action")
+        val REMAP_APP4_ACTION = stringPreferencesKey("remap_app4_action")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map(::mapPrefsToSettings)
@@ -100,7 +112,16 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             assistantChatModel = prefs[Keys.ASSISTANT_CHAT_MODEL] ?: "gpt-4o-mini",
             assistantSttModel = prefs[Keys.ASSISTANT_STT_MODEL] ?: "whisper-1",
             assistantTtsModel = prefs[Keys.ASSISTANT_TTS_MODEL] ?: "tts-1",
-            assistantTtsVoice = prefs[Keys.ASSISTANT_TTS_VOICE] ?: "alloy"
+            assistantTtsVoice = prefs[Keys.ASSISTANT_TTS_VOICE] ?: "alloy",
+            privateDnsHost = prefs[Keys.PRIVATE_DNS_HOST].orEmpty(),
+            swappinessProfile = enumOrDefault(prefs[Keys.SWAPPINESS_PROFILE], SwappinessProfile.DEFAULT),
+            buttonRemapEnabled = prefs[Keys.BUTTON_REMAP_ENABLED] ?: false,
+            remapAlexaAction = enumOrDefault(prefs[Keys.REMAP_ALEXA_ACTION], RemapButtonAction.VOICE_ASSISTANT),
+            remapLiveTvAction = enumOrDefault(prefs[Keys.REMAP_LIVE_TV_ACTION], RemapButtonAction.LIVE_GUIDE),
+            remapApp1Action = enumOrDefault(prefs[Keys.REMAP_APP1_ACTION], RemapButtonAction.NONE),
+            remapApp2Action = enumOrDefault(prefs[Keys.REMAP_APP2_ACTION], RemapButtonAction.NONE),
+            remapApp3Action = enumOrDefault(prefs[Keys.REMAP_APP3_ACTION], RemapButtonAction.NONE),
+            remapApp4Action = enumOrDefault(prefs[Keys.REMAP_APP4_ACTION], RemapButtonAction.NONE)
         )
     }
 
@@ -149,6 +170,15 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.assistantSttModel != null) prefs[Keys.ASSISTANT_STT_MODEL] = updated.assistantSttModel
             if (patch.assistantTtsModel != null) prefs[Keys.ASSISTANT_TTS_MODEL] = updated.assistantTtsModel
             if (patch.assistantTtsVoice != null) prefs[Keys.ASSISTANT_TTS_VOICE] = updated.assistantTtsVoice
+            if (patch.privateDnsHost != null) prefs[Keys.PRIVATE_DNS_HOST] = updated.privateDnsHost
+            if (patch.swappinessProfile != null) prefs[Keys.SWAPPINESS_PROFILE] = updated.swappinessProfile.name
+            if (patch.buttonRemapEnabled != null) prefs[Keys.BUTTON_REMAP_ENABLED] = updated.buttonRemapEnabled
+            if (patch.remapAlexaAction != null) prefs[Keys.REMAP_ALEXA_ACTION] = updated.remapAlexaAction.name
+            if (patch.remapLiveTvAction != null) prefs[Keys.REMAP_LIVE_TV_ACTION] = updated.remapLiveTvAction.name
+            if (patch.remapApp1Action != null) prefs[Keys.REMAP_APP1_ACTION] = updated.remapApp1Action.name
+            if (patch.remapApp2Action != null) prefs[Keys.REMAP_APP2_ACTION] = updated.remapApp2Action.name
+            if (patch.remapApp3Action != null) prefs[Keys.REMAP_APP3_ACTION] = updated.remapApp3Action.name
+            if (patch.remapApp4Action != null) prefs[Keys.REMAP_APP4_ACTION] = updated.remapApp4Action.name
         }
         return result
     }
@@ -175,6 +205,30 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateSidebarIcon(icon: SidebarBrandIcon) {
         applyPatch(SettingsPatch(sidebarIcon = icon))
+    }
+
+    suspend fun updatePrivateDnsHost(host: String) {
+        applyPatch(SettingsPatch(privateDnsHost = host))
+    }
+
+    suspend fun updateSwappinessProfile(profile: SwappinessProfile) {
+        applyPatch(SettingsPatch(swappinessProfile = profile))
+    }
+
+    suspend fun updateButtonRemapEnabled(enabled: Boolean) {
+        applyPatch(SettingsPatch(buttonRemapEnabled = enabled))
+    }
+
+    suspend fun updateRemapAction(button: FireTvRemoteButton, action: RemapButtonAction) {
+        val patch = when (button) {
+            FireTvRemoteButton.ALEXA -> SettingsPatch(remapAlexaAction = action)
+            FireTvRemoteButton.LIVE_TV -> SettingsPatch(remapLiveTvAction = action)
+            FireTvRemoteButton.APP_1 -> SettingsPatch(remapApp1Action = action)
+            FireTvRemoteButton.APP_2 -> SettingsPatch(remapApp2Action = action)
+            FireTvRemoteButton.APP_3 -> SettingsPatch(remapApp3Action = action)
+            FireTvRemoteButton.APP_4 -> SettingsPatch(remapApp4Action = action)
+        }
+        applyPatch(patch)
     }
 
     suspend fun updateAssistantSettings(

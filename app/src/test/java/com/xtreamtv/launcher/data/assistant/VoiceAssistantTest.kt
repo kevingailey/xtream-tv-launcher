@@ -165,6 +165,49 @@ class VoiceAssistantTest {
     }
 
     @Test
+    fun `AssistantHarness executes tv_power tool`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/v1").toString().trimEnd('/')
+            var lastPowerAction = ""
+            val harness = AssistantHarness(
+                client = OpenAiAssistantClient(),
+                reminderStore = ShowReminderStore(storageFile = null),
+                settingsProvider = {
+                    LauncherSettings(
+                        assistantBaseUrl = base,
+                        assistantChatModel = "gpt-4o-mini",
+                        assistantTtsModel = ""
+                    )
+                },
+                channelsProvider = { emptyList() },
+                hydrateChannels = { it },
+                nowPlayingProvider = { RemoteNowPlaying() },
+                onTuneChannel = {},
+                onTvPower = { act ->
+                    lastPowerAction = act
+                    Result.success("Sent CEC standby")
+                }
+            )
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"p1","type":"function","function":{"name":"tv_power","arguments":"{\"action\":\"sleep\"}"}}]}}]}
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","content":"Turning off the TV now."}}]}
+            """.trimIndent()))
+
+            val reply = harness.handleTextTurn("Turn off the TV", synthesizeTts = false)
+            assertEquals("sleep", lastPowerAction)
+            assertEquals("Turning off the TV now.", reply.reply)
+            assertEquals("tv_power", reply.actions.first().tool)
+            assertEquals("Put the TV to sleep", reply.actions.first().summary)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun `web server exposes assistant and reminders endpoints`() {
         val reminderStore = ShowReminderStore(storageFile = null)
         val server = LocalWebSettingsServer(

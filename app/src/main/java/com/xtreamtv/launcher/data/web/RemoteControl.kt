@@ -25,6 +25,10 @@ enum class RemoteAction(val apiName: String) {
     VOLUME_DOWN("volume_down"),
     VOLUME_MUTE("volume_mute"),
 
+    // TV power (HDMI-CEC via root)
+    TV_WAKE("tv_wake"),
+    TV_SLEEP("tv_sleep"),
+
     // Direct screen shortcuts
     HOME("home"),
     LIVE_TV("live_tv"),

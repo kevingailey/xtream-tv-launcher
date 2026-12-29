@@ -14,6 +14,9 @@ import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
 import com.xtreamtv.launcher.data.network.WifiNetworkParser
 import com.xtreamtv.launcher.data.network.WifiSecurityType
 import com.xtreamtv.launcher.data.network.WifiUiState
+import com.xtreamtv.launcher.data.root.RootToolsParsers
+import com.xtreamtv.launcher.data.root.SavedWifiCredential
+import com.xtreamtv.launcher.data.root.SystemHealthSnapshot
 import com.xtreamtv.launcher.data.settings.SettingsSchema
 import com.xtreamtv.launcher.data.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
@@ -114,6 +117,25 @@ class LocalWebSettingsServer(
     private val onLocalTtsDelete: suspend () -> Unit = {},
     private val onLocalTtsTest: suspend (engine: String) -> Result<Pair<Int, Long>> = {
         Result.failure(UnsupportedOperationException("TTS test unavailable"))
+    },
+    private val onRootHealth: suspend () -> SystemHealthSnapshot = { SystemHealthSnapshot() },
+    private val onRootScreenshot: suspend () -> Result<ByteArray> = {
+        Result.failure(UnsupportedOperationException("Screenshot unavailable"))
+    },
+    private val onRootCec: suspend (action: String) -> Result<String> = {
+        Result.failure(UnsupportedOperationException("HDMI-CEC unavailable"))
+    },
+    private val onRootMaintenance: suspend (action: String, value: Int?) -> Result<String> = { _, _ ->
+        Result.failure(UnsupportedOperationException("Root maintenance unavailable"))
+    },
+    private val onRootDns: suspend (hostname: String) -> Result<String> = {
+        Result.failure(UnsupportedOperationException("Private DNS unavailable"))
+    },
+    private val onRootWifiCredentials: suspend () -> Result<List<SavedWifiCredential>> = {
+        Result.failure(UnsupportedOperationException("Wi-Fi credentials unavailable"))
+    },
+    private val onRootMac: suspend (action: String, mac: String?) -> Result<String> = { _, _ ->
+        Result.failure(UnsupportedOperationException("MAC spoofing unavailable"))
     }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -611,6 +633,152 @@ class LocalWebSettingsServer(
                         writeJson(output, if (removed) 200 else 404, if (removed) "OK" else "Not Found", body)
                     }
 
+                    routeMethod == "GET" && path == "/api/root/health" -> {
+                        val health = onRootHealth()
+                        writeJson(output, 200, "OK", systemHealthToJson(health).toString(), headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/api/root/screenshot" -> {
+                        onRootScreenshot().onSuccess { png ->
+                            writeResponse(output, 200, "OK", "image/png", png, headOnly = isHead)
+                        }.onFailure { err ->
+                            writeError(output, 503, "Service Unavailable", err.message ?: "Screenshot failed")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/root/cec" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase()
+                        if (action !in setOf("wake", "sleep", "toggle")) {
+                            writeError(output, 400, "Bad Request", "Invalid CEC action '$action'")
+                            return
+                        }
+                        onRootCec(action).onSuccess { msg ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("action", action)
+                                put("message", msg)
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "HDMI-CEC failed")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/root/maintenance" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase()
+                        if (action !in setOf("kill_background", "apply_swappiness", "resize_zram", "reboot")) {
+                            writeError(output, 400, "Bad Request", "Invalid maintenance action '$action'")
+                            return
+                        }
+                        val value = (parsedObj["value"] as? JsonPrimitive)?.content?.toIntOrNull()
+                        onRootMaintenance(action, value).onSuccess { msg ->
+                            val health = if (action == "reboot") SystemHealthSnapshot(hasRoot = true) else onRootHealth()
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("action", action)
+                                put("message", msg)
+                                put("health", systemHealthToJson(health))
+                            }.toString())
+                        }.onFailure { err ->
+                            val code = if (err is IllegalArgumentException) 400 else 500
+                            val reason = if (code == 400) "Bad Request" else "Internal Server Error"
+                            writeError(output, code, reason, err.message ?: "Maintenance failed")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/root/dns" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val rawHost = parsedObj.stringOrNull("hostname").orEmpty()
+                        val clean = RootToolsParsers.validatePrivateDnsHost(rawHost)
+                        if (clean == null) {
+                            writeError(output, 400, "Bad Request", "Invalid Private DNS hostname '$rawHost'")
+                            return
+                        }
+                        onRootDns(clean).onSuccess { msg ->
+                            val health = onRootHealth()
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("hostname", clean)
+                                put("message", msg)
+                                put("health", systemHealthToJson(health))
+                            }.toString())
+                        }.onFailure { err ->
+                            val code = if (err is IllegalArgumentException) 400 else 500
+                            val reason = if (code == 400) "Bad Request" else "Internal Server Error"
+                            writeError(output, code, reason, err.message ?: "DNS update failed")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/root/wifi-credentials" -> {
+                        onRootWifiCredentials().onSuccess { creds ->
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("count", creds.size)
+                                put("credentials", buildJsonArray {
+                                    creds.forEach { c ->
+                                        add(buildJsonObject {
+                                            put("ssid", c.ssid)
+                                            put("security", c.security)
+                                            put("passphrase", c.passphrase)
+                                            put("randomizedMac", c.randomizedMac)
+                                        })
+                                    }
+                                })
+                            }.toString()
+                            writeJson(output, 200, "OK", body, headOnly = isHead)
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Failed to read Wi-Fi credentials")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/root/mac" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase()
+                        if (action !in setOf("spoof", "random", "restore")) {
+                            writeError(output, 400, "Bad Request", "Invalid MAC action '$action'")
+                            return
+                        }
+                        val mac = parsedObj.stringOrNull("mac")
+                        if (action == "spoof" && RootToolsParsers.normalizeMacAddress(mac.orEmpty()) == null) {
+                            writeError(output, 400, "Bad Request", "Invalid unicast MAC address '${mac.orEmpty()}'")
+                            return
+                        }
+                        onRootMac(action, mac).onSuccess { msg ->
+                            val health = onRootHealth()
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("action", action)
+                                put("message", msg)
+                                put("health", systemHealthToJson(health))
+                            }.toString())
+                        }.onFailure { err ->
+                            val code = if (err is IllegalArgumentException) 400 else 500
+                            val reason = if (code == 400) "Bad Request" else "Internal Server Error"
+                            writeError(output, code, reason, err.message ?: "MAC update failed")
+                        }
+                    }
+
                     routeMethod == "GET" && path == "/api/backup" -> {
                         val current = settingsStore.readCurrent()
                         val body = buildJsonObject {
@@ -838,6 +1006,40 @@ class LocalWebSettingsServer(
         put("leadMinutes", r.leadMinutes)
         put("triggerTimeMs", r.triggerTimeMs)
         put("fired", r.fired)
+    }
+
+    private fun systemHealthToJson(h: SystemHealthSnapshot): JsonObject = buildJsonObject {
+        put("hasRoot", h.hasRoot)
+        h.socTempC?.let { put("socTempC", it) }
+        put("thermalZones", buildJsonArray {
+            h.thermalZones.forEach { z ->
+                add(buildJsonObject {
+                    put("zone", z.zone)
+                    put("type", z.type)
+                    put("tempC", z.tempC)
+                })
+            }
+        })
+        put("memTotalMb", h.memTotalMb)
+        put("memAvailableMb", h.memAvailableMb)
+        put("memUsedMb", h.memUsedMb)
+        put("zramTotalMb", h.zramTotalMb)
+        put("zramUsedMb", h.zramUsedMb)
+        put("zramCompressedMb", h.zramCompressedMb)
+        put("zramAlgorithm", h.zramAlgorithm)
+        put("swappiness", h.swappiness)
+        put("uptimeSec", h.uptimeSec)
+        put("loadAvg", h.loadAvg)
+        put("hdmiCecEnabled", h.hdmiCecEnabled)
+        put("hdmiAutoOffEnabled", h.hdmiAutoOffEnabled)
+        put("privateDnsMode", h.privateDnsMode)
+        put("privateDnsSpecifier", h.privateDnsSpecifier)
+        put("wifiMacCurrent", h.wifiMacCurrent)
+        put("wifiMacFactory", h.wifiMacFactory)
+        put("remapperRunning", h.remapperRunning)
+        put("remapperDevice", h.remapperDevice)
+        put("lastCapturedKey", h.lastCapturedKey)
+        put("timestampMs", h.timestampMs)
     }
 
     private fun remindersToJsonArray(list: List<ShowReminder>) = buildJsonArray {

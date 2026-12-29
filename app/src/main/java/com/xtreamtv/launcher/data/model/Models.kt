@@ -1,5 +1,7 @@
 package com.xtreamtv.launcher.data.model
 
+import com.xtreamtv.launcher.data.root.RemapButtonAction
+import com.xtreamtv.launcher.data.root.SwappinessProfile
 import kotlin.math.ceil
 
 data class XtreamAccountInfo(
@@ -303,7 +305,16 @@ data class LauncherSettings(
     val assistantChatModel: String = "gpt-4o-mini",
     val assistantSttModel: String = "whisper-1",
     val assistantTtsModel: String = "tts-1",
-    val assistantTtsVoice: String = "alloy"
+    val assistantTtsVoice: String = "alloy",
+    val privateDnsHost: String = "",
+    val swappinessProfile: SwappinessProfile = SwappinessProfile.DEFAULT,
+    val buttonRemapEnabled: Boolean = false,
+    val remapAlexaAction: RemapButtonAction = RemapButtonAction.VOICE_ASSISTANT,
+    val remapLiveTvAction: RemapButtonAction = RemapButtonAction.LIVE_GUIDE,
+    val remapApp1Action: RemapButtonAction = RemapButtonAction.NONE,
+    val remapApp2Action: RemapButtonAction = RemapButtonAction.NONE,
+    val remapApp3Action: RemapButtonAction = RemapButtonAction.NONE,
+    val remapApp4Action: RemapButtonAction = RemapButtonAction.NONE
 )
 
 data class TvAppInfo(

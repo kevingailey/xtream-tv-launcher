@@ -6,6 +6,9 @@ import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.data.root.RemapButtonAction
+import com.xtreamtv.launcher.data.root.RootToolsParsers
+import com.xtreamtv.launcher.data.root.SwappinessProfile
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,7 +64,16 @@ enum class SettingKey(
     ASSISTANT_CHAT_MODEL("assistantChatModel", "Conversation Model", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
     ASSISTANT_STT_MODEL("assistantSttModel", "Speech-to-Text (STT) Model", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
     ASSISTANT_TTS_MODEL("assistantTtsModel", "Text-to-Speech (TTS) Model", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
-    ASSISTANT_TTS_VOICE("assistantTtsVoice", "TTS Voice", "Voice Assistant (OpenAI API)", SettingInputType.TEXT)
+    ASSISTANT_TTS_VOICE("assistantTtsVoice", "TTS Voice", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
+    PRIVATE_DNS_HOST("privateDnsHost", "Private DNS / Ad Blocker", "Root Power Tools", SettingInputType.TEXT),
+    SWAPPINESS_PROFILE("swappinessProfile", "Memory Swappiness Profile", "Root Power Tools", SettingInputType.SINGLE_SELECT),
+    BUTTON_REMAP_ENABLED("buttonRemapEnabled", "Remap Fire TV Remote Buttons", "Root Power Tools", SettingInputType.TOGGLE),
+    REMAP_ALEXA_ACTION("remapAlexaAction", "Alexa / Voice Button Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
+    REMAP_LIVE_TV_ACTION("remapLiveTvAction", "Live TV Button Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
+    REMAP_APP1_ACTION("remapApp1Action", "App 1 (Prime Video) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
+    REMAP_APP2_ACTION("remapApp2Action", "App 2 (Netflix) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
+    REMAP_APP3_ACTION("remapApp3Action", "App 3 (Disney+) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
+    REMAP_APP4_ACTION("remapApp4Action", "App 4 (Hulu) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT)
 }
 
 @Serializable
@@ -106,7 +118,16 @@ data class SettingsPatch(
     val assistantChatModel: String? = null,
     val assistantSttModel: String? = null,
     val assistantTtsModel: String? = null,
-    val assistantTtsVoice: String? = null
+    val assistantTtsVoice: String? = null,
+    val privateDnsHost: String? = null,
+    val swappinessProfile: SwappinessProfile? = null,
+    val buttonRemapEnabled: Boolean? = null,
+    val remapAlexaAction: RemapButtonAction? = null,
+    val remapLiveTvAction: RemapButtonAction? = null,
+    val remapApp1Action: RemapButtonAction? = null,
+    val remapApp2Action: RemapButtonAction? = null,
+    val remapApp3Action: RemapButtonAction? = null,
+    val remapApp4Action: RemapButtonAction? = null
 )
 
 object SettingsSchema {
@@ -149,6 +170,19 @@ object SettingsSchema {
 
             SettingKey.PREVIEW_DWELL_MS -> PREVIEW_DWELL_OPTIONS.map { (ms, label) ->
                 SettingOption(value = ms.toString(), label = label)
+            }
+
+            SettingKey.SWAPPINESS_PROFILE -> SwappinessProfile.entries.map {
+                SettingOption(value = it.name, label = it.label)
+            }
+
+            SettingKey.REMAP_ALEXA_ACTION,
+            SettingKey.REMAP_LIVE_TV_ACTION,
+            SettingKey.REMAP_APP1_ACTION,
+            SettingKey.REMAP_APP2_ACTION,
+            SettingKey.REMAP_APP3_ACTION,
+            SettingKey.REMAP_APP4_ACTION -> RemapButtonAction.entries.map {
+                SettingOption(value = it.name, label = it.label)
             }
 
             else -> emptyList()
@@ -197,6 +231,15 @@ object SettingsSchema {
         put(SettingKey.ASSISTANT_STT_MODEL.jsonKey, settings.assistantSttModel)
         put(SettingKey.ASSISTANT_TTS_MODEL.jsonKey, settings.assistantTtsModel)
         put(SettingKey.ASSISTANT_TTS_VOICE.jsonKey, settings.assistantTtsVoice)
+        put(SettingKey.PRIVATE_DNS_HOST.jsonKey, settings.privateDnsHost)
+        put(SettingKey.SWAPPINESS_PROFILE.jsonKey, settings.swappinessProfile.name)
+        put(SettingKey.BUTTON_REMAP_ENABLED.jsonKey, settings.buttonRemapEnabled)
+        put(SettingKey.REMAP_ALEXA_ACTION.jsonKey, settings.remapAlexaAction.name)
+        put(SettingKey.REMAP_LIVE_TV_ACTION.jsonKey, settings.remapLiveTvAction.name)
+        put(SettingKey.REMAP_APP1_ACTION.jsonKey, settings.remapApp1Action.name)
+        put(SettingKey.REMAP_APP2_ACTION.jsonKey, settings.remapApp2Action.name)
+        put(SettingKey.REMAP_APP3_ACTION.jsonKey, settings.remapApp3Action.name)
+        put(SettingKey.REMAP_APP4_ACTION.jsonKey, settings.remapApp4Action.name)
     }
 
     fun parsePatch(body: JsonObject): SettingsPatch {
@@ -284,6 +327,35 @@ object SettingsSchema {
         val assistantTtsVoice = body[SettingKey.ASSISTANT_TTS_VOICE.jsonKey]?.let {
             requireString(SettingKey.ASSISTANT_TTS_VOICE, it)
         }
+        val privateDnsHost = body[SettingKey.PRIVATE_DNS_HOST.jsonKey]?.let { elem ->
+            val raw = requireString(SettingKey.PRIVATE_DNS_HOST, elem)
+            RootToolsParsers.validatePrivateDnsHost(raw)
+                ?: throw IllegalArgumentException("Invalid value '$raw' for '${SettingKey.PRIVATE_DNS_HOST.jsonKey}'")
+        }
+        val swappinessProfile = body[SettingKey.SWAPPINESS_PROFILE.jsonKey]?.let {
+            requireEnum(SettingKey.SWAPPINESS_PROFILE, it, SwappinessProfile.entries)
+        }
+        val buttonRemapEnabled = body[SettingKey.BUTTON_REMAP_ENABLED.jsonKey]?.let {
+            requireBoolean(SettingKey.BUTTON_REMAP_ENABLED, it)
+        }
+        val remapAlexaAction = body[SettingKey.REMAP_ALEXA_ACTION.jsonKey]?.let {
+            requireEnum(SettingKey.REMAP_ALEXA_ACTION, it, RemapButtonAction.entries)
+        }
+        val remapLiveTvAction = body[SettingKey.REMAP_LIVE_TV_ACTION.jsonKey]?.let {
+            requireEnum(SettingKey.REMAP_LIVE_TV_ACTION, it, RemapButtonAction.entries)
+        }
+        val remapApp1Action = body[SettingKey.REMAP_APP1_ACTION.jsonKey]?.let {
+            requireEnum(SettingKey.REMAP_APP1_ACTION, it, RemapButtonAction.entries)
+        }
+        val remapApp2Action = body[SettingKey.REMAP_APP2_ACTION.jsonKey]?.let {
+            requireEnum(SettingKey.REMAP_APP2_ACTION, it, RemapButtonAction.entries)
+        }
+        val remapApp3Action = body[SettingKey.REMAP_APP3_ACTION.jsonKey]?.let {
+            requireEnum(SettingKey.REMAP_APP3_ACTION, it, RemapButtonAction.entries)
+        }
+        val remapApp4Action = body[SettingKey.REMAP_APP4_ACTION.jsonKey]?.let {
+            requireEnum(SettingKey.REMAP_APP4_ACTION, it, RemapButtonAction.entries)
+        }
 
         return SettingsPatch(
             serverUrl = serverUrl,
@@ -311,7 +383,16 @@ object SettingsSchema {
             assistantChatModel = assistantChatModel,
             assistantSttModel = assistantSttModel,
             assistantTtsModel = assistantTtsModel,
-            assistantTtsVoice = assistantTtsVoice
+            assistantTtsVoice = assistantTtsVoice,
+            privateDnsHost = privateDnsHost,
+            swappinessProfile = swappinessProfile,
+            buttonRemapEnabled = buttonRemapEnabled,
+            remapAlexaAction = remapAlexaAction,
+            remapLiveTvAction = remapLiveTvAction,
+            remapApp1Action = remapApp1Action,
+            remapApp2Action = remapApp2Action,
+            remapApp3Action = remapApp3Action,
+            remapApp4Action = remapApp4Action
         )
     }
 
@@ -350,7 +431,17 @@ object SettingsSchema {
             assistantChatModel = patch.assistantChatModel?.trim() ?: current.assistantChatModel,
             assistantSttModel = patch.assistantSttModel?.trim() ?: current.assistantSttModel,
             assistantTtsModel = patch.assistantTtsModel?.trim() ?: current.assistantTtsModel,
-            assistantTtsVoice = patch.assistantTtsVoice?.trim() ?: current.assistantTtsVoice
+            assistantTtsVoice = patch.assistantTtsVoice?.trim() ?: current.assistantTtsVoice,
+            privateDnsHost = patch.privateDnsHost?.let { RootToolsParsers.validatePrivateDnsHost(it) ?: current.privateDnsHost }
+                ?: current.privateDnsHost,
+            swappinessProfile = patch.swappinessProfile ?: current.swappinessProfile,
+            buttonRemapEnabled = patch.buttonRemapEnabled ?: current.buttonRemapEnabled,
+            remapAlexaAction = patch.remapAlexaAction ?: current.remapAlexaAction,
+            remapLiveTvAction = patch.remapLiveTvAction ?: current.remapLiveTvAction,
+            remapApp1Action = patch.remapApp1Action ?: current.remapApp1Action,
+            remapApp2Action = patch.remapApp2Action ?: current.remapApp2Action,
+            remapApp3Action = patch.remapApp3Action ?: current.remapApp3Action,
+            remapApp4Action = patch.remapApp4Action ?: current.remapApp4Action
         )
     }
 
@@ -460,7 +551,16 @@ object SettingsUiManifest {
         SettingKey.ASSISTANT_CHAT_MODEL to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_STT_MODEL to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_TTS_MODEL to "SettingsOverlay.kt",
-        SettingKey.ASSISTANT_TTS_VOICE to "SettingsOverlay.kt"
+        SettingKey.ASSISTANT_TTS_VOICE to "SettingsOverlay.kt",
+        SettingKey.PRIVATE_DNS_HOST to "SettingsOverlay.kt",
+        SettingKey.SWAPPINESS_PROFILE to "SettingsOverlay.kt",
+        SettingKey.BUTTON_REMAP_ENABLED to "SettingsOverlay.kt",
+        SettingKey.REMAP_ALEXA_ACTION to "SettingsOverlay.kt",
+        SettingKey.REMAP_LIVE_TV_ACTION to "SettingsOverlay.kt",
+        SettingKey.REMAP_APP1_ACTION to "SettingsOverlay.kt",
+        SettingKey.REMAP_APP2_ACTION to "SettingsOverlay.kt",
+        SettingKey.REMAP_APP3_ACTION to "SettingsOverlay.kt",
+        SettingKey.REMAP_APP4_ACTION to "SettingsOverlay.kt"
     )
 
     val TV_UI_SETTING_KEYS: Set<SettingKey> = TV_UI_SURFACE_BY_KEY.keys

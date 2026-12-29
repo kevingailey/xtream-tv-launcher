@@ -284,6 +284,13 @@ class MainActivity : ComponentActivity() {
                             onOpenTailscaleLogin = viewModel::openTailscaleOverlay,
                             onOpenCustomizeRows = viewModel::openCustomizeRows,
                             onOpenHomeLauncherSettings = viewModel::openHomeLauncherSettings,
+                            onApplyPrivateDns = viewModel::applyPrivateDns,
+                            onSelectSwappinessProfile = viewModel::setSwappinessProfile,
+                            onToggleButtonRemapEnabled = viewModel::setButtonRemapEnabled,
+                            onSelectRemapAction = viewModel::setRemapAction,
+                            onKillBackgroundApps = viewModel::killBackgroundApps,
+                            onHdmiCecPower = viewModel::hdmiCecPower,
+                            onRefreshSystemHealth = viewModel::refreshSystemHealth,
                             onClose = viewModel::closeSettings
                         )
                     }

@@ -54,6 +54,15 @@ import com.xtreamtv.launcher.data.model.XtreamCatalogPayload
 import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsRunner
 import com.xtreamtv.launcher.data.network.WifiNetworkManager
 import com.xtreamtv.launcher.data.network.WifiSecurityType
+import com.xtreamtv.launcher.data.root.CapturedRemoteKey
+import com.xtreamtv.launcher.data.root.FireTvRemoteButton
+import com.xtreamtv.launcher.data.root.RemapButtonAction
+import com.xtreamtv.launcher.data.root.RemoteButtonRemapper
+import com.xtreamtv.launcher.data.root.RootToolsManager
+import com.xtreamtv.launcher.data.root.RootToolsParsers
+import com.xtreamtv.launcher.data.root.SavedWifiCredential
+import com.xtreamtv.launcher.data.root.SwappinessProfile
+import com.xtreamtv.launcher.data.root.SystemHealthSnapshot
 import com.xtreamtv.launcher.data.settings.SettingsRepository
 import com.xtreamtv.launcher.data.settings.WatchHistoryReducer
 import com.xtreamtv.launcher.data.settings.WatchHistoryRepository
@@ -101,6 +110,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val catalogCache = CatalogCacheRepository.forContext(application)
     private val embeddedTailscale = EmbeddedTailscaleManager.forContext(application)
     private val wifiManager = WifiNetworkManager(application)
+    private val rootTools = RootToolsManager(application)
+    private val buttonRemapper = RemoteButtonRemapper(rootTools)
     private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
     private val assistantClient = OpenAiAssistantClient()
     private val voiceRecorder = VoiceRecorder()
@@ -125,6 +136,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         },
         onToggleAiCc = { enabled -> setAiCcEnabled(enabled) },
+        onTvPower = { action -> rootTools.hdmiCecPower(action) },
         onLocalTts = { text ->
             if (localTts.refreshState() !is LocalTtsState.Ready) {
                 localTts.downloadModel().getOrElse { return@AssistantHarness Result.failure(it) }
@@ -179,7 +191,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onReminderDelete = { id -> deleteShowReminder(id) },
         onLocalTtsDownload = { localTts.downloadModel() },
         onLocalTtsDelete = { localTts.deleteModel() },
-        onLocalTtsTest = { engine -> testTtsInternal(engine) }
+        onLocalTtsTest = { engine -> testTtsInternal(engine) },
+        onRootHealth = { refreshSystemHealthInternal() },
+        onRootScreenshot = { rootTools.captureScreenPng() },
+        onRootCec = { action -> rootTools.hdmiCecPower(action) },
+        onRootMaintenance = { action, value -> handleRootMaintenance(action, value) },
+        onRootDns = { hostname -> applyPrivateDnsInternal(hostname) },
+        onRootWifiCredentials = { rootTools.readSavedWifiCredentials() },
+        onRootMac = { action, mac -> handleRootMacAction(action, mac) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -583,6 +602,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 RemoteAction.VOLUME_UP -> adjustTvVolume(AudioManager.ADJUST_RAISE)
                 RemoteAction.VOLUME_DOWN -> adjustTvVolume(AudioManager.ADJUST_LOWER)
                 RemoteAction.VOLUME_MUTE -> adjustTvVolume(AudioManager.ADJUST_TOGGLE_MUTE)
+                RemoteAction.TV_WAKE -> hdmiCecPower("wake")
+                RemoteAction.TV_SLEEP -> hdmiCecPower("sleep")
                 RemoteAction.HOME -> jumpToSection(HomeNavSection.HOME)
                 RemoteAction.LIVE_TV -> jumpToSection(HomeNavSection.LIVE_TV)
                 RemoteAction.MOVIES -> jumpToSection(HomeNavSection.MOVIES)
@@ -728,8 +749,197 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     ) {
                         embeddedTailscale.start()
                     }
+                    if (settings.buttonRemapEnabled) {
+                        buttonRemapper.start(viewModelScope, ::handleCapturedRemoteKey)
+                    } else {
+                        buttonRemapper.stop()
+                    }
+                    val isInitialLoad = previous == LauncherSettings()
+                    if ((previous.swappinessProfile != settings.swappinessProfile) &&
+                        (!isInitialLoad || settings.swappinessProfile != SwappinessProfile.DEFAULT)
+                    ) {
+                        viewModelScope.launch {
+                            rootTools.applySwappiness(settings.swappinessProfile.value)
+                        }
+                    }
+                    if ((previous.privateDnsHost != settings.privateDnsHost) &&
+                        (!isInitialLoad || settings.privateDnsHost.isNotBlank())
+                    ) {
+                        viewModelScope.launch {
+                            rootTools.applyPrivateDns(settings.privateDnsHost)
+                        }
+                    }
                 }
         }
+    }
+
+    private fun handleCapturedRemoteKey(captured: CapturedRemoteKey) {
+        val btn = captured.button ?: return
+        val s = _uiState.value.settings
+        val action = when (btn) {
+            FireTvRemoteButton.ALEXA -> s.remapAlexaAction
+            FireTvRemoteButton.LIVE_TV -> s.remapLiveTvAction
+            FireTvRemoteButton.APP_1 -> s.remapApp1Action
+            FireTvRemoteButton.APP_2 -> s.remapApp2Action
+            FireTvRemoteButton.APP_3 -> s.remapApp3Action
+            FireTvRemoteButton.APP_4 -> s.remapApp4Action
+        }
+        if (action == RemapButtonAction.NONE) return
+        executeRemappedAction(action)
+        val pkg = getApplication<Application>().packageName
+        viewModelScope.launch {
+            delay(250L)
+            if (!isForeground) rootTools.bringLauncherToFront(pkg)
+            delay(400L)
+            if (!isForeground) rootTools.bringLauncherToFront(pkg)
+        }
+    }
+
+    private fun executeRemappedAction(action: RemapButtonAction) {
+        when (action) {
+            RemapButtonAction.NONE -> Unit
+            RemapButtonAction.VOICE_ASSISTANT -> openAssistantOverlay()
+            RemapButtonAction.LIVE_GUIDE -> jumpToSection(HomeNavSection.LIVE_TV)
+            RemapButtonAction.TOGGLE_AI_CC -> toggleAiCc()
+            RemapButtonAction.HOME -> jumpToSection(HomeNavSection.HOME)
+            RemapButtonAction.WIFI -> {
+                closeTransientOverlays()
+                openWifiOverlay()
+            }
+            RemapButtonAction.SETTINGS -> {
+                closeTransientOverlays()
+                openSettings()
+            }
+            RemapButtonAction.LAST_CHANNEL -> {
+                val state = _uiState.value
+                val ch = state.liveChannels.firstOrNull { it.streamId == state.lastWatchedChannelId }
+                    ?: state.liveChannels.firstOrNull()
+                if (ch != null) {
+                    closeTransientOverlays()
+                    playLiveChannel(ch)
+                }
+            }
+            RemapButtonAction.TV_POWER_WAKE -> hdmiCecPower("wake")
+            RemapButtonAction.TV_POWER_SLEEP -> hdmiCecPower("sleep")
+        }
+    }
+
+    fun refreshSystemHealth() {
+        viewModelScope.launch {
+            refreshSystemHealthInternal()
+        }
+    }
+
+    private suspend fun refreshSystemHealthInternal(): SystemHealthSnapshot {
+        val snap = rootTools.readSystemHealth(
+            remapperRunning = buttonRemapper.isRunning,
+            remapperDevice = buttonRemapper.monitoredDevice,
+            lastCapturedKey = buttonRemapper.lastCapturedSummary
+        )
+        _uiState.update { it.copy(systemHealth = snap) }
+        return snap
+    }
+
+    fun applyPrivateDns(hostname: String) {
+        viewModelScope.launch {
+            applyPrivateDnsInternal(hostname).fold(
+                onSuccess = { msg -> showTemporaryBanner(msg) },
+                onFailure = { err -> showTemporaryBanner("DNS error: ${err.message}") }
+            )
+        }
+    }
+
+    private suspend fun applyPrivateDnsInternal(hostname: String): Result<String> {
+        val clean = RootToolsParsers.validatePrivateDnsHost(hostname)
+            ?: return Result.failure(IllegalArgumentException("Invalid Private DNS hostname '$hostname'"))
+        val res = rootTools.applyPrivateDns(clean)
+        if (res.isSuccess) {
+            settingsRepository.updatePrivateDnsHost(clean)
+            refreshSystemHealthInternal()
+        }
+        return res
+    }
+
+    fun setSwappinessProfile(profile: SwappinessProfile) {
+        viewModelScope.launch {
+            settingsRepository.updateSwappinessProfile(profile)
+            val res = rootTools.applySwappiness(profile.value)
+            res.fold(
+                onSuccess = { msg -> showTemporaryBanner(msg) },
+                onFailure = { err -> showTemporaryBanner("Swappiness error: ${err.message}") }
+            )
+            refreshSystemHealthInternal()
+        }
+    }
+
+    fun setButtonRemapEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateButtonRemapEnabled(enabled)
+            if (enabled) {
+                buttonRemapper.start(viewModelScope, ::handleCapturedRemoteKey)
+                showTemporaryBanner("Remote button remapper enabled")
+            } else {
+                buttonRemapper.stop()
+                showTemporaryBanner("Remote button remapper disabled")
+            }
+            delay(200L)
+            refreshSystemHealthInternal()
+        }
+    }
+
+    fun setRemapAction(button: FireTvRemoteButton, action: RemapButtonAction) {
+        viewModelScope.launch {
+            settingsRepository.updateRemapAction(button, action)
+        }
+    }
+
+    fun killBackgroundApps() {
+        viewModelScope.launch {
+            rootTools.killBackgroundApps().fold(
+                onSuccess = { msg -> showTemporaryBanner(msg) },
+                onFailure = { err -> showTemporaryBanner("Cleanup failed: ${err.message}") }
+            )
+            refreshSystemHealthInternal()
+        }
+    }
+
+    fun hdmiCecPower(action: String) {
+        viewModelScope.launch {
+            rootTools.hdmiCecPower(action).fold(
+                onSuccess = { msg -> showTemporaryBanner(msg) },
+                onFailure = { err -> showTemporaryBanner("HDMI-CEC error: ${err.message}") }
+            )
+        }
+    }
+
+    private suspend fun handleRootMaintenance(action: String, value: Int?): Result<String> {
+        val result = when (action) {
+            "kill_background" -> rootTools.killBackgroundApps()
+            "apply_swappiness" -> {
+                val target = (value ?: _uiState.value.settings.swappinessProfile.value).coerceIn(0, 100)
+                rootTools.applySwappiness(target)
+            }
+            "resize_zram" -> rootTools.resizeZram(value ?: 1024)
+            "reboot" -> rootTools.rebootDevice()
+            else -> Result.failure(IllegalArgumentException("Unknown maintenance action '$action'"))
+        }
+        if (action != "reboot") {
+            refreshSystemHealthInternal()
+        }
+        return result
+    }
+
+    private suspend fun handleRootMacAction(action: String, mac: String?): Result<String> {
+        val result = when (action) {
+            "spoof" -> rootTools.spoofWifiMac(mac.orEmpty())
+            "random" -> rootTools.spoofWifiMac(RootToolsParsers.generateRandomMac())
+            "restore" -> rootTools.restoreFactoryMac()
+            else -> Result.failure(IllegalArgumentException("Unknown MAC action '$action'"))
+        }
+        if (result.isSuccess) {
+            refreshSystemHealthInternal()
+        }
+        return result
     }
 
     fun setForeground(foreground: Boolean) {
@@ -2482,6 +2692,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         assistantAudioPlayer.stop()
         localTts.releaseRuntime()
         systemTts.release()
+        buttonRemapper.stop()
         if (networkCallbackRegistered) {
             val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             runCatching { cm?.unregisterNetworkCallback(networkCallback) }

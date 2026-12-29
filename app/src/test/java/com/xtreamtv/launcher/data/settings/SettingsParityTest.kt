@@ -10,6 +10,8 @@ import com.xtreamtv.launcher.data.model.HomeRowKind
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.StreamFormat
+import com.xtreamtv.launcher.data.root.RemapButtonAction
+import com.xtreamtv.launcher.data.root.SwappinessProfile
 import com.xtreamtv.launcher.data.web.LocalWebSettingsServer
 import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
 import kotlinx.coroutines.test.runTest
@@ -92,6 +94,21 @@ class SettingsParityTest {
             SettingsSchema.PREVIEW_DWELL_OPTIONS.map { it.first.toString() },
             dwellDesc.options.map { it.value }
         )
+
+        val swapDesc = descriptors.getValue(SettingKey.SWAPPINESS_PROFILE.jsonKey)
+        assertEquals(SwappinessProfile.entries.map { it.name }, swapDesc.options.map { it.value })
+
+        listOf(
+            SettingKey.REMAP_ALEXA_ACTION,
+            SettingKey.REMAP_LIVE_TV_ACTION,
+            SettingKey.REMAP_APP1_ACTION,
+            SettingKey.REMAP_APP2_ACTION,
+            SettingKey.REMAP_APP3_ACTION,
+            SettingKey.REMAP_APP4_ACTION
+        ).forEach { key ->
+            val remapDesc = descriptors.getValue(key.jsonKey)
+            assertEquals(RemapButtonAction.entries.map { it.name }, remapDesc.options.map { it.value })
+        }
     }
 
     @Test
@@ -132,7 +149,16 @@ class SettingsParityTest {
             SettingKey.ASSISTANT_CHAT_MODEL to (settingsOverlay.contains("state.settings.assistantChatModel") && settingsOverlay.contains("onSaveAssistantSettings")),
             SettingKey.ASSISTANT_STT_MODEL to (settingsOverlay.contains("state.settings.assistantSttModel") && settingsOverlay.contains("onSaveAssistantSettings")),
             SettingKey.ASSISTANT_TTS_MODEL to (settingsOverlay.contains("state.settings.assistantTtsModel") && settingsOverlay.contains("onSaveAssistantSettings")),
-            SettingKey.ASSISTANT_TTS_VOICE to (settingsOverlay.contains("state.settings.assistantTtsVoice") && settingsOverlay.contains("onSaveAssistantSettings"))
+            SettingKey.ASSISTANT_TTS_VOICE to (settingsOverlay.contains("state.settings.assistantTtsVoice") && settingsOverlay.contains("onSaveAssistantSettings")),
+            SettingKey.PRIVATE_DNS_HOST to (settingsOverlay.contains("state.settings.privateDnsHost") && settingsOverlay.contains("onApplyPrivateDns")),
+            SettingKey.SWAPPINESS_PROFILE to (settingsOverlay.contains("state.settings.swappinessProfile") && settingsOverlay.contains("SwappinessProfile.entries") && settingsOverlay.contains("onSelectSwappinessProfile")),
+            SettingKey.BUTTON_REMAP_ENABLED to (settingsOverlay.contains("state.settings.buttonRemapEnabled") && settingsOverlay.contains("onToggleButtonRemapEnabled")),
+            SettingKey.REMAP_ALEXA_ACTION to (settingsOverlay.contains("state.settings.remapAlexaAction") && settingsOverlay.contains("RemapButtonAction.entries") && settingsOverlay.contains("onSelectRemapAction")),
+            SettingKey.REMAP_LIVE_TV_ACTION to (settingsOverlay.contains("state.settings.remapLiveTvAction") && settingsOverlay.contains("onSelectRemapAction")),
+            SettingKey.REMAP_APP1_ACTION to (settingsOverlay.contains("state.settings.remapApp1Action") && settingsOverlay.contains("onSelectRemapAction")),
+            SettingKey.REMAP_APP2_ACTION to (settingsOverlay.contains("state.settings.remapApp2Action") && settingsOverlay.contains("onSelectRemapAction")),
+            SettingKey.REMAP_APP3_ACTION to (settingsOverlay.contains("state.settings.remapApp3Action") && settingsOverlay.contains("onSelectRemapAction")),
+            SettingKey.REMAP_APP4_ACTION to (settingsOverlay.contains("state.settings.remapApp4Action") && settingsOverlay.contains("onSelectRemapAction"))
         )
 
         checks.forEach { (key, present) ->
@@ -239,6 +265,15 @@ class SettingsParityTest {
                 put(SettingKey.ASSISTANT_STT_MODEL.jsonKey, "whisper-large-v3")
                 put(SettingKey.ASSISTANT_TTS_MODEL.jsonKey, "kokoro-tts")
                 put(SettingKey.ASSISTANT_TTS_VOICE.jsonKey, "nova")
+                put(SettingKey.PRIVATE_DNS_HOST.jsonKey, "dns.adguard-dns.com")
+                put(SettingKey.SWAPPINESS_PROFILE.jsonKey, SwappinessProfile.AI_OPTIMIZED.name)
+                put(SettingKey.BUTTON_REMAP_ENABLED.jsonKey, true)
+                put(SettingKey.REMAP_ALEXA_ACTION.jsonKey, RemapButtonAction.LIVE_GUIDE.name)
+                put(SettingKey.REMAP_LIVE_TV_ACTION.jsonKey, RemapButtonAction.TOGGLE_AI_CC.name)
+                put(SettingKey.REMAP_APP1_ACTION.jsonKey, RemapButtonAction.HOME.name)
+                put(SettingKey.REMAP_APP2_ACTION.jsonKey, RemapButtonAction.WIFI.name)
+                put(SettingKey.REMAP_APP3_ACTION.jsonKey, RemapButtonAction.SETTINGS.name)
+                put(SettingKey.REMAP_APP4_ACTION.jsonKey, RemapButtonAction.TV_POWER_SLEEP.name)
             }
 
             val postResp = httpPostJson("$base/api/settings", payload.toString())
@@ -270,7 +305,16 @@ class SettingsParityTest {
                 assistantChatModel = "llama-3.3-70b",
                 assistantSttModel = "whisper-large-v3",
                 assistantTtsModel = "kokoro-tts",
-                assistantTtsVoice = "nova"
+                assistantTtsVoice = "nova",
+                privateDnsHost = "dns.adguard-dns.com",
+                swappinessProfile = SwappinessProfile.AI_OPTIMIZED,
+                buttonRemapEnabled = true,
+                remapAlexaAction = RemapButtonAction.LIVE_GUIDE,
+                remapLiveTvAction = RemapButtonAction.TOGGLE_AI_CC,
+                remapApp1Action = RemapButtonAction.HOME,
+                remapApp2Action = RemapButtonAction.WIFI,
+                remapApp3Action = RemapButtonAction.SETTINGS,
+                remapApp4Action = RemapButtonAction.TV_POWER_SLEEP
             )
             assertEquals(expected, store.readCurrent())
 
@@ -304,6 +348,15 @@ class SettingsParityTest {
             assertEquals(expected.assistantSttModel, afterSettings.getValue("assistantSttModel").jsonPrimitive.content)
             assertEquals(expected.assistantTtsModel, afterSettings.getValue("assistantTtsModel").jsonPrimitive.content)
             assertEquals(expected.assistantTtsVoice, afterSettings.getValue("assistantTtsVoice").jsonPrimitive.content)
+            assertEquals(expected.privateDnsHost, afterSettings.getValue("privateDnsHost").jsonPrimitive.content)
+            assertEquals(expected.swappinessProfile.name, afterSettings.getValue("swappinessProfile").jsonPrimitive.content)
+            assertEquals(expected.buttonRemapEnabled, afterSettings.getValue("buttonRemapEnabled").jsonPrimitive.boolean)
+            assertEquals(expected.remapAlexaAction.name, afterSettings.getValue("remapAlexaAction").jsonPrimitive.content)
+            assertEquals(expected.remapLiveTvAction.name, afterSettings.getValue("remapLiveTvAction").jsonPrimitive.content)
+            assertEquals(expected.remapApp1Action.name, afterSettings.getValue("remapApp1Action").jsonPrimitive.content)
+            assertEquals(expected.remapApp2Action.name, afterSettings.getValue("remapApp2Action").jsonPrimitive.content)
+            assertEquals(expected.remapApp3Action.name, afterSettings.getValue("remapApp3Action").jsonPrimitive.content)
+            assertEquals(expected.remapApp4Action.name, afterSettings.getValue("remapApp4Action").jsonPrimitive.content)
 
             // 5. Invalid enum value returns 400 and does NOT mutate store
             val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""")
