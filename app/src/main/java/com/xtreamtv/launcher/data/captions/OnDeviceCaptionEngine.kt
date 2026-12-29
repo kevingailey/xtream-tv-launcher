@@ -101,7 +101,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         isFloat: Boolean = false,
         mediaPosMs: Long = -1L
     ) {
-        if (released) return
+        if (released || CaptionEnginePool.isPausedForAssistantSpeech()) return
         val mono16k = if (isFloat) {
             PcmResampler.pcmFloatToMono16k(pcmBytes, length, sampleRate, channelCount)
         } else {
@@ -350,6 +350,15 @@ object CaptionEnginePool {
     private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var idleReleaseJob: Job? = null
     private var cached: OnDeviceCaptionEngine? = null
+
+    @Volatile
+    private var pausedForAssistantSpeech: Boolean = false
+
+    fun isPausedForAssistantSpeech(): Boolean = pausedForAssistantSpeech
+
+    fun setPausedForAssistantSpeech(paused: Boolean) {
+        pausedForAssistantSpeech = paused
+    }
 
     fun acquire(paths: AiCaptionModelPaths): OnDeviceCaptionEngine = synchronized(lock) {
         idleReleaseJob?.cancel()

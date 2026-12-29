@@ -7,6 +7,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -154,55 +155,59 @@ class LocalTtsManager private constructor(private val modelDir: File) {
     }
 
     suspend fun synthesizeToWav(text: String, speed: Float = 1.0f): Result<ByteArray> = withContext(ttsDispatcher) {
-        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE) }
         idleReleaseJob?.cancel()
-        runCatching {
-            val cleanText = text.trim()
-            if (cleanText.isEmpty()) throw IllegalArgumentException("Empty TTS text")
-            val paths = locatePaths() ?: throw IllegalStateException("Piper TTS model not downloaded")
-            val tts = ttsInstance ?: run {
-                val initStart = System.currentTimeMillis()
-                val cfg = OfflineTtsConfig(
-                    model = OfflineTtsModelConfig(
-                        vits = OfflineTtsVitsModelConfig(
-                            model = paths.modelFile.absolutePath,
-                            tokens = paths.tokensFile.absolutePath,
-                            dataDir = paths.espeakDataDir.absolutePath
-                        ),
-                        numThreads = 2,
-                        debug = false,
-                        provider = "cpu"
+        CaptionEnginePool.setPausedForAssistantSpeech(true)
+        try {
+            runCatching {
+                val cleanText = text.trim()
+                if (cleanText.isEmpty()) throw IllegalArgumentException("Empty TTS text")
+                val paths = locatePaths() ?: throw IllegalStateException("Piper TTS model not downloaded")
+                val tts = ttsInstance ?: run {
+                    val initStart = System.currentTimeMillis()
+                    val cfg = OfflineTtsConfig(
+                        model = OfflineTtsModelConfig(
+                            vits = OfflineTtsVitsModelConfig(
+                                model = paths.modelFile.absolutePath,
+                                tokens = paths.tokensFile.absolutePath,
+                                dataDir = paths.espeakDataDir.absolutePath
+                            ),
+                            numThreads = 3,
+                            debug = false,
+                            provider = "cpu"
+                        )
+                    )
+                    OfflineTts(assetManager = null, config = cfg).also { created ->
+                        ttsInstance = created
+                        val initMs = System.currentTimeMillis() - initStart
+                        Log.i(TAG, "OfflineTts ready (init=${initMs}ms, sampleRate=${created.sampleRate()})")
+                    }
+                }
+
+                val genStart = System.currentTimeMillis()
+                val generated = tts.generate(text = cleanText, sid = 0, speed = speed)
+                val genMs = (System.currentTimeMillis() - genStart).coerceAtLeast(1L)
+                lastSynthDurationMs = genMs
+                val sampleRate = generated.sampleRate.coerceAtLeast(8_000)
+                val samples = generated.samples
+                val audioSec = samples.size.toDouble() / sampleRate.toDouble()
+                val rtf = if (audioSec > 0.0) (genMs / 1000.0) / audioSec else 0.0
+                Log.i(
+                    TAG,
+                    String.format(
+                        Locale.US,
+                        "Synthesized %d chars -> %.2fs audio in %dms (RTF=%.2f)",
+                        cleanText.length,
+                        audioSec,
+                        genMs,
+                        rtf
                     )
                 )
-                OfflineTts(assetManager = null, config = cfg).also { created ->
-                    ttsInstance = created
-                    val initMs = System.currentTimeMillis() - initStart
-                    Log.i(TAG, "OfflineTts ready (init=${initMs}ms, sampleRate=${created.sampleRate()})")
-                }
+                val pcm = floatSamplesToPcm16(samples)
+                VoiceRecorder.encodeWav(pcm, sampleRate, 1, 16)
             }
-
-            val genStart = System.currentTimeMillis()
-            val generated = tts.generate(text = cleanText, sid = 0, speed = speed)
-            val genMs = (System.currentTimeMillis() - genStart).coerceAtLeast(1L)
-            lastSynthDurationMs = genMs
-            val sampleRate = generated.sampleRate.coerceAtLeast(8_000)
-            val samples = generated.samples
-            val audioSec = samples.size.toDouble() / sampleRate.toDouble()
-            val rtf = if (audioSec > 0.0) (genMs / 1000.0) / audioSec else 0.0
-            Log.i(
-                TAG,
-                String.format(
-                    Locale.US,
-                    "Synthesized %d chars -> %.2fs audio in %dms (RTF=%.2f)",
-                    cleanText.length,
-                    audioSec,
-                    genMs,
-                    rtf
-                )
-            )
-            val pcm = floatSamplesToPcm16(samples)
-            VoiceRecorder.encodeWav(pcm, sampleRate, 1, 16)
-        }.also {
+        } finally {
+            CaptionEnginePool.setPausedForAssistantSpeech(false)
             scheduleIdleRelease()
         }
     }

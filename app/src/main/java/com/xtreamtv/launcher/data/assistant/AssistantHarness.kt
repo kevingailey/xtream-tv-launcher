@@ -66,6 +66,7 @@ class AssistantHarness(
     private val json = Json { ignoreUnknownKeys = true }
     private val historyLock = Any()
     private val history = ArrayDeque<AssistantTurn>()
+    private val cachedToolsSchema: JsonArray by lazy { buildToolsSchema() }
 
     fun currentHistory(): List<AssistantTurn> = synchronized(historyLock) { history.toList() }
 
@@ -157,7 +158,7 @@ class AssistantHarness(
             }
         )
 
-        val tools = buildToolsSchema()
+        val tools = cachedToolsSchema
         val actions = mutableListOf<AssistantActionResult>()
         var finalReply: String? = null
 
@@ -184,10 +185,19 @@ class AssistantHarness(
             }
 
             conversation.add(choice.rawMessage)
+            val roundSummaries = mutableListOf<String>()
+            var allDirectActions = true
             for (tc in choice.toolCalls) {
                 val (toolOutput, actionSummary) = executeTool(tc)
                 if (actionSummary != null) {
                     actions.add(AssistantActionResult(tool = tc.name, summary = actionSummary))
+                    if (tc.name in DIRECT_ACTION_TOOLS) {
+                        roundSummaries.add(actionSummary)
+                    } else {
+                        allDirectActions = false
+                    }
+                } else {
+                    allDirectActions = false
                 }
                 conversation.add(
                     buildJsonObject {
@@ -196,6 +206,10 @@ class AssistantHarness(
                         put("content", toolOutput)
                     }
                 )
+            }
+            if (allDirectActions && roundSummaries.isNotEmpty()) {
+                finalReply = roundSummaries.joinToString(". ") { it.trimEnd('.') } + "."
+                break
             }
         }
 
@@ -209,23 +223,10 @@ class AssistantHarness(
             }
         }
 
-        val useLocalTts = synthesizeTts &&
-            settings.assistantTtsModel.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true) &&
-            onLocalTts != null
-        val useSystemTts = synthesizeTts &&
-            settings.assistantTtsModel.equals(SYSTEM_MODEL_ID, ignoreCase = true) &&
-            onSystemTts != null
-        val audioResult: Pair<ByteArray?, String> = when {
-            useLocalTts -> onLocalTts!!.invoke(replyText).getOrNull() to "audio/wav"
-            useSystemTts -> onSystemTts!!.invoke(replyText, settings.assistantTtsVoice).getOrNull() to "audio/wav"
-            synthesizeTts && settings.assistantTtsModel.isNotBlank() -> client.synthesizeSpeech(
-                baseUrl = baseUrl,
-                apiKey = apiKey,
-                model = settings.assistantTtsModel,
-                voice = settings.assistantTtsVoice,
-                text = replyText
-            ).getOrNull() to "audio/mpeg"
-            else -> null to "audio/mpeg"
+        val audioResult: Pair<ByteArray?, String> = if (synthesizeTts) {
+            synthesizeReplyAudio(replyText)
+        } else {
+            null to "audio/mpeg"
         }
 
         return AssistantReply(
@@ -235,6 +236,26 @@ class AssistantHarness(
             audioMp3 = audioResult.first,
             audioMimeType = audioResult.second
         )
+    }
+
+    suspend fun synthesizeReplyAudio(replyText: String): Pair<ByteArray?, String> {
+        val settings = settingsProvider()
+        val useLocalTts = settings.assistantTtsModel.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true) &&
+            onLocalTts != null
+        val useSystemTts = settings.assistantTtsModel.equals(SYSTEM_MODEL_ID, ignoreCase = true) &&
+            onSystemTts != null
+        return when {
+            useLocalTts -> onLocalTts!!.invoke(replyText).getOrNull() to "audio/wav"
+            useSystemTts -> onSystemTts!!.invoke(replyText, settings.assistantTtsVoice).getOrNull() to "audio/wav"
+            settings.assistantTtsModel.isNotBlank() -> client.synthesizeSpeech(
+                baseUrl = settings.assistantBaseUrl,
+                apiKey = settings.assistantApiKey,
+                model = settings.assistantTtsModel,
+                voice = settings.assistantTtsVoice,
+                text = replyText
+            ).getOrNull() to "audio/mpeg"
+            else -> null to "audio/mpeg"
+        }
     }
 
     private suspend fun executeTool(call: ChatToolCall): Pair<String, String?> {
@@ -269,7 +290,7 @@ class AssistantHarness(
                 val horizonMs = nowMs + hoursAhead * 3_600_000L
                 val allChannels = channelsProvider()
                 val candidates = pickGuideCandidates(allChannels, query)
-                val needHydration = candidates.filter { it.guidePrograms.isEmpty() }.take(12)
+                val needHydration = candidates.filter { it.guidePrograms.isEmpty() }.take(8)
                 val hydratedMap = if (needHydration.isNotEmpty()) {
                     hydrateChannels(needHydration).associateBy { it.streamId }
                 } else {
@@ -926,81 +947,76 @@ class AssistantHarness(
         val appNames = onListApps?.invoke().orEmpty().take(20).map { it.label }
         val shortcutNames = onListShortcuts?.invoke().orEmpty().take(25).map { it.name }
         val tvPeerNames = onListTvPeers?.invoke().orEmpty().filter { it.online }.take(10).map { it.hostName }
-        val appsLine = if (appNames.isNotEmpty()) "Installed apps: ${appNames.joinToString(", ")}." else ""
-        val shortcutsLine = if (shortcutNames.isNotEmpty()) "Saved deep-link shortcuts: ${shortcutNames.joinToString(", ")}." else ""
-        val peersLine = if (tvPeerNames.isNotEmpty()) "Other online TVs on tailnet: ${tvPeerNames.joinToString(", ")}." else ""
+        val appsLine = if (appNames.isNotEmpty()) "\nInstalled apps: ${appNames.joinToString(", ")}." else ""
+        val shortcutsLine = if (shortcutNames.isNotEmpty()) "\nSaved deep-link shortcuts: ${shortcutNames.joinToString(", ")}." else ""
+        val peersLine = if (tvPeerNames.isNotEmpty()) "\nOther online TVs on tailnet: ${tvPeerNames.joinToString(", ")}." else ""
         val customNote = settingsProvider().assistantCustomPrompt.trim()
         val customLine = if (customNote.isNotBlank()) "\nUser preferences: $customNote" else ""
-        return """
-            You are a concise, helpful living-room TV voice assistant inside an Android TV IPTV launcher.
-            Current local date/time: $nowStr (epochMs=$nowMs).
-            $playingLine
-            $appsLine
-            $shortcutsLine
-            $peersLine
-            Use the provided tools to change channels, jump back to the previous channel, check/toggle favorites, search the live TV guide or live sports scoreboards (pull detailed box score stats or quick 'catch me up' recaps for games and shows), search/resume movies and series, control playback/volume, restart live shows via Catch-Up, set a sleep timer, set/list/cancel show reminders, toggle or recall recent AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, open specific app deep links, or control other TVs on the tailnet.
-            Keep replies short (1-2 sentences) so they read and speak naturally on a TV.$customLine
-        """.trimIndent()
+        return "You are a concise living-room TV voice assistant inside an Android TV IPTV launcher. " +
+            "Use the provided tools to control channels, guide, reminders, sports scores/stats/recaps, VOD, playback/volume, sleep timer, AI captions, HDMI-CEC power, apps, deep links, shortcuts, and tailnet TVs. " +
+            "Keep replies short (1-2 sentences) for TV display and speech." +
+            customLine + appsLine + shortcutsLine +
+            "\n\nContext:\nLocal time: $nowStr\n$playingLine$peersLine"
     }
 
     private fun buildToolsSchema(): JsonArray = buildJsonArray {
         add(toolDef(
             name = "change_channel",
-            description = "Tune live TV to a channel by name or channel number.",
+            description = "Tune live TV by channel name or number.",
             properties = buildJsonObject {
-                put("query", propString("Channel name or number, e.g. 'CNN', 'ESPN', or '200'"))
+                put("query", propString("Channel name or number"))
             },
             required = listOf("query")
         ))
         add(toolDef(
             name = "search_guide",
-            description = "Search the TV guide for current and upcoming show times by show or channel name.",
+            description = "Search TV guide for current/upcoming show times.",
             properties = buildJsonObject {
-                put("query", propString("Show title, keyword, or channel name"))
-                put("hours_ahead", propInt("How many hours ahead to search (default 24, max 168)"))
+                put("query", propString("Show or channel keyword"))
+                put("hours_ahead", propInt("Hours ahead (default 24)"))
             },
             required = listOf("query")
         ))
         add(toolDef(
             name = "set_reminder",
-            description = "Schedule a TV reminder before an upcoming show starts. If start_time_ms is omitted or 0, look up the next matching airing from the guide.",
+            description = "Set reminder for an upcoming show.",
             properties = buildJsonObject {
-                put("channel_query", propString("Channel name or number"))
-                put("show_title", propString("Show title to remind about"))
-                put("start_time_ms", propInt("Optional start timestamp in epoch milliseconds"))
-                put("lead_minutes", propInt("Minutes before start time to alert (default 2)"))
+                put("channel_query", propString("Channel name/number"))
+                put("show_title", propString("Show title"))
+                put("start_time_ms", propInt("Optional epoch ms"))
+                put("lead_minutes", propInt("Minutes before start (default 2)"))
             },
             required = listOf("show_title")
         ))
         add(toolDef(
             name = "list_reminders",
-            description = "List all scheduled upcoming TV show reminders.",
+            description = "List upcoming show reminders.",
             properties = buildJsonObject {},
             required = emptyList()
         ))
         add(toolDef(
             name = "cancel_reminder",
-            description = "Cancel a scheduled TV show reminder by ID or show title.",
+            description = "Cancel a show reminder by ID or title.",
             properties = buildJsonObject {
                 put("reminder_id", propString("Reminder ID"))
-                put("show_title", propString("Show title keyword"))
+                put("show_title", propString("Show title"))
             },
             required = emptyList()
         ))
         add(toolDef(
             name = "toggle_ai_cc",
-            description = "Turn on-device AI closed captions on or off.",
+            description = "Toggle on-device AI captions.",
             properties = buildJsonObject {
                 put("enabled", buildJsonObject {
                     put("type", "boolean")
-                    put("description", "true to enable AI captions, false to disable")
+                    put("description", "true=on, false=off")
                 })
             },
             required = listOf("enabled")
         ))
         add(toolDef(
             name = "tv_power",
-            description = "Wake up, put to sleep, or toggle TV power over HDMI-CEC.",
+            description = "HDMI-CEC TV power control.",
             properties = buildJsonObject {
                 put("action", buildJsonObject {
                     put("type", "string")
@@ -1009,48 +1025,48 @@ class AssistantHarness(
                         add(kotlinx.serialization.json.JsonPrimitive("sleep"))
                         add(kotlinx.serialization.json.JsonPrimitive("toggle"))
                     })
-                    put("description", "wake to turn TV on, sleep to put TV in standby, or toggle")
+                    put("description", "Power action")
                 })
             },
             required = listOf("action")
         ))
         add(toolDef(
             name = "list_apps",
-            description = "List installed TV apps and saved deep-link shortcuts.",
+            description = "List installed apps and deep-link shortcuts.",
             properties = buildJsonObject {},
             required = emptyList()
         ))
         add(toolDef(
             name = "launch_app",
-            description = "Launch an installed TV app by name or package ID (e.g. 'Netflix', 'Disney+', 'HBO Max', 'Prime Video', 'Paramount+', 'MLB', 'Channels DVR', 'Hulu', 'ESPN', 'Plex').",
+            description = "Launch an installed TV app.",
             properties = buildJsonObject {
-                put("app", propString("App name or Android package ID"))
+                put("app", propString("App name or package ID"))
             },
             required = listOf("app")
         ))
         add(toolDef(
             name = "open_deep_link",
-            description = "Open a specific deep-link URI directly (e.g. netflix://..., channels://watch/channel/200, https://www.mlb.com/tv/g..., https://play.max.com/video/watch/...).",
+            description = "Open a deep-link URI.",
             properties = buildJsonObject {
-                put("uri", propString("Deep-link URI with scheme (https://, channels://, mlb://, plex://, etc.)"))
-                put("app_package", propString("Optional target app name or package ID"))
+                put("uri", propString("Deep-link URI"))
+                put("app_package", propString("Optional app/package"))
             },
             required = listOf("uri")
         ))
         add(toolDef(
             name = "run_shortcut",
-            description = "Run a built-in or user-saved deep-link shortcut by name or ID, passing an optional parameter (channel number, content ID, or search query).",
+            description = "Run a saved deep-link shortcut.",
             properties = buildJsonObject {
-                put("shortcut", propString("Shortcut name or ID (e.g. 'Channels DVR Channel', 'Netflix Search', 'MLB.tv Game', 'Paramount+ Live TV')"))
-                put("param", propString("Optional single parameter for {id}, {channel}, or {query} placeholders"))
+                put("shortcut", propString("Shortcut name or ID"))
+                put("param", propString("Optional parameter"))
             },
             required = listOf("shortcut")
         ))
         add(toolDef(
             name = "control_other_tv",
-            description = "Send a command to another Xtream TV stick on the Tailscale tailnet.",
+            description = "Control another Xtream TV on Tailscale.",
             properties = buildJsonObject {
-                put("tv", propString("Target TV hostname or DNS name (e.g. 'xtream-bedroom')"))
+                put("tv", propString("Target TV hostname"))
                 put("action", buildJsonObject {
                     put("type", "string")
                     put("enum", buildJsonArray {
@@ -1058,15 +1074,15 @@ class AssistantHarness(
                             add(kotlinx.serialization.json.JsonPrimitive(it))
                         }
                     })
-                    put("description", "Action to perform on the target TV")
+                    put("description", "Action")
                 })
-                put("arg", propString("Optional argument (channel ID for tune_channel, or prompt text for ask)"))
+                put("arg", propString("Optional argument"))
             },
             required = listOf("tv", "action")
         ))
         add(toolDef(
             name = "playback_control",
-            description = "Control current playback and TV volume (play/pause, rewind, fast forward, stop, mute, volume up/down).",
+            description = "Control playback or TV volume.",
             properties = buildJsonObject {
                 put("action", buildJsonObject {
                     put("type", "string")
@@ -1075,64 +1091,64 @@ class AssistantHarness(
                             add(kotlinx.serialization.json.JsonPrimitive(it))
                         }
                     })
-                    put("description", "Playback or volume action")
+                    put("description", "Action")
                 })
-                put("steps", propInt("Optional repeat count (1-5) for volume or seek"))
+                put("steps", propInt("Repeat count (1-5)"))
             },
             required = listOf("action")
         ))
         add(toolDef(
             name = "restart_show",
-            description = "Restart the currently airing live show from the beginning using Catch-Up.",
+            description = "Restart live show from start via Catch-Up.",
             properties = buildJsonObject {
-                put("channel", propString("Optional channel name/number; omit to restart the currently playing channel"))
+                put("channel", propString("Optional channel"))
             },
             required = emptyList()
         ))
         add(toolDef(
             name = "sleep_timer",
-            description = "Set, check, or cancel a TV sleep timer (turns off TV via HDMI-CEC when done).",
+            description = "Set, check, or cancel HDMI-CEC sleep timer.",
             properties = buildJsonObject {
                 put("action", buildJsonObject {
                     put("type", "string")
                     put("enum", buildJsonArray {
                         listOf("set", "status", "cancel").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
                     })
-                    put("description", "set, status, or cancel")
+                    put("description", "Action")
                 })
-                put("minutes", propInt("Minutes from now when action is 'set' (default 30)"))
+                put("minutes", propInt("Minutes from now"))
                 put("when_show_ends", buildJsonObject {
                     put("type", "boolean")
-                    put("description", "If true, sleep when the currently airing live show ends")
+                    put("description", "Sleep when show ends")
                 })
             },
             required = listOf("action")
         ))
         add(toolDef(
             name = "whats_on_favorites",
-            description = "List what is currently airing and up next on the user's pinned favorite channels.",
+            description = "Show what is on pinned favorite channels.",
             properties = buildJsonObject {},
             required = emptyList()
         ))
         add(toolDef(
             name = "previous_channel",
-            description = "Switch back to the previously watched live TV channel.",
+            description = "Switch to previous live channel.",
             properties = buildJsonObject {},
             required = emptyList()
         ))
         add(toolDef(
             name = "toggle_favorite",
-            description = "Add or remove a live channel from favorites (defaults to currently playing channel).",
+            description = "Favorite or unfavorite a live channel.",
             properties = buildJsonObject {
-                put("channel", propString("Optional channel name or number"))
+                put("channel", propString("Optional channel"))
             },
             required = emptyList()
         ))
         add(toolDef(
             name = "search_vod",
-            description = "Search movies, TV series, and Continue Watching items.",
+            description = "Search movies, series, and Continue Watching.",
             properties = buildJsonObject {
-                put("query", propString("Title or genre keyword"))
+                put("query", propString("Title or genre"))
                 put("kind", buildJsonObject {
                     put("type", "string")
                     put("enum", buildJsonArray {
@@ -1144,9 +1160,9 @@ class AssistantHarness(
         ))
         add(toolDef(
             name = "play_vod",
-            description = "Resume Continue Watching or play/open a movie or TV series by title or ID.",
+            description = "Resume or play a movie/series.",
             properties = buildJsonObject {
-                put("query", propString("Movie/series title or ID"))
+                put("query", propString("Title or ID"))
                 put("kind", buildJsonObject {
                     put("type", "string")
                     put("enum", buildJsonArray {
@@ -1155,48 +1171,48 @@ class AssistantHarness(
                 })
                 put("resume_latest", buildJsonObject {
                     put("type", "boolean")
-                    put("description", "Set true to immediately resume the most recent Continue Watching item")
+                    put("description", "Resume latest item")
                 })
             },
             required = emptyList()
         ))
         add(toolDef(
             name = "find_live_sports",
-            description = "Search live and upcoming NFL/NBA/MLB/NHL/college/soccer games, scores, broadcasts, and matching Xtream channels or streaming apps.",
+            description = "Find live/upcoming games, scores, and channels.",
             properties = buildJsonObject {
-                put("league", propString("League: all, nfl, nba, mlb, nhl, ncaaf, ncaab, mls, or epl"))
-                put("team", propString("Optional team name keyword"))
+                put("league", propString("all/nfl/nba/mlb/nhl/ncaaf/ncaab/mls/epl"))
+                put("team", propString("Optional team"))
                 put("live_only", buildJsonObject {
                     put("type", "boolean")
-                    put("description", "If true, only return games currently in progress")
+                    put("description", "Live only")
                 })
             },
             required = emptyList()
         ))
         add(toolDef(
             name = "what_did_they_say",
-            description = "Read the last 10-90 seconds of on-device AI closed caption transcript to answer what was just said on TV.",
+            description = "Read recent AI CC captions.",
             properties = buildJsonObject {
-                put("seconds", propInt("How many seconds back to look (default 60, max 90)"))
+                put("seconds", propInt("Lookback seconds (10-600)"))
             },
             required = emptyList()
         ))
         add(toolDef(
             name = "get_game_stats",
-            description = "Get live box score, period linescores, team stats, top player leaders, win probability, and recent plays for the currently playing sports game (omit arguments for the current TV stream) or a specified team/game.",
+            description = "Get live box score, stats, and plays for current or specified game.",
             properties = buildJsonObject {
-                put("query", propString("Optional team or matchup keyword; omit for the currently playing game"))
-                put("league", propString("Optional league (nfl, nba, mlb, nhl, ncaaf, ncaab, mls, epl)"))
-                put("event_id", propString("Optional ESPN event ID"))
+                put("query", propString("Optional team"))
+                put("league", propString("Optional league"))
+                put("event_id", propString("Optional event ID"))
             },
             required = emptyList()
         ))
         add(toolDef(
             name = "catch_me_up",
-            description = "Summarize what happened recently in the currently playing sports game or TV show/movie using live box score stats and recent AI CC captions.",
+            description = "Recap recent action in current game or show.",
             properties = buildJsonObject {
-                put("query", propString("Optional team name to recap a specific game; omit for what is currently playing"))
-                put("minutes", propInt("Lookback minutes for caption recap (default 5, max 10)"))
+                put("query", propString("Optional team"))
+                put("minutes", propInt("Lookback minutes (1-10)"))
             },
             required = emptyList()
         ))
@@ -1307,6 +1323,21 @@ class AssistantHarness(
     companion object {
         private const val MAX_HISTORY_TURNS = 8
         private const val MAX_TOOL_ROUNDS = 4
+        private val DIRECT_ACTION_TOOLS = setOf(
+            "change_channel",
+            "previous_channel",
+            "toggle_ai_cc",
+            "tv_power",
+            "playback_control",
+            "restart_show",
+            "toggle_favorite",
+            "launch_app",
+            "open_deep_link",
+            "run_shortcut",
+            "cancel_reminder",
+            "control_other_tv",
+            "play_vod"
+        )
 
         fun formatLocalTime(epochMs: Long): String {
             if (epochMs <= 0L) return "Unknown time"

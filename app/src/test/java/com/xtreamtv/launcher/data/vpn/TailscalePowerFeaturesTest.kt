@@ -96,12 +96,10 @@ class TailscalePowerFeaturesTest {
             server.enqueue(MockResponse().setBody("""
                 {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"p1","type":"function","function":{"name":"control_other_tv","arguments":"{\"tv\":\"xtream-bedroom\",\"action\":\"sleep\"}"}}]}}]}
             """.trimIndent()))
-            server.enqueue(MockResponse().setBody("""
-                {"choices":[{"message":{"role":"assistant","content":"Turned off the bedroom TV."}}]}
-            """.trimIndent()))
 
             val reply = harness.handleTextTurn("Turn off the bedroom TV", synthesizeTts = false)
-            assertEquals("Turned off the bedroom TV.", reply.reply)
+            assertEquals("Sent 'sleep' to xtream-bedroom.", reply.reply)
+            assertEquals(1, server.requestCount)
             assertEquals(Triple("xtream-bedroom", "sleep", ""), lastPeerCall)
             assertTrue(server.takeRequest().body.readUtf8().contains("xtream-bedroom"))
         } finally {

@@ -98,6 +98,9 @@ import com.xtreamtv.launcher.data.xtream.XtreamDemoDataProvider
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -154,7 +157,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         settingsProvider = { _uiState.value.settings },
         channelsProvider = { _uiState.value.liveChannels },
         hydrateChannels = { channels ->
-            channels.map { ch -> hydrateChannelEpg(ch, forceRefresh = false) }
+            coroutineScope {
+                val sem = Semaphore(4)
+                channels.map { ch ->
+                    async { sem.withPermit { hydrateChannelEpg(ch, forceRefresh = false) } }
+                }.awaitAll()
+            }
         },
         nowPlayingProvider = { buildNowPlaying(_uiState.value) },
         onTuneChannel = { ch ->
@@ -311,6 +319,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var reminderTickerJob: Job? = null
     private var sportsRefreshJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var assistantSpeakJob: Job? = null
     @Volatile
     private var sleepTimerEndsAtMs: Long? = null
     @Volatile
@@ -1063,6 +1072,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             cancelLivePreview()
             CaptionEnginePool.releaseAll()
             localTts.releaseRuntime()
+            LocalSttTranscriber.releaseWarm()
         } else {
             loadInstalledApps()
             refreshWifi(probePortal = false)
@@ -2444,6 +2454,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         cancelLivePreview()
         CaptionEnginePool.releaseAll()
         localTts.releaseRuntime()
+        LocalSttTranscriber.releaseWarm()
     }
 
     private suspend fun launchExternalAppForHarness(query: String): DeepLinkLaunchResult {
@@ -3103,6 +3114,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun closeAssistantOverlay() {
         if (voiceRecorder.isRecording) voiceRecorder.cancel()
         systemStt.cancel()
+        assistantSpeakJob?.cancel()
+        assistantSpeakJob = null
         assistantAudioPlayer.stop()
         _uiState.update {
             it.copy(
@@ -3220,6 +3233,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         speakOnTv: Boolean,
         returnAudio: Boolean
     ): AssistantReply {
+        assistantSpeakJob?.cancel()
+        assistantSpeakJob = null
+        assistantAudioPlayer.stop()
         _uiState.update {
             it.copy(
                 assistantState = it.assistantState.copy(
@@ -3229,8 +3245,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 )
             )
         }
-        val reply = assistantHarness.handleTextTurn(text, synthesizeTts = speakOnTv || returnAudio)
-        applyAssistantReply(reply, speakOnTv)
+        val reply = assistantHarness.handleTextTurn(text, synthesizeTts = returnAudio)
+        applyAssistantReply(reply, speakOnTv = speakOnTv)
         return reply
     }
 
@@ -3241,6 +3257,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         speakOnTv: Boolean,
         returnAudio: Boolean
     ): AssistantReply {
+        assistantSpeakJob?.cancel()
+        assistantSpeakJob = null
+        assistantAudioPlayer.stop()
         _uiState.update {
             it.copy(
                 assistantState = it.assistantState.copy(
@@ -3253,16 +3272,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             audioBytes = bytes,
             filename = filename,
             mimeType = mimeType,
-            synthesizeTts = speakOnTv || returnAudio
+            synthesizeTts = returnAudio
         )
-        applyAssistantReply(reply, speakOnTv)
+        applyAssistantReply(reply, speakOnTv = speakOnTv)
         return reply
     }
 
     private fun applyAssistantReply(reply: AssistantReply, speakOnTv: Boolean) {
+        val hasDirectAudio = speakOnTv && reply.audioMp3 != null
         val nextPhase = when {
             reply.error != null -> AssistantPhase.ERROR
-            speakOnTv && reply.audioMp3 != null -> AssistantPhase.SPEAKING
+            hasDirectAudio -> AssistantPhase.SPEAKING
             else -> AssistantPhase.IDLE
         }
         _uiState.update {
@@ -3277,7 +3297,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 )
             )
         }
-        if (speakOnTv && reply.audioMp3 != null) {
+        if (!speakOnTv || reply.error != null || reply.reply.isBlank()) return
+
+        if (reply.audioMp3 != null) {
             val ext = if (reply.audioMimeType == "audio/wav") "wav" else "mp3"
             assistantAudioPlayer.playAudio(reply.audioMp3, extension = ext) {
                 _uiState.update { s ->
@@ -3286,13 +3308,36 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     } else s
                 }
             }
-        } else if (speakOnTv &&
-            reply.error == null &&
-            _uiState.value.settings.assistantTtsModel.equals(SYSTEM_MODEL_ID, ignoreCase = true)
-        ) {
+            return
+        }
+
+        val ttsModel = _uiState.value.settings.assistantTtsModel
+        if (ttsModel.isBlank()) return
+
+        assistantSpeakJob?.cancel()
+        if (ttsModel.equals(SYSTEM_MODEL_ID, ignoreCase = true)) {
             val voice = _uiState.value.settings.assistantTtsVoice
-            viewModelScope.launch {
+            assistantSpeakJob = viewModelScope.launch {
+                _uiState.update { s ->
+                    s.copy(assistantState = s.assistantState.copy(phase = AssistantPhase.SPEAKING))
+                }
                 systemTts.speakDirect(reply.reply, voice) {
+                    _uiState.update { s ->
+                        if (s.assistantState.phase == AssistantPhase.SPEAKING) {
+                            s.copy(assistantState = s.assistantState.copy(phase = AssistantPhase.IDLE))
+                        } else s
+                    }
+                }
+            }
+        } else {
+            assistantSpeakJob = viewModelScope.launch {
+                val (audioBytes, mime) = assistantHarness.synthesizeReplyAudio(reply.reply)
+                if (audioBytes == null || audioBytes.isEmpty()) return@launch
+                _uiState.update { s ->
+                    s.copy(assistantState = s.assistantState.copy(phase = AssistantPhase.SPEAKING))
+                }
+                val ext = if (mime == "audio/wav") "wav" else "mp3"
+                assistantAudioPlayer.playAudio(audioBytes, extension = ext) {
                     _uiState.update { s ->
                         if (s.assistantState.phase == AssistantPhase.SPEAKING) {
                             s.copy(assistantState = s.assistantState.copy(phase = AssistantPhase.IDLE))
@@ -3533,8 +3578,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         sleepTimerJob?.cancel()
         voiceRecorder.cancel()
         systemStt.cancel()
+        assistantSpeakJob?.cancel()
+        assistantSpeakJob = null
         assistantAudioPlayer.stop()
         localTts.releaseRuntime()
+        LocalSttTranscriber.releaseWarm()
         systemTts.release()
         buttonRemapper.stop()
         if (networkCallbackRegistered) {

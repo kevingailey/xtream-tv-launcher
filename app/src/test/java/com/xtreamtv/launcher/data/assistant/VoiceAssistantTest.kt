@@ -115,22 +115,20 @@ class VoiceAssistantTest {
                 nowMsProvider = { nowMs }
             )
 
-            // Turn 1: change_channel
+            // Turn 1: change_channel short-circuits Round 2 (1 HTTP request)
             server.enqueue(MockResponse().setBody("""
                 {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"change_channel","arguments":"{\"query\":\"CNN\"}"}}]}}]}
             """.trimIndent()))
-            server.enqueue(MockResponse().setBody("""
-                {"choices":[{"message":{"role":"assistant","content":"Tuning to CNN."}}]}
-            """.trimIndent()))
 
             val r1 = harness.handleTextTurn("Put on CNN", synthesizeTts = false)
-            assertEquals("Tuning to CNN.", r1.reply)
+            assertEquals("Switched to CNN.", r1.reply)
+            assertEquals(1, server.requestCount)
             assertNotNull(tuned)
             assertEquals("266", tuned!!.streamId)
             assertEquals(1, harness.currentHistory().last().actions.size)
             assertEquals("change_channel", harness.currentHistory().last().actions.first().tool)
 
-            // Turn 2: search_guide + set_reminder
+            // Turn 2: search_guide + set_reminder (lookup tool still triggers Round 2)
             server.enqueue(MockResponse().setBody("""
                 {"choices":[{"message":{"role":"assistant","tool_calls":[
                   {"id":"c2","type":"function","function":{"name":"search_guide","arguments":"{\"query\":\"Monday Night\",\"hours_ahead\":12}"}},
@@ -143,21 +141,20 @@ class VoiceAssistantTest {
 
             val r2 = harness.handleTextTurn("Remind me about Monday Night Game on ESPN", synthesizeTts = false)
             assertEquals("I set a reminder for Monday Night Game on ESPN.", r2.reply)
+            assertEquals(3, server.requestCount)
             assertEquals(1, reminders.listActive(nowMs).size)
             val saved = reminders.listActive(nowMs).first()
             assertEquals("ESPN", saved.channelName)
             assertEquals(gameStartMs, saved.startTimeMs)
 
-            // Turn 3: cancel_reminder
+            // Turn 3: cancel_reminder short-circuits Round 2 (1 HTTP request)
             server.enqueue(MockResponse().setBody("""
                 {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c4","type":"function","function":{"name":"cancel_reminder","arguments":"{\"show_title\":\"Monday Night\"}"}}]}}]}
             """.trimIndent()))
-            server.enqueue(MockResponse().setBody("""
-                {"choices":[{"message":{"role":"assistant","content":"Cancelled that reminder."}}]}
-            """.trimIndent()))
 
             val r3 = harness.handleTextTurn("Cancel my Monday Night reminder", synthesizeTts = false)
-            assertEquals("Cancelled that reminder.", r3.reply)
+            assertEquals("Cancelled reminder for Monday Night Game.", r3.reply)
+            assertEquals(4, server.requestCount)
             assertTrue(reminders.listActive(nowMs).isEmpty())
         } finally {
             server.shutdown()
@@ -193,15 +190,55 @@ class VoiceAssistantTest {
             server.enqueue(MockResponse().setBody("""
                 {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"p1","type":"function","function":{"name":"tv_power","arguments":"{\"action\":\"sleep\"}"}}]}}]}
             """.trimIndent()))
-            server.enqueue(MockResponse().setBody("""
-                {"choices":[{"message":{"role":"assistant","content":"Turning off the TV now."}}]}
-            """.trimIndent()))
 
             val reply = harness.handleTextTurn("Turn off the TV", synthesizeTts = false)
             assertEquals("sleep", lastPowerAction)
-            assertEquals("Turning off the TV now.", reply.reply)
+            assertEquals("Put the TV to sleep.", reply.reply)
+            assertEquals(1, server.requestCount)
             assertEquals("tv_power", reply.actions.first().tool)
             assertEquals("Put the TV to sleep", reply.actions.first().summary)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `failed direct action falls through to round 2 and system prompt keeps static prefix cacheable`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/v1").toString().trimEnd('/')
+            val harness = AssistantHarness(
+                client = OpenAiAssistantClient(),
+                reminderStore = ShowReminderStore(storageFile = null),
+                settingsProvider = {
+                    LauncherSettings(
+                        assistantBaseUrl = base,
+                        assistantChatModel = "gpt-4o-mini",
+                        assistantTtsModel = ""
+                    )
+                },
+                channelsProvider = { emptyList() },
+                hydrateChannels = { it },
+                nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN", subtitle = "SportsCenter") },
+                onTuneChannel = {}
+            )
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"bad1","type":"function","function":{"name":"change_channel","arguments":"{\"query\":\"NONEXISTENT\"}"}}]}}]}
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","content":"I couldn't find that channel."}}]}
+            """.trimIndent()))
+
+            val reply = harness.handleTextTurn("Switch to NONEXISTENT", synthesizeTts = false)
+            assertEquals("I couldn't find that channel.", reply.reply)
+            assertEquals(2, server.requestCount)
+
+            val firstReqBody = server.takeRequest().body.readUtf8()
+            assertTrue("Prompt must not bust KV cache with epochMs", !firstReqBody.contains("epochMs="))
+            val staticIdx = firstReqBody.indexOf("concise living-room TV voice assistant")
+            val dynamicIdx = firstReqBody.indexOf("Local time:")
+            assertTrue("Static instructions must come before dynamic clock", staticIdx in 0 until dynamicIdx)
         } finally {
             server.shutdown()
         }
