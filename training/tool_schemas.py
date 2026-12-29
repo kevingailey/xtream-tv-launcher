@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -396,6 +397,193 @@ BASE_SYSTEM_PROMPT = (
     "Keep replies short (1-2 sentences) for TV display and speech."
 )
 
+LOCAL_BASE_SYSTEM_PROMPT = (
+    "You are a concise TV voice assistant inside an Android TV IPTV launcher. "
+    "Use the provided tools when needed. Reply in 1-2 short sentences for TV display and speech."
+)
+
+LOCAL_MAX_TOOLS = 14
+
+LOCAL_CORE_TOOLS: list[str] = [
+    "change_channel",
+    "playback_control",
+    "search_guide",
+    "find_live_sports",
+    "what_did_they_say",
+    "recall_history",
+]
+
+LOCAL_FALLBACK_EXTRA_TOOLS: list[str] = [
+    "launch_app",
+    "set_reminder",
+    "tv_intelligence",
+    "web_lookup",
+]
+
+LOCAL_TOOL_GROUPS: list[tuple[str, re.Pattern[str], list[str]]] = [
+    (
+        "channel_ops",
+        re.compile(
+            r"\b(previous|last\s+channel|go\s+back|flip\s+back|jump\s+back|what\s+i\s+was\s+watching|back\s+to\s+(?:the\s+)?last|favorite|favorites|fav|unfavorite|pin\s+channel|restart|start\s+over|from\s+the\s+start|beginning)\b",
+            re.IGNORECASE,
+        ),
+        ["previous_channel", "toggle_favorite", "whats_on_favorites", "restart_show"],
+    ),
+    (
+        "sports_deep",
+        re.compile(
+            r"\b(stat|stats|box\s*score|leader|leaders|passing|rushing|rebound|rebounds|win\s+prob|catch\s+me\s+up|recap|did\s+i\s+miss|what\s+happened|pin|unpin|score\s*bug|corner|scoreboard|game|games|score|scores|nfl|nba|mlb|nhl|ncaa|ncaaf|ncaab|ufc|f1|mls|soccer|football|basketball|baseball|hockey|quarter|inning|period|matchup|standings|close\s+game)\b",
+            re.IGNORECASE,
+        ),
+        ["get_game_stats", "catch_me_up", "pin_game_score"],
+    ),
+    (
+        "reminders_auto",
+        re.compile(
+            r"\b(remind|reminder|reminders|forget\s+reminding|alert|alerts|notify|notification|when\s+.+\s+starts|schedule|cron|every|automation|automations|heartbeat|watch\s+rule|close\s+game|commercial\s+end|within\s+\d+\s+points?|if\s+it'?s\s+(?:close|within)|sleep|sleep\s+timer|timer|shut\s+off\s+in|turn\s+off\s+in|minutes?|mins?|hours?)\b",
+            re.IGNORECASE,
+        ),
+        ["set_reminder", "list_reminders", "cancel_reminder", "watch_automation", "sleep_timer"],
+    ),
+    (
+        "vod_media",
+        re.compile(
+            r"\b(movie|movies|film|series|show\s+library|tv\s+shows?|search\s+shows?|do\s+we\s+have|episode|season|vod|on\s+demand|continue\s+watching|pick\s+up\s+where|left\s+off|put\s+on|resume|binge|recommend|for\s+you|tonight|curate|what\s+should\s+i\s+watch|x-?ray|who\s+is\s+that|actor|actress|cast|director|highlight|highlights|big\s+play|next\s+play|previous\s+play|moment|moments|bookmark|bookmarks|quote|jump\s+to|find\s+when|scene)\b",
+            re.IGNORECASE,
+        ),
+        ["search_vod", "play_vod", "tv_intelligence", "jump_to_moment"],
+    ),
+    (
+        "apps_links",
+        re.compile(
+            r"\b(apps?|open|launch|installed|netflix|hbo|max|prime\s+video|prime|paramount|disney|mlb\s+app|hulu|espn\+|youtube|plex|spotify|channels\s+dvr|deep\s*link|uri|url|shortcut|shortcuts|search\s+.+\s+(?:on|in)|play\s+.+\s+(?:on|in))\b",
+            re.IGNORECASE,
+        ),
+        ["list_apps", "launch_app", "play_in_app", "open_deep_link", "run_shortcut"],
+    ),
+    (
+        "player_tv",
+        re.compile(
+            r"\b(caption|captions|subtitles?|cc|ai\s+cc|power|wake|turn\s+off|turn\s+on|shut\s+down|hdmi|audio|sound|night\s+mode|smart\s+tv|2\.1|language|spanish|english|bedroom|living\s+room|basement|office|kitchen|den|other\s+tv|tailnet\s+tv|another\s+tv|screen\s+size|text\s+color)\b",
+            re.IGNORECASE,
+        ),
+        ["toggle_ai_cc", "tv_power", "player_settings", "control_other_tv"],
+    ),
+    (
+        "home_routines",
+        re.compile(
+            r"\b(routine|routines|bedtime|movie\s+night|game\s+day|game\s+night|news\s+brief|morning|mode|webhook|webhooks|lights?|lamp|hue|home\s+assistant|smart\s+home|dim|brighten|wi-?fi|tailscale|exit\s+node|diagnos\w*|buffer|buffering|lag|slow|ram|memory|free\s+memory|kill\s+background|connection\s+health|health\s+check|network|internet|speed|signal|rssi)\b",
+            re.IGNORECASE,
+        ),
+        ["run_routine", "call_webhook", "device_network"],
+    ),
+    (
+        "profile_web",
+        re.compile(
+            r"\b(soul|remember\s+that|remember\s+i'?m|not\s+into|my\s+favorite\s+teams?|favorite\s+teams?|my\s+favorite\s+leagues?|favorite\s+leagues?|my\s+team|my\s+league|i\s+like|i\s+hate|i\s+love|avoid|prefer|for\s+you\s+guidance|rerun|replay|weather|forecast|temperature|rain|snow|who\s+won|what\s+is|when\s+was|how\s+tall|how\s+many|define|wiki|wikipedia|fact|look\s*up)\b",
+            re.IGNORECASE,
+        ),
+        ["update_soul", "web_lookup"],
+    ),
+]
+
+LOCAL_TOOL_BOOST_KEYWORDS: dict[str, list[str]] = {
+    "previous_channel": ["previous", "last channel", "go back", "flip back"],
+    "toggle_favorite": ["favorite", "unfavorite", "fav", "pin channel", "add to fav", "remove from fav"],
+    "whats_on_favorites": ["on my favorite", "on favorite", "favorites", "favs"],
+    "restart_show": ["restart", "start over", "from the start", "beginning"],
+    "get_game_stats": ["stat", "box score", "leader", "passing", "rushing", "rebound", "win prob"],
+    "catch_me_up": ["catch me up", "recap", "did i miss", "what happened"],
+    "pin_game_score": ["pin", "unpin", "score bug", "corner"],
+    "set_reminder": ["remind", "reminder", "alert", "notify"],
+    "list_reminders": ["list", "what reminder", "my reminder", "show reminder", "upcoming reminder"],
+    "cancel_reminder": ["cancel", "delete", "remove", "clear"],
+    "watch_automation": ["cron", "automation", "heartbeat", "every", "schedule", "watch rule", "commercial end", "close game", "within", "points late"],
+    "sleep_timer": ["sleep", "timer", "shut off in", "turn off in"],
+    "search_vod": ["find", "search", "do we have", "tv shows", "search shows", "movie", "series", "continue watching", "list"],
+    "play_vod": ["play", "watch", "resume", "put on", "pick up where", "left off", "movie", "episode", "series"],
+    "tv_intelligence": ["recommend", "tonight", "curate", "for you", "what should i watch", "x-ray", "xray", "who is that", "actor", "cast"],
+    "jump_to_moment": ["highlight", "moment", "bookmark", "jump to", "find when", "quote", "big play"],
+    "list_apps": ["installed", "what apps", "list apps", "which apps"],
+    "launch_app": ["open", "launch", "start"],
+    "play_in_app": ["search", "play", "on ", "in "],
+    "open_deep_link": ["deep link", "uri", "url", "http", "://"],
+    "run_shortcut": ["shortcut"],
+    "toggle_ai_cc": ["caption", "subtitle", "cc", "subtitles"],
+    "tv_power": ["power", "wake", "turn off", "turn on", "shut down", "hdmi"],
+    "player_settings": ["audio", "sound", "night mode", "smart tv", "2.1", "language", "spanish", "english", "color", "position", "size", "native"],
+    "control_other_tv": ["bedroom", "living room", "basement", "office", "kitchen", "den", "other tv", "another tv", "tailnet tv"],
+    "run_routine": ["routine", "bedtime", "movie night", "game day", "game night", "news brief", "morning", "mode"],
+    "call_webhook": ["webhook", "light", "lamp", "hue", "dim", "brighten", "home assistant", "smart home"],
+    "device_network": ["wifi", "wi-fi", "tailscale", "exit node", "diagnos", "buffer", "lag", "slow", "ram", "memory", "kill background", "connection health", "network", "internet", "signal"],
+    "update_soul": ["soul", "remember that", "remember i'm", "not into", "favorite team", "favorite teams", "favorite league", "favorite leagues", "my team", "my league", "i like", "i hate", "i love", "avoid", "prefer", "guidance", "rerun", "replay"],
+    "web_lookup": ["weather", "forecast", "temperature", "rain", "snow", "who won", "what is", "when was", "how tall", "how many", "define", "wiki", "fact", "look up"],
+}
+
+
+def shortlist_local_tool_names(
+    user_text: str,
+    ensure_tools: list[str] | None = None,
+    max_tools: int = LOCAL_MAX_TOOLS,
+) -> set[str]:
+    """Mirror of LocalToolShortlister.selectToolNames() for zero-skew fine-tuning."""
+    text = (user_text or "").strip().lower()
+    selected: list[str] = []
+    seen: set[str] = set()
+
+    def add_unique(name: str) -> None:
+        if name in TOOLS_BY_NAME and name not in seen:
+            seen.add(name)
+            selected.append(name)
+
+    for name in LOCAL_CORE_TOOLS:
+        add_unique(name)
+    for name in ensure_tools or []:
+        add_unique(name)
+
+    matched: list[str] = []
+    matched_set: set[str] = set()
+    for _, pattern, group_tools in LOCAL_TOOL_GROUPS:
+        if pattern.search(text):
+            for t in group_tools:
+                if t not in seen and t not in matched_set:
+                    matched_set.add(t)
+                    matched.append(t)
+
+    if not matched:
+        for t in LOCAL_FALLBACK_EXTRA_TOOLS:
+            if t not in seen and t not in matched_set:
+                matched_set.add(t)
+                matched.append(t)
+
+    budget = max(0, max_tools - len(selected))
+    if len(matched) <= budget:
+        for t in matched:
+            add_unique(t)
+    else:
+        scored = []
+        for idx, name in enumerate(matched):
+            score = 0
+            for kw in LOCAL_TOOL_BOOST_KEYWORDS.get(name, []):
+                if kw in text:
+                    score += 3 if " " in kw else 2
+            scored.append((-score, idx, name))
+        scored.sort()
+        for _, _, name in scored[:budget]:
+            add_unique(name)
+
+    return seen
+
+
+def shortlist_local_tools(
+    user_text: str,
+    ensure_tools: list[str] | None = None,
+    max_tools: int = LOCAL_MAX_TOOLS,
+) -> list[dict[str, Any]]:
+    """Return compact local tool schemas in canonical TOOLS order."""
+    names = shortlist_local_tool_names(user_text, ensure_tools=ensure_tools, max_tools=max_tools)
+    return [t for t in TOOLS if t["function"]["name"] in names]
+
 
 def build_system_prompt(
     local_time: str = "Sat, Oct 24, 2026 7:42 PM",
@@ -409,23 +597,38 @@ def build_system_prompt(
     soul_digest: str | None = None,
     ambient_context: str | None = None,
     live_captions_tail: str | None = None,
+    compact_local: bool = False,
+    active_tools: set[str] | None = None,
 ) -> str:
     """Build a KV-cache-friendly system prompt matching AssistantHarness.buildSystemPrompt()."""
-    parts = [BASE_SYSTEM_PROMPT]
+    base = LOCAL_BASE_SYSTEM_PROMPT if compact_local else BASE_SYSTEM_PROMPT
+    include_apps = not compact_local or active_tools is None or bool(active_tools & {"launch_app", "play_in_app", "list_apps"})
+    include_shortcuts = not compact_local or active_tools is None or bool(active_tools & {"run_shortcut", "open_deep_link"})
+    include_routines = not compact_local or active_tools is None or "run_routine" in active_tools
+    include_webhooks = not compact_local or active_tools is None or "call_webhook" in active_tools
+    include_peers = not compact_local or active_tools is None or "control_other_tv" in active_tools
+
+    parts = [base]
     if soul_digest:
-        parts.append(f"\nViewer profile (SOUL.md):\n{soul_digest}")
+        s_txt = soul_digest[:259].rstrip() + "…" if (compact_local and len(soul_digest) > 260) else soul_digest
+        parts.append(f"\nViewer profile (SOUL.md):\n{s_txt}")
     if custom_note:
-        parts.append(f"\nUser preferences: {custom_note}")
-    if apps:
-        parts.append(f"\nInstalled apps: {', '.join(apps)}.")
-    if shortcuts:
-        parts.append(f"\nSaved deep-link shortcuts: {', '.join(shortcuts)}.")
-    if routines:
-        parts.append(f"\nSaved routines: {', '.join(routines)}.")
-    if webhooks:
-        parts.append(f"\nSaved webhooks: {', '.join(webhooks)}.")
+        c_txt = custom_note[:199].rstrip() + "…" if (compact_local and len(custom_note) > 200) else custom_note
+        parts.append(f"\nUser preferences: {c_txt}")
+    if include_apps and apps:
+        parts.append(f"\nInstalled apps: {', '.join(apps[:12] if compact_local else apps)}.")
+    if include_shortcuts and shortcuts:
+        parts.append(f"\nSaved deep-link shortcuts: {', '.join(shortcuts[:10] if compact_local else shortcuts)}.")
+    if include_routines and routines:
+        parts.append(f"\nSaved routines: {', '.join(routines[:8] if compact_local else routines)}.")
+    if include_webhooks and webhooks:
+        parts.append(f"\nSaved webhooks: {', '.join(webhooks[:8] if compact_local else webhooks)}.")
     ambient_line = f"\n{ambient_context}" if ambient_context else ""
-    cap_line = f"\nLive captions (last 25s): {live_captions_tail}" if live_captions_tail else ""
-    peer_line = f"\nOther online TVs on tailnet: {', '.join(peers)}." if peers else ""
+    if live_captions_tail:
+        tail = live_captions_tail[-100:].lstrip() if (compact_local and len(live_captions_tail) > 100) else live_captions_tail
+        cap_line = f"\nLive captions (last 25s): {tail}"
+    else:
+        cap_line = ""
+    peer_line = f"\nOther online TVs on tailnet: {', '.join(peers[:6] if compact_local else peers)}." if (include_peers and peers) else ""
     parts.append(f"\n\nContext:\nLocal time: {local_time}\n{playing_line}{ambient_line}{cap_line}{peer_line}")
     return "".join(parts)

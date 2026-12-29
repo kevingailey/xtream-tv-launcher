@@ -12,7 +12,11 @@ import random
 from pathlib import Path
 from typing import Any
 
-from tool_schemas import TOOLS, build_system_prompt
+from tool_schemas import (
+    TOOLS,
+    build_system_prompt,
+    shortlist_local_tools,
+)
 
 CHANNELS = [
     ("ESPN", "101"),
@@ -244,7 +248,7 @@ def _tc(idx: int, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _random_system_prompt(rng: random.Random) -> str:
+def _random_system_prompt(rng: random.Random, active_tools: set[str] | None = None) -> str:
     apps = rng.sample(APPS, k=rng.randint(5, 8))
     shortcuts = [name for _, name in rng.sample(SHORTCUTS, k=rng.randint(2, 4))]
     routines = [name for _, name in rng.sample(ROUTINES, k=rng.randint(3, 5))]
@@ -286,6 +290,8 @@ def _random_system_prompt(rng: random.Random) -> str:
         soul_digest=soul_digest,
         ambient_context=ambient_ctx,
         live_captions_tail=live_tail,
+        compact_local=True,
+        active_tools=active_tools,
     )
 
 
@@ -293,10 +299,18 @@ def _make_record(
     messages: list[dict[str, Any]],
     category: str,
     expected_tools: list[str],
+    rng: random.Random | None = None,
 ) -> dict[str, Any]:
+    user_text = next((m["content"] for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)), "")
+    row_tools = shortlist_local_tools(user_text, ensure_tools=expected_tools, max_tools=14)
+    active_names = {t["function"]["name"] for t in row_tools}
+    # Rebuild system prompt conditionally matching active shortlisted tools when rng is available
+    rewritten_msgs = list(messages)
+    if rng is not None and rewritten_msgs and rewritten_msgs[0].get("role") == "system":
+        rewritten_msgs[0] = {"role": "system", "content": _random_system_prompt(rng, active_tools=active_names)}
     return {
-        "messages": messages,
-        "tools": TOOLS,
+        "messages": rewritten_msgs,
+        "tools": row_tools,
         "meta": {
             "category": category,
             "expected_tools": expected_tools,
@@ -1097,7 +1111,7 @@ def _gen_single_tool(rng: random.Random, tool_name: str) -> dict[str, Any]:
         {"role": "user", "content": user},
         {"role": "assistant", "content": "", "tool_calls": [_tc(0, tool_name, args)]},
     ]
-    return _make_record(messages, category="single_tool", expected_tools=[tool_name])
+    return _make_record(messages, category="single_tool", expected_tools=[tool_name], rng=rng)
 
 
 def _gen_round2_reply(rng: random.Random) -> dict[str, Any]:
@@ -1291,7 +1305,7 @@ def _gen_round2_reply(rng: random.Random) -> dict[str, Any]:
         {"role": "tool", "tool_call_id": "call_0", "content": json.dumps(tool_out, separators=(",", ":"))},
         {"role": "assistant", "content": reply},
     ]
-    return _make_record(messages, category="round2_reply", expected_tools=[kind])
+    return _make_record(messages, category="round2_reply", expected_tools=[kind], rng=rng)
 
 
 def _gen_multi_tool(rng: random.Random) -> dict[str, Any]:
@@ -1340,7 +1354,7 @@ def _gen_multi_tool(rng: random.Random) -> dict[str, Any]:
         {"role": "assistant", "content": "", "tool_calls": calls},
     ]
     expected = [c["function"]["name"] for c in calls]
-    return _make_record(messages, category="multi_tool", expected_tools=expected)
+    return _make_record(messages, category="multi_tool", expected_tools=expected, rng=rng)
 
 
 NO_TOOL_EXAMPLES = [
@@ -1370,7 +1384,7 @@ def _gen_no_tool(rng: random.Random) -> dict[str, Any]:
         {"role": "user", "content": _maybe_asr_style(rng, user)},
         {"role": "assistant", "content": reply},
     ]
-    return _make_record(messages, category="no_tool", expected_tools=[])
+    return _make_record(messages, category="no_tool", expected_tools=[], rng=rng)
 
 
 def generate_split(rng: random.Random, count: int) -> list[dict[str, Any]]:
@@ -1429,10 +1443,24 @@ def main() -> None:
     print(f"Generated train={len(train)}, val={len(val)}, test={len(test)} in {args.out_dir}")
     for split_name, rows in (("train", train), ("val", val), ("test", test)):
         counts: dict[str, int] = {}
+        char_lens: list[int] = []
+        tool_counts: list[int] = []
         for r in rows:
             cat = r["meta"]["category"]
             counts[cat] = counts.get(cat, 0) + 1
-        print(f"  {split_name}: {counts}")
+            t_chars = len(json.dumps(r["tools"], separators=(",", ":")))
+            m_chars = len(json.dumps(r["messages"], separators=(",", ":")))
+            char_lens.append(t_chars + m_chars)
+            tool_counts.append(len(r["tools"]))
+        char_lens.sort()
+        n = len(char_lens)
+        med = char_lens[n // 2]
+        p95 = char_lens[min(n - 1, int(n * 0.95))]
+        print(
+            f"  {split_name}: {counts} | tools={min(tool_counts)}-{max(tool_counts)} "
+            f"| chars min={char_lens[0]} med={med} p95={p95} max={char_lens[-1]} "
+            f"(~tok med={med // 3.4:.0f} p95={p95 // 3.4:.0f} max={char_lens[-1] // 3.4:.0f})"
+        )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,289 @@
+package com.xtreamtv.launcher.data.assistant
+
+import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
+import com.xtreamtv.launcher.data.harness.LiveSportsGame
+import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
+import com.xtreamtv.launcher.data.harness.TvRoutine
+import com.xtreamtv.launcher.data.harness.TvWebhook
+import com.xtreamtv.launcher.data.model.EpgProgram
+import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.LiveChannel
+import com.xtreamtv.launcher.data.model.TailscaleTvPeer
+import com.xtreamtv.launcher.data.model.TvAppInfo
+import com.xtreamtv.launcher.data.web.RemoteNowPlaying
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LocalContextBudgetTest {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun `LocalToolShortlister covers all 36 tools within MAX_LOCAL_TOOLS 14`() {
+        val cases = mapOf(
+            "change_channel" to "put on ESPN",
+            "playback_control" to "mute the TV",
+            "search_guide" to "when is Jeopardy on tonight",
+            "find_live_sports" to "what's the Celtics score",
+            "what_did_they_say" to "what did they just say",
+            "recall_history" to "what channel was I watching earlier",
+            "previous_channel" to "go back to the last channel",
+            "toggle_favorite" to "add ESPN to favorites",
+            "whats_on_favorites" to "what's on my favorites",
+            "restart_show" to "restart this show from the start",
+            "get_game_stats" to "box score and passing leaders for Chiefs",
+            "catch_me_up" to "catch me up on what happened",
+            "pin_game_score" to "pin the Nuggets game score to the corner",
+            "set_reminder" to "remind me when Sunday Night Football starts",
+            "list_reminders" to "what reminders do I have",
+            "cancel_reminder" to "forget reminding me about South Park",
+            "watch_automation" to "switch to the Celtics game if it's within 3 points late",
+            "sleep_timer" to "sleep when the game finishes",
+            "search_vod" to "do we have Blade Runner 2049",
+            "play_vod" to "put on True Detective",
+            "tv_intelligence" to "recommend something to watch tonight",
+            "jump_to_moment" to "previous big play",
+            "list_apps" to "what apps are installed",
+            "launch_app" to "open Netflix",
+            "play_in_app" to "search Dune on HBO Max",
+            "open_deep_link" to "open deep link channels://tv/101",
+            "run_shortcut" to "run shortcut MLB Live Game",
+            "toggle_ai_cc" to "turn on AI subtitles",
+            "tv_power" to "wake the TV with hdmi",
+            "player_settings" to "switch audio to night mode",
+            "control_other_tv" to "turn off the bedroom tv",
+            "run_routine" to "start News Brief mode",
+            "call_webhook" to "dim the living room lights webhook",
+            "device_network" to "kill background apps and check connection health",
+            "update_soul" to "add NCAAF to my favorite leagues",
+            "web_lookup" to "what's the weather in Denver"
+        )
+        assertEquals(36, cases.size)
+        for ((expectedTool, utterance) in cases) {
+            val selected = LocalToolShortlister.selectToolNames(utterance)
+            assertTrue("Expected <= 14 tools for '$utterance', got ${selected.size}: $selected", selected.size <= LocalToolShortlister.MAX_LOCAL_TOOLS)
+            assertTrue("Expected '$expectedTool' in shortlist for '$utterance', got $selected", expectedTool in selected)
+        }
+    }
+
+    @Test
+    fun `AssistantHarness shortlists local tools omits irrelevant static lists and keeps cloud at 36 tools`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/v1").toString().trimEnd('/')
+            var seenLocalToolCount = -1
+            var seenLocalSys = ""
+
+            val apps = (1..18).map { TvAppInfo("com.app.$it", "App$it", true) }
+            val shortcuts = (1..15).map { DeepLinkShortcut("s$it", "Shortcut$it", uriTemplate = "app://s$it") }
+            val routines = (1..10).map { TvRoutine("r$it", "Routine$it", steps = emptyList()) }
+            val webhooks = (1..10).map { TvWebhook("w$it", "Hook$it", url = "http://127.0.0.1/h$it") }
+            val peers = (1..8).map { TailscaleTvPeer("p$it", "peer-$it", ip = "100.64.0.$it", online = true, webUrl = "http://100.64.0.$it:8765") }
+
+            val localHarness = AssistantHarness(
+                client = OpenAiAssistantClient(),
+                reminderStore = ShowReminderStore(null),
+                settingsProvider = {
+                    LauncherSettings(assistantBaseUrl = base, assistantChatModel = LocalLlmManager.LOCAL_MODEL_ID, assistantTtsModel = "")
+                },
+                channelsProvider = { emptyList() },
+                hydrateChannels = { it },
+                nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN") },
+                onTuneChannel = {},
+                onListApps = { apps },
+                onListShortcuts = { shortcuts },
+                onListRoutines = { routines },
+                onListWebhooks = { webhooks },
+                onListTvPeers = { peers },
+                onLocalChatCompletion = { messages, tools ->
+                    seenLocalToolCount = tools.size
+                    seenLocalSys = messages[0].jsonObject["content"]!!.jsonPrimitive.content
+                    Result.success(ChatCompletionChoice("It's tied 21-21.", emptyList(), buildJsonObject { put("role", "assistant") }))
+                },
+                enableLocalFastPath = false
+            )
+
+            // Sports query: should shortlist <=14 tools AND omit apps/shortcuts/routines/webhooks/peers
+            localHarness.handleTextTurn("what's the score?", synthesizeTts = false)
+            assertTrue("Expected <=14 local tools, got $seenLocalToolCount", seenLocalToolCount in 6..14)
+            assertFalse(seenLocalSys.contains("Installed apps:"))
+            assertFalse(seenLocalSys.contains("Saved deep-link shortcuts:"))
+            assertFalse(seenLocalSys.contains("Saved routines:"))
+            assertFalse(seenLocalSys.contains("Saved webhooks:"))
+            assertFalse(seenLocalSys.contains("Other online TVs on tailnet:"))
+
+            // App launch query: should include Installed apps (capped at 12)
+            localHarness.handleTextTurn("open Netflix", synthesizeTts = false)
+            assertTrue("Expected Installed apps line for app query", seenLocalSys.contains("Installed apps:"))
+            assertFalse("Expected local apps list capped at 12", seenLocalSys.contains("App15"))
+
+            // Cloud mode keeps all 36 tools + static lists
+            val cloudHarness = AssistantHarness(
+                client = OpenAiAssistantClient(),
+                reminderStore = ShowReminderStore(null),
+                settingsProvider = {
+                    LauncherSettings(assistantBaseUrl = base, assistantChatModel = "gpt-4o-mini", assistantTtsModel = "")
+                },
+                channelsProvider = { emptyList() },
+                hydrateChannels = { it },
+                nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN") },
+                onTuneChannel = {},
+                onListApps = { apps },
+                onListShortcuts = { shortcuts },
+                enableLocalFastPath = false
+            )
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"Done."}}]}"""))
+            cloudHarness.handleTextTurn("what's the score?", synthesizeTts = false)
+            val req = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals(36, req["tools"]!!.jsonArray.size)
+            assertTrue(req["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content.contains("Installed apps:"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `AssistantHarness compacts local tool outputs enforces 2 rounds and caps local history`() = runTest {
+        val now = 1_700_000_000_000L
+        val channels = (1..20).map { i ->
+            LiveChannel(
+                streamId = "s$i",
+                number = "$i",
+                name = "Sports Channel $i",
+                guidePrograms = listOf(
+                    EpgProgram(
+                        id = "p$i",
+                        title = "Championship Showdown Part $i With A Very Long Title",
+                        description = "Detailed program description ".repeat(10),
+                        startTimeMs = now + i * 60_000L,
+                        endTimeMs = now + (i + 60) * 60_000L
+                    )
+                )
+            )
+        }
+        val games = (1..12).map { i ->
+            SportsMatchSuggestion(
+                game = LiveSportsGame("NFL", "g$i", "T$i @ H$i", "Team $i at Home $i", "in", "Q4 1:00", "Home$i", "21", "Away$i", "17", listOf("CBS", "FOX")),
+                matchedChannels = listOf("s$i" to "Sports Channel $i"),
+                suggestedApps = listOf("Paramount+", "NFL")
+            )
+        }
+        val apps = (1..30).map { TvAppInfo("com.very.long.package.name.app$it", "App$it", true) }
+        val shortcuts = (1..25).map { DeepLinkShortcut("sc$it", "Shortcut$it", description = "Desc".repeat(20), uriTemplate = "app://deep/$it") }
+
+        var roundsSeen = 0
+        val capturedToolOutputs = mutableListOf<String>()
+        var capturedHistoryCount = -1
+        var capturedFirstHistLen = 0
+
+        val harness = AssistantHarness(
+            client = OpenAiAssistantClient(),
+            reminderStore = ShowReminderStore(null),
+            settingsProvider = { LauncherSettings(assistantChatModel = LocalLlmManager.LOCAL_MODEL_ID, assistantTtsModel = "") },
+            channelsProvider = { channels },
+            hydrateChannels = { it },
+            nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN") },
+            onTuneChannel = {},
+            onListApps = { apps },
+            onListShortcuts = { shortcuts },
+            onFindLiveSports = { _, _, _ -> games },
+            onRecallHistory = { _, _, _ ->
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("count", 15)
+                    put("hits", JsonArray((1..15).map { idx ->
+                        buildJsonObject {
+                            put("channelName", "ESPN $idx")
+                            put("text", "Very long transcript line repeated ".repeat(8))
+                        }
+                    }))
+                })
+            },
+            nowMsProvider = { now },
+            onLocalChatCompletion = { messages, _ ->
+                roundsSeen++
+                messages.filter { it.jsonObject["role"]?.jsonPrimitive?.content == "tool" }.forEach {
+                    capturedToolOutputs.add(it.jsonObject["content"]!!.jsonPrimitive.content)
+                }
+                if (roundsSeen == 1 && messages.size > 2) {
+                    capturedHistoryCount = messages.size - 2 // minus system & current user
+                    capturedFirstHistLen = messages[1].jsonObject["content"]!!.jsonPrimitive.content.length
+                }
+                if (roundsSeen == 1) {
+                    Result.success(
+                        ChatCompletionChoice(
+                            content = null,
+                            toolCalls = listOf(
+                                ChatToolCall("c1", "search_guide", """{"query":"Showdown"}"""),
+                                ChatToolCall("c2", "find_live_sports", """{"league":"nfl"}"""),
+                                ChatToolCall("c3", "list_apps", """{}"""),
+                                ChatToolCall("c4", "recall_history", """{"kind":"quote","query":"line"}""")
+                            ),
+                            rawMessage = buildJsonObject {
+                                put("role", "assistant")
+                                put("content", "")
+                                put("tool_calls", JsonArray(emptyList()))
+                            }
+                        )
+                    )
+                } else {
+                    // Attempt another tool call on round 2 — loop MUST stop at MAX_LOCAL_TOOL_ROUNDS = 2
+                    Result.success(
+                        ChatCompletionChoice(
+                            content = null,
+                            toolCalls = listOf(ChatToolCall("c5", "search_guide", """{"query":"Again"}""")),
+                            rawMessage = buildJsonObject {
+                                put("role", "assistant")
+                                put("content", "")
+                            }
+                        )
+                    )
+                }
+            },
+            enableLocalFastPath = false
+        )
+
+        harness.handleTextTurn("what apps are installed and show me sports guide and recall line", synthesizeTts = false)
+        assertEquals("Local mode must stop at MAX_LOCAL_TOOL_ROUNDS = 2", 2, roundsSeen)
+        assertTrue("Expected 4 tool outputs captured", capturedToolOutputs.size >= 4)
+        for (out in capturedToolOutputs) {
+            assertTrue("Expected tool output <= 1100 chars, got ${out.length}: ${out.take(120)}", out.length <= AssistantHarness.MAX_LOCAL_TOOL_OUTPUT_CHARS)
+            assertTrue("Expected valid JSON tool output", runCatching { json.parseToJsonElement(out).jsonObject }.isSuccess)
+        }
+        assertTrue("list_apps local output should use compact appNames", capturedToolOutputs.any { it.contains("appNames") && !it.contains("com.very.long.package") })
+
+        // Verify local history cap (2 turns max, each <= 160 chars) & pre-flight context guard
+        roundsSeen = 0
+        val conv = mutableListOf<JsonObject>(
+            buildJsonObject {
+                put("role", "system")
+                put("content", "System prompt\nRecent: A → B → C\nLive captions (last 25s): " + "blah ".repeat(40))
+            },
+            buildJsonObject { put("role", "user"); put("content", "older question " + "x".repeat(300)) },
+            buildJsonObject { put("role", "assistant"); put("content", "older answer " + "y".repeat(300)) },
+            buildJsonObject { put("role", "user"); put("content", "current question") },
+            buildJsonObject { put("role", "tool"); put("tool_call_id", "t1"); put("content", """{"ok":true,"summary":"${"z".repeat(1000)}"}""") }
+        )
+        harness.enforceLocalContextBudget(conv, JsonArray(emptyList()), hasImage = true, maxContextTokens = 650)
+        assertTrue("Current user message must be preserved", conv.any { it["content"]?.jsonPrimitive?.content == "current question" })
+        assertFalse("Old history should be dropped under tight budget", conv.any { it["content"]?.jsonPrimitive?.content?.startsWith("older question") == true })
+        assertFalse("Live captions tail should be stripped under tight budget", conv[0]["content"]!!.jsonPrimitive.content.contains("Live captions (last 25s):"))
+        val trimmedTool = conv.first { it["role"]?.jsonPrimitive?.content == "tool" }["content"]!!.jsonPrimitive.content
+        assertTrue("Tool content should be tightened <= 550 chars under tight budget (got ${trimmedTool.length})", trimmedTool.length <= 550)
+        assertEquals(6144, LocalLlmManager.CONTEXT_SIZE)
+    }
+}

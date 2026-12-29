@@ -3,11 +3,11 @@
 Fine-tune **Liquid AI `LFM2.5-VL-450M`** (default — tool calling + frozen SigLIP2 screen/OCR vision), **`LFM2.5-350M`** (text-only), or **`LFM2-700M`** on the exact **36 harness tools (v2)** in `AssistantHarness.kt`.
 
 ## Files
-- `tool_schemas.py` — Exact 36 tool JSON schemas & KV-cache-friendly system prompt mirroring `AssistantHarness.kt` (including `SOUL.md` digest, Layer-2 ambient footer, and ambient live captions tail).
-- `generate_dataset.py` — Zero-dependency deterministic dataset generator (single-turn tools, Round-2 spoken replies, multi-tool commands, and no-tool/clarification examples).
+- `tool_schemas.py` — Exact 36 tool JSON schemas, deterministic local 10–14 tool shortlister (`shortlist_local_tools`, mirroring `LocalToolShortlister.kt`), and KV-cache-friendly system prompt (including conditional static list injection, `SOUL.md` digest, Layer-2 ambient footer, and live captions tail).
+- `generate_dataset.py` — Zero-dependency deterministic dataset generator producing shortlisted 10–14 tool rows matching on-device inference (single-turn tools, Round-2 compact spoken replies, multi-tool commands, and no-tool/clarification examples).
 - `eval_harness.py` — Evaluator supporting both OpenAI `tool_calls` and raw LFM2 `<|tool_call_start|>[...]<|tool_call_end|>` / `<tool_call>{...}</tool_call>` output.
-- `validate_training_suite.py` — Asserts 36/36 parity with `AssistantHarness.kt` and validates notebook JSON.
-- `finetune_lfm2_colab.ipynb` — Turnkey Google Colab notebook (T4 / L4 / A100) using Unsloth + TRL `SFTTrainer` + GGUF export.
+- `validate_training_suite.py` — Asserts 36/36 parity with `AssistantHarness.kt`, `LOCAL_CORE_TOOLS` parity with `LocalToolShortlister.kt`, zero-hint shortlist recall (`>= 98%`) on `test.jsonl`, and valid notebook JSON.
+- `finetune_lfm2_colab.ipynb` — Turnkey Google Colab notebook (T4 / L4 / A100) using `MAX_SEQ_LEN = 2560` (zero truncation for shortlisted Round-1/Round-2 rows; runtime `-c 6144` safety headroom on device), exact tokenizer length audit, and GGUF export.
 
 ## Quick Local Check
 ```bash

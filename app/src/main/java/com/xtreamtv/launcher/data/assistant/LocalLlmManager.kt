@@ -690,7 +690,7 @@ class LocalLlmManager private constructor(
         private const val APPROX_FALLBACK_BYTES = 240L * 1024L * 1024L
         private const val STARTUP_TIMEOUT_MS = 35_000L
         private const val IDLE_RELEASE_MS = 90_000L
-        private const val CONTEXT_SIZE = 4096
+        internal const val CONTEXT_SIZE = 6144
         private const val INFERENCE_THREADS = 3
         private const val BATCH_THREADS = 4
         private const val BATCH_SIZE = 256

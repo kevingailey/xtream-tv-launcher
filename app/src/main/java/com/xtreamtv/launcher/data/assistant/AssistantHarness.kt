@@ -253,20 +253,38 @@ class AssistantHarness(
             }
         }
 
+        val activeToolNames: Set<String>? = if (useLocalLlm) {
+            LocalToolShortlister.selectToolNames(cleanInput)
+        } else {
+            null
+        }
         val conversation = mutableListOf<JsonObject>()
         conversation.add(
             buildJsonObject {
                 put("role", "system")
-                put("content", buildSystemPrompt(nowMs, nowPlaying, useLocalLlm = useLocalLlm))
+                put(
+                    "content",
+                    buildSystemPrompt(
+                        nowMs = nowMs,
+                        nowPlaying = nowPlaying,
+                        useLocalLlm = useLocalLlm,
+                        activeToolNames = activeToolNames
+                    )
+                )
             }
         )
         synchronized(historyLock) {
             val maxHist = if (useLocalLlm) LOCAL_HISTORY_TURNS else MAX_HISTORY_TURNS
             history.takeLast(maxHist).forEach { turn ->
+                val text = if (useLocalLlm && turn.text.length > LOCAL_HISTORY_TURN_MAX_CHARS) {
+                    turn.text.take(LOCAL_HISTORY_TURN_MAX_CHARS - 1).trimEnd() + "…"
+                } else {
+                    turn.text
+                }
                 conversation.add(
                     buildJsonObject {
                         put("role", turn.role)
-                        put("content", turn.text)
+                        put("content", text)
                     }
                 )
             }
@@ -301,14 +319,19 @@ class AssistantHarness(
             OpenAiAssistantClient.buildUserMessage(userPromptText, attachedFrameUrls, detail = "low")
         )
 
-        val tools = cachedToolsSchema
+        val tools = if (useLocalLlm && activeToolNames != null) {
+            LocalToolShortlister.filterToolsSchema(cachedToolsSchema, activeToolNames)
+        } else {
+            cachedToolsSchema
+        }
+        val maxRounds = if (useLocalLlm) MAX_LOCAL_TOOL_ROUNDS else MAX_TOOL_ROUNDS
         val actions = mutableListOf<AssistantActionResult>()
         val recordedCalls = mutableListOf<RecordedToolCall>()
         var finalReply: String? = null
         var activeModel = effectiveChatModel
         var triedVisionFallback = false
 
-        for (round in 0 until MAX_TOOL_ROUNDS) {
+        for (round in 0 until maxRounds) {
             var result = if (useLocalLlm) {
                 val localHandler = onLocalChatCompletion
                 if (localHandler == null) {
@@ -316,6 +339,12 @@ class AssistantHarness(
                         IllegalStateException("On-device LLM is not configured. Download LFM2-350M in Settings → Voice Assistant.")
                     )
                 } else {
+                    enforceLocalContextBudget(
+                        conversation = conversation,
+                        tools = tools,
+                        hasImage = attachedFrameUrls.isNotEmpty(),
+                        maxContextTokens = LocalLlmManager.CONTEXT_SIZE
+                    )
                     localHandler.invoke(JsonArray(conversation), tools)
                 }
             } else {
@@ -363,7 +392,12 @@ class AssistantHarness(
             var allDirectActions = true
             for (tc in choice.toolCalls) {
                 recordedCalls.add(RecordedToolCall(tc.name, tc.argumentsJson))
-                val (toolOutput, actionSummary) = executeTool(tc, useLocalLlm = useLocalLlm)
+                val (rawToolOutput, actionSummary) = executeTool(tc, useLocalLlm = useLocalLlm)
+                val toolOutput = if (useLocalLlm) {
+                    compactLocalToolOutput(rawToolOutput, MAX_LOCAL_TOOL_OUTPUT_CHARS)
+                } else {
+                    rawToolOutput
+                }
                 if (actionSummary != null) {
                     actions.add(AssistantActionResult(tool = tc.name, summary = actionSummary))
                     if (tc.name in DIRECT_ACTION_TOOLS) {
@@ -508,12 +542,15 @@ class AssistantHarness(
                             val minsUntil = ((prog.startTimeMs - nowMs) / 60_000L).coerceAtLeast(0L)
                             hits.add(
                                 buildJsonObject {
-                                    put("streamId", ch.streamId)
+                                    if (!useLocalLlm) put("streamId", ch.streamId)
                                     put("channelName", ch.name)
                                     put("channelNumber", ch.number)
                                     put("title", prog.title)
-                                    put("description", prog.description.take(120))
-                                    put("startTimeMs", prog.startTimeMs)
+                                    val descLimit = if (useLocalLlm) 60 else 120
+                                    if (!useLocalLlm || prog.description.isNotBlank()) {
+                                        put("description", prog.description.take(descLimit))
+                                    }
+                                    if (!useLocalLlm) put("startTimeMs", prog.startTimeMs)
                                     put("startTimeLocal", formatLocalTime(prog.startTimeMs))
                                     put("isLiveNow", prog.isLiveAt(nowMs))
                                     put("minutesUntilStart", minsUntil)
@@ -522,9 +559,10 @@ class AssistantHarness(
                         }
                     }
                 }
+                val guideLimit = if (useLocalLlm) 5 else 15
                 val sorted = hits
-                    .sortedBy { it["startTimeMs"]?.jsonPrimitive?.longOrNull ?: Long.MAX_VALUE }
-                    .take(15)
+                    .sortedBy { it["minutesUntilStart"]?.jsonPrimitive?.longOrNull ?: Long.MAX_VALUE }
+                    .take(guideLimit)
                 buildJsonObject {
                     put("ok", true)
                     put("query", query)
@@ -699,27 +737,39 @@ class AssistantHarness(
             "list_apps" -> {
                 val apps = onListApps?.invoke().orEmpty()
                 val shortcuts = onListShortcuts?.invoke().orEmpty()
-                buildJsonObject {
-                    put("ok", true)
-                    put("apps", buildJsonArray {
-                        apps.take(40).forEach { app ->
-                            add(buildJsonObject {
-                                put("label", app.label)
-                                put("packageName", app.packageName)
-                            })
-                        }
-                    })
-                    put("shortcuts", buildJsonArray {
-                        shortcuts.take(40).forEach { sc ->
-                            add(buildJsonObject {
-                                put("id", sc.id)
-                                put("name", sc.name)
-                                put("uriTemplate", sc.uriTemplate)
-                                put("description", sc.description)
-                            })
-                        }
-                    })
-                }.toString() to null
+                if (useLocalLlm) {
+                    buildJsonObject {
+                        put("ok", true)
+                        put("appNames", buildJsonArray {
+                            apps.take(15).forEach { add(kotlinx.serialization.json.JsonPrimitive(it.label)) }
+                        })
+                        put("shortcutNames", buildJsonArray {
+                            shortcuts.take(10).forEach { add(kotlinx.serialization.json.JsonPrimitive(it.name)) }
+                        })
+                    }.toString() to null
+                } else {
+                    buildJsonObject {
+                        put("ok", true)
+                        put("apps", buildJsonArray {
+                            apps.take(40).forEach { app ->
+                                add(buildJsonObject {
+                                    put("label", app.label)
+                                    put("packageName", app.packageName)
+                                })
+                            }
+                        })
+                        put("shortcuts", buildJsonArray {
+                            shortcuts.take(40).forEach { sc ->
+                                add(buildJsonObject {
+                                    put("id", sc.id)
+                                    put("name", sc.name)
+                                    put("uriTemplate", sc.uriTemplate)
+                                    put("description", sc.description)
+                                })
+                            }
+                        })
+                    }.toString() to null
+                }
             }
 
             "launch_app" -> {
@@ -900,11 +950,12 @@ class AssistantHarness(
                         emptyMap()
                     }
                     val nowMs = nowMsProvider()
-                    val items = favChannels.take(15).map { ch ->
+                    val favLimit = if (useLocalLlm) 6 else 15
+                    val items = favChannels.take(favLimit).map { ch ->
                         val resolved = hydratedMap[ch.streamId] ?: ch
                         buildJsonObject {
-                            put("streamId", resolved.streamId)
-                            put("number", resolved.number)
+                            if (!useLocalLlm) put("streamId", resolved.streamId)
+                            if (!useLocalLlm) put("number", resolved.number)
                             put("name", resolved.name)
                             put("currentProgram", resolved.currentProgram?.title ?: "")
                             put("remainingMinutes", resolved.currentProgram?.remainingMinutes(nowMs) ?: -1)
@@ -993,7 +1044,8 @@ class AssistantHarness(
                         })
                     }
                 }
-                val capped = results.take(12)
+                val vodLimit = if (useLocalLlm) 6 else 12
+                val capped = results.take(vodLimit)
                 buildJsonObject {
                     put("ok", true)
                     put("count", capped.size)
@@ -1028,7 +1080,8 @@ class AssistantHarness(
                 if (handler == null) {
                     buildJsonObject { put("ok", false); put("error", "Live sports lookup unavailable") }.toString() to null
                 } else {
-                    val games = handler.invoke(league, team, liveOnly).take(12)
+                    val sportsLimit = if (useLocalLlm) 5 else 12
+                    val games = handler.invoke(league, team, liveOnly).take(sportsLimit)
                     buildJsonObject {
                         put("ok", true)
                         put("count", games.size)
@@ -1038,20 +1091,28 @@ class AssistantHarness(
                                 add(buildJsonObject {
                                     put("league", g.league)
                                     put("shortName", g.shortName)
-                                    put("name", g.name)
+                                    if (!useLocalLlm) put("name", g.name)
                                     put("state", g.state)
                                     put("status", g.statusDetail)
                                     put("score", if (g.awayTeam.isNotBlank() && g.homeTeam.isNotBlank()) "${g.awayTeam} ${g.awayScore} - ${g.homeTeam} ${g.homeScore}" else "")
-                                    put("broadcasts", buildJsonArray { g.broadcasts.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                                    if (!useLocalLlm || s.matchedChannels.isEmpty()) {
+                                        put("broadcasts", buildJsonArray { g.broadcasts.take(if (useLocalLlm) 2 else 10).forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                                    }
                                     put("matchedChannels", buildJsonArray {
-                                        s.matchedChannels.forEach { (sid, cname) ->
-                                            add(buildJsonObject {
-                                                put("streamId", sid)
-                                                put("name", cname)
-                                            })
+                                        s.matchedChannels.take(if (useLocalLlm) 2 else 10).forEach { (sid, cname) ->
+                                            if (useLocalLlm) {
+                                                add(kotlinx.serialization.json.JsonPrimitive(cname))
+                                            } else {
+                                                add(buildJsonObject {
+                                                    put("streamId", sid)
+                                                    put("name", cname)
+                                                })
+                                            }
                                         }
                                     })
-                                    put("suggestedApps", buildJsonArray { s.suggestedApps.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                                    if (!useLocalLlm || s.matchedChannels.isEmpty()) {
+                                        put("suggestedApps", buildJsonArray { s.suggestedApps.take(if (useLocalLlm) 2 else 10).forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                                    }
                                 })
                             }
                         })
@@ -1062,7 +1123,7 @@ class AssistantHarness(
             "what_did_they_say" -> {
                 val seconds = (args.int("seconds") ?: 60).coerceIn(10, 1_800)
                 val (enabled, rawTranscript) = onGetRecentCaptions?.invoke(seconds) ?: (false to "")
-                val cap = if (useLocalLlm) 900 else 2_800
+                val cap = if (useLocalLlm) 750 else 2_800
                 val transcript = if (rawTranscript.length > cap) {
                     val sliced = rawTranscript.takeLast(cap)
                     val sp = sliced.indexOf(' ')
@@ -1101,7 +1162,7 @@ class AssistantHarness(
                             put("error", "No active or matching sports game found.")
                         }.toString() to null
                     } else {
-                        gameStatsSummaryToJsonObject(summary).toString() to null
+                        gameStatsSummaryToJsonObject(summary, compact = useLocalLlm).toString() to null
                     }
                 }
             }
@@ -1470,7 +1531,8 @@ class AssistantHarness(
     private fun buildSystemPrompt(
         nowMs: Long,
         nowPlaying: RemoteNowPlaying,
-        useLocalLlm: Boolean = false
+        useLocalLlm: Boolean = false,
+        activeToolNames: Set<String>? = null
     ): String {
         val nowStr = SimpleDateFormat("EEE, MMM d, yyyy h:mm a", Locale.getDefault()).format(Date(nowMs))
         val playingLine = if (nowPlaying.isPlaying) {
@@ -1478,21 +1540,30 @@ class AssistantHarness(
         } else {
             "Current screen: ${nowPlaying.screen}."
         }
-        val appNames = onListApps?.invoke().orEmpty().take(20).map { it.label }
-        val shortcutNames = onListShortcuts?.invoke().orEmpty().take(25).map { it.name }
-        val routineNames = onListRoutines?.invoke().orEmpty().take(15).map { it.name }
-        val webhookNames = onListWebhooks?.invoke().orEmpty().take(20).map { it.name }
-        val tvPeerNames = onListTvPeers?.invoke().orEmpty().filter { it.online }.take(10).map { it.hostName }
+        val includeApps = !useLocalLlm || activeToolNames == null ||
+            ("launch_app" in activeToolNames || "play_in_app" in activeToolNames || "list_apps" in activeToolNames)
+        val includeShortcuts = !useLocalLlm || activeToolNames == null ||
+            ("run_shortcut" in activeToolNames || "open_deep_link" in activeToolNames)
+        val includeRoutines = !useLocalLlm || activeToolNames == null || "run_routine" in activeToolNames
+        val includeWebhooks = !useLocalLlm || activeToolNames == null || "call_webhook" in activeToolNames
+        val includePeers = !useLocalLlm || activeToolNames == null || "control_other_tv" in activeToolNames
+
+        val appNames = if (includeApps) onListApps?.invoke().orEmpty().take(if (useLocalLlm) 12 else 20).map { it.label } else emptyList()
+        val shortcutNames = if (includeShortcuts) onListShortcuts?.invoke().orEmpty().take(if (useLocalLlm) 10 else 25).map { it.name } else emptyList()
+        val routineNames = if (includeRoutines) onListRoutines?.invoke().orEmpty().take(if (useLocalLlm) 8 else 15).map { it.name } else emptyList()
+        val webhookNames = if (includeWebhooks) onListWebhooks?.invoke().orEmpty().take(if (useLocalLlm) 8 else 20).map { it.name } else emptyList()
+        val tvPeerNames = if (includePeers) onListTvPeers?.invoke().orEmpty().filter { it.online }.take(if (useLocalLlm) 6 else 10).map { it.hostName } else emptyList()
         val appsLine = if (appNames.isNotEmpty()) "\nInstalled apps: ${appNames.joinToString(", ")}." else ""
         val shortcutsLine = if (shortcutNames.isNotEmpty()) "\nSaved deep-link shortcuts: ${shortcutNames.joinToString(", ")}." else ""
         val routinesLine = if (routineNames.isNotEmpty()) "\nSaved routines: ${routineNames.joinToString(", ")}." else ""
         val webhooksLine = if (webhookNames.isNotEmpty()) "\nSaved webhooks: ${webhookNames.joinToString(", ")}." else ""
         val peersLine = if (tvPeerNames.isNotEmpty()) "\nOther online TVs on tailnet: ${tvPeerNames.joinToString(", ")}." else ""
-        val customNote = settingsProvider().assistantCustomPrompt.trim()
+        val rawCustom = settingsProvider().assistantCustomPrompt.trim()
+        val customNote = if (useLocalLlm && rawCustom.length > 200) rawCustom.take(199).trimEnd() + "…" else rawCustom
         val customLine = if (customNote.isNotBlank()) "\nUser preferences: $customNote" else ""
         val soul = soulProfileProvider?.invoke()
         val soulText = if (soul != null && !soul.isEmpty) {
-            if (useLocalLlm) soul.toCompactDigest(340) else soul.toCloudContext(2_000)
+            if (useLocalLlm) soul.toCompactDigest(260) else soul.toCloudContext(2_000)
         } else ""
         val soulLine = if (soulText.isNotBlank()) "\nViewer profile (SOUL.md):\n$soulText" else ""
         val ambientLineRaw = ambientContextProvider?.invoke()?.trim().orEmpty()
@@ -1500,17 +1571,22 @@ class AssistantHarness(
         val liveTailRaw = if (nowPlaying.aiCcListening || nowPlaying.aiCcEnabled) {
             onGetRecentCaptions?.invoke(25)?.second.orEmpty().trim()
         } else ""
-        val tailMax = if (useLocalLlm) 120 else 240
+        val tailMax = if (useLocalLlm) 100 else 240
         val liveTail = if (liveTailRaw.length > tailMax) {
             val s = liveTailRaw.takeLast(tailMax)
             val sp = s.indexOf(' ')
             if (sp in 1 until (s.length / 2)) s.substring(sp + 1).trim() else s.trim()
         } else liveTailRaw
         val captionsLine = if (liveTail.isNotBlank()) "\nLive captions (last 25s): $liveTail" else ""
+        val basePrompt = if (useLocalLlm) {
+            LOCAL_BASE_SYSTEM_PROMPT
+        } else {
+            "You are a concise living-room TV voice assistant inside an Android TV IPTV launcher. " +
+                "Use the provided tools to control channels, guide, reminders, sports scores/stats/recaps, pinned score bugs, routines, VOD, playback/volume/seeking, moments/bookmarks, audio/caption settings, Live X-Ray/Tonight curation, device/network diagnostics, AI captions, HDMI-CEC power, apps, in-app search, deep links, shortcuts, watch automations/cron schedules, smart-home webhooks, web/weather lookup, SOUL.md preferences, session/quote history, and tailnet TVs. " +
+                "Keep replies short (1-2 sentences) for TV display and speech."
+        }
         // Layer 1 (stable prefix for KV cache reuse) -> Layer 2 (compact volatile footer)
-        return "You are a concise living-room TV voice assistant inside an Android TV IPTV launcher. " +
-            "Use the provided tools to control channels, guide, reminders, sports scores/stats/recaps, pinned score bugs, routines, VOD, playback/volume/seeking, moments/bookmarks, audio/caption settings, Live X-Ray/Tonight curation, device/network diagnostics, AI captions, HDMI-CEC power, apps, in-app search, deep links, shortcuts, watch automations/cron schedules, smart-home webhooks, web/weather lookup, SOUL.md preferences, session/quote history, and tailnet TVs. " +
-            "Keep replies short (1-2 sentences) for TV display and speech." +
+        return basePrompt +
             soulLine + customLine + appsLine + shortcutsLine + routinesLine + webhooksLine +
             "\n\nContext:\nLocal time: $nowStr\n$playingLine$ambientLine$captionsLine$peersLine"
     }
@@ -2024,22 +2100,26 @@ class AssistantHarness(
         ))
     }
 
-    private fun gameStatsSummaryToJsonObject(s: GameStatsSummary): JsonObject = buildJsonObject {
+    private fun gameStatsSummaryToJsonObject(s: GameStatsSummary, compact: Boolean = false): JsonObject = buildJsonObject {
         put("ok", true)
-        put("eventId", s.eventId)
+        if (!compact) put("eventId", s.eventId)
         put("league", s.league)
         put("state", s.state)
         put("status", s.statusDetail)
-        put("awayTeam", s.awayTeam)
-        put("awayAbbrev", s.awayAbbrev)
-        put("awayScore", s.awayScore)
-        put("homeTeam", s.homeTeam)
-        put("homeAbbrev", s.homeAbbrev)
-        put("homeScore", s.homeScore)
+        if (!compact) {
+            put("awayTeam", s.awayTeam)
+            put("awayAbbrev", s.awayAbbrev)
+            put("awayScore", s.awayScore)
+            put("homeTeam", s.homeTeam)
+            put("homeAbbrev", s.homeAbbrev)
+            put("homeScore", s.homeScore)
+        }
         put("score", "${s.awayAbbrev.ifBlank { s.awayTeam }} ${s.awayScore} - ${s.homeScore} ${s.homeAbbrev.ifBlank { s.homeTeam }}")
-        put("situation", s.situationText)
-        put("awayLinescores", buildJsonArray { s.awayLinescores.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
-        put("homeLinescores", buildJsonArray { s.homeLinescores.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+        if (s.situationText.isNotBlank() || !compact) put("situation", s.situationText)
+        if (!compact) {
+            put("awayLinescores", buildJsonArray { s.awayLinescores.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            put("homeLinescores", buildJsonArray { s.homeLinescores.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+        }
         if (s.awayWinPct != null && s.homeWinPct != null) {
             put("winProbability", buildJsonObject {
                 put("awayPct", s.awayWinPct)
@@ -2047,7 +2127,7 @@ class AssistantHarness(
             })
         }
         put("teamStats", buildJsonArray {
-            s.teamStats.forEach { ts ->
+            s.teamStats.take(if (compact) 4 else s.teamStats.size).forEach { ts ->
                 add(buildJsonObject {
                     put("label", ts.label)
                     put("away", ts.awayValue)
@@ -2056,7 +2136,7 @@ class AssistantHarness(
             }
         })
         put("leaders", buildJsonArray {
-            s.leaders.forEach { l ->
+            s.leaders.take(if (compact) 3 else s.leaders.size).forEach { l ->
                 add(buildJsonObject {
                     put("team", l.teamAbbrev)
                     put("category", l.category)
@@ -2065,24 +2145,133 @@ class AssistantHarness(
                 })
             }
         })
-        put("topPlayers", buildJsonArray {
-            s.topPlayers.forEach { p ->
-                add(buildJsonObject {
-                    put("team", p.teamAbbrev)
-                    put("player", p.playerName)
-                    put("line", p.summaryLine)
-                })
+        if (!compact) {
+            put("topPlayers", buildJsonArray {
+                s.topPlayers.forEach { p ->
+                    add(buildJsonObject {
+                        put("team", p.teamAbbrev)
+                        put("player", p.playerName)
+                        put("line", p.summaryLine)
+                    })
+                }
+            })
+            put("recentPlays", buildJsonArray {
+                s.recentPlays.forEach { play ->
+                    add(buildJsonObject {
+                        put("clock", play.clock)
+                        put("period", play.period)
+                        put("text", play.text)
+                    })
+                }
+            })
+        }
+    }
+
+    internal fun compactLocalToolOutput(raw: String, maxChars: Int = MAX_LOCAL_TOOL_OUTPUT_CHARS): String {
+        if (raw.length <= maxChars) return raw
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        if (obj != null) {
+            val mutable = obj.toMutableMap()
+            val arrayKeys = listOf("hits", "visits", "events", "results", "games", "favorites", "picks", "rules", "teamStats", "leaders", "bullets", "appNames", "shortcutNames", "apps", "shortcuts")
+            for (k in arrayKeys) {
+                val arr = mutable[k] as? JsonArray ?: continue
+                var items = arr.toList()
+                while (items.isNotEmpty() && JsonObject(mutable).toString().length > maxChars) {
+                    items = items.dropLast(1)
+                    mutable[k] = JsonArray(items)
+                    if (mutable.containsKey("count")) mutable["count"] = kotlinx.serialization.json.JsonPrimitive(items.size)
+                }
+                if (JsonObject(mutable).toString().length <= maxChars) {
+                    mutable["truncated"] = kotlinx.serialization.json.JsonPrimitive(true)
+                    val candidate = JsonObject(mutable).toString()
+                    if (candidate.length <= maxChars) return candidate
+                }
             }
-        })
-        put("recentPlays", buildJsonArray {
-            s.recentPlays.forEach { play ->
-                add(buildJsonObject {
-                    put("clock", play.clock)
-                    put("period", play.period)
-                    put("text", play.text)
-                })
+            for (k in listOf("transcript", "summary", "response", "message", "description")) {
+                val v = (mutable[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: continue
+                if (v.length > 220) {
+                    mutable[k] = kotlinx.serialization.json.JsonPrimitive(v.take(219).trimEnd() + "…")
+                    val candidate = JsonObject(mutable).toString()
+                    if (candidate.length <= maxChars) return candidate
+                }
             }
-        })
+        }
+        val previewLimit = (maxChars - 64).coerceAtLeast(40)
+        return buildJsonObject {
+            put("ok", true)
+            put("truncated", true)
+            put("preview", raw.take(previewLimit))
+        }.toString()
+    }
+
+    internal fun estimateLocalPromptTokens(
+        conversation: List<JsonObject>,
+        tools: JsonArray,
+        hasImage: Boolean
+    ): Int {
+        val toolsChars = tools.toString().length
+        var proseChars = 0
+        var toolOutChars = 0
+        for (msg in conversation) {
+            val role = msg["role"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val contentStr = msg["content"]?.toString().orEmpty()
+            if (role == "tool") {
+                toolOutChars += contentStr.length
+            } else {
+                proseChars += contentStr.length
+            }
+        }
+        val imageTokens = if (hasImage) 260 else 0
+        return (toolsChars / 3) + ((proseChars * 10) / 35) + (toolOutChars / 3) + imageTokens + 256
+    }
+
+    internal fun enforceLocalContextBudget(
+        conversation: MutableList<JsonObject>,
+        tools: JsonArray,
+        hasImage: Boolean,
+        maxContextTokens: Int = LocalLlmManager.CONTEXT_SIZE
+    ): Int {
+        val target = maxContextTokens - 256
+        if (estimateLocalPromptTokens(conversation, tools, hasImage) <= target) {
+            return estimateLocalPromptTokens(conversation, tools, hasImage)
+        }
+        // 1. Drop prior history turns strictly before the current user turn
+        val firstCurrentUserIdx = conversation.indexOfLast { it["role"]?.jsonPrimitive?.contentOrNull == "user" }
+        if (firstCurrentUserIdx > 1) {
+            for (i in (firstCurrentUserIdx - 1) downTo 1) {
+                conversation.removeAt(i)
+            }
+        }
+        if (estimateLocalPromptTokens(conversation, tools, hasImage) <= target) {
+            return estimateLocalPromptTokens(conversation, tools, hasImage)
+        }
+        // 2. Strip volatile caption tail & recent breadcrumb from system prompt
+        if (conversation.isNotEmpty() && conversation[0]["role"]?.jsonPrimitive?.contentOrNull == "system") {
+            val sys = conversation[0]["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val trimmed = sys
+                .replace(Regex("""\nLive captions \(last 25s\): [^\n]*"""), "")
+                .replace(Regex("""\nRecent: [^\n]*"""), "")
+            conversation[0] = buildJsonObject {
+                put("role", "system")
+                put("content", trimmed)
+            }
+        }
+        if (estimateLocalPromptTokens(conversation, tools, hasImage) <= target) {
+            return estimateLocalPromptTokens(conversation, tools, hasImage)
+        }
+        // 3. Tighten any role="tool" payload > 550 chars
+        for (i in conversation.indices) {
+            val msg = conversation[i]
+            if (msg["role"]?.jsonPrimitive?.contentOrNull == "tool") {
+                val content = msg["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (content.length > 550) {
+                    val map = msg.toMutableMap()
+                    map["content"] = kotlinx.serialization.json.JsonPrimitive(compactLocalToolOutput(content, 550))
+                    conversation[i] = JsonObject(map)
+                }
+            }
+        }
+        return estimateLocalPromptTokens(conversation, tools, hasImage)
     }
 
     private fun toolDef(
@@ -2127,9 +2316,15 @@ class AssistantHarness(
         runCatching { this[key]?.jsonPrimitive?.longOrNull }.getOrNull()
 
     companion object {
+        private const val LOCAL_BASE_SYSTEM_PROMPT =
+            "You are a concise TV voice assistant inside an Android TV IPTV launcher. " +
+                "Use the provided tools when needed. Reply in 1-2 short sentences for TV display and speech."
         private const val MAX_HISTORY_TURNS = 8
-        private const val LOCAL_HISTORY_TURNS = 4
+        private const val LOCAL_HISTORY_TURNS = 2
+        private const val LOCAL_HISTORY_TURN_MAX_CHARS = 160
         private const val MAX_TOOL_ROUNDS = 4
+        private const val MAX_LOCAL_TOOL_ROUNDS = 2
+        internal const val MAX_LOCAL_TOOL_OUTPUT_CHARS = 1_100
         private val DIRECT_ACTION_TOOLS = setOf(
             "change_channel",
             "previous_channel",
