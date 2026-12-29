@@ -275,6 +275,7 @@ class MainActivity : ComponentActivity() {
                             onDownloadLocalTts = viewModel::downloadLocalTtsModel,
                             onDeleteLocalTts = viewModel::deleteLocalTtsModel,
                             onTestLocalTts = viewModel::testLocalTts,
+                            onTestSystemTts = viewModel::testSystemTts,
                             aiCaptionModelState = aiModelState,
                             onSelectAiCaptionModel = viewModel::setAiCaptionModel,
                             onTogglePreloadAiCaptionEngine = viewModel::setPreloadAiCaptionEngine,

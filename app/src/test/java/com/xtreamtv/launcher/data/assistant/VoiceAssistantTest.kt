@@ -317,39 +317,87 @@ class VoiceAssistantTest {
     @Test
     fun `web server exposes local TTS download test and delete endpoints`() {
         var state: LocalTtsState = LocalTtsState.NotDownloaded
-        val server = LocalWebSettingsServer(
-            settingsStore = InMemorySettingsStore(),
-            preferredPorts = 0..0,
-            snapshotProvider = {
-                WebSettingsSnapshot(assistantState = AssistantUiState(localTtsState = state))
-            },
-            onLocalTtsDownload = {
-                state = LocalTtsState.Ready(20_000_000L)
-                Result.success(Unit)
-            },
-            onLocalTtsTest = {
-                Result.success(44_100 to 650L)
-            },
-            onLocalTtsDelete = {
-                state = LocalTtsState.NotDownloaded
+            var lastEngine = ""
+            val server = LocalWebSettingsServer(
+                settingsStore = InMemorySettingsStore(),
+                preferredPorts = 0..0,
+                snapshotProvider = {
+                    WebSettingsSnapshot(assistantState = AssistantUiState(localTtsState = state))
+                },
+                onLocalTtsDownload = {
+                    state = LocalTtsState.Ready(20_000_000L)
+                    Result.success(Unit)
+                },
+                onLocalTtsTest = { engine ->
+                    lastEngine = engine
+                    Result.success(44_100 to 650L)
+                },
+                onLocalTtsDelete = {
+                    state = LocalTtsState.NotDownloaded
+                }
+            )
+            val port = server.start()
+            try {
+                val base = "http://127.0.0.1:$port"
+                val dl = httpPostJson("$base/api/assistant/tts/download", "{}")
+                assertEquals(200, dl.code)
+                assertEquals("READY", json.parseToJsonElement(dl.body).jsonObject.getValue("localTts").jsonObject.getValue("status").jsonPrimitive.content)
+
+                val tst = httpPostJson("$base/api/assistant/tts/test", """{"engine":"system"}""")
+                assertEquals(200, tst.code)
+                assertEquals("system", lastEngine)
+                assertEquals("44100", json.parseToJsonElement(tst.body).jsonObject.getValue("bytes").jsonPrimitive.content)
+
+                val del = httpPostJson("$base/api/assistant/tts/delete", "{}")
+                assertEquals(200, del.code)
+                assertEquals("NOT_DOWNLOADED", json.parseToJsonElement(del.body).jsonObject.getValue("localTts").jsonObject.getValue("status").jsonPrimitive.content)
+            } finally {
+                server.stop()
             }
-        )
-        val port = server.start()
+        }
+
+    @Test
+    fun `AssistantHarness routes system TTS and rejects uploaded audio for system STT`() = runTest {
+        val server = MockWebServer()
+        server.start()
         try {
-            val base = "http://127.0.0.1:$port"
-            val dl = httpPostJson("$base/api/assistant/tts/download", "{}")
-            assertEquals(200, dl.code)
-            assertEquals("READY", json.parseToJsonElement(dl.body).jsonObject.getValue("localTts").jsonObject.getValue("status").jsonPrimitive.content)
+            val base = server.url("/v1").toString().trimEnd('/')
+            var systemTtsCalled = false
+            val fakeWav = VoiceRecorder.encodeWav(ByteArray(32), 22_050, 1, 16)
+            val harness = AssistantHarness(
+                client = OpenAiAssistantClient(),
+                reminderStore = ShowReminderStore(storageFile = null),
+                settingsProvider = {
+                    LauncherSettings(
+                        assistantBaseUrl = base,
+                        assistantChatModel = "gpt-4o-mini",
+                        assistantSttModel = SYSTEM_MODEL_ID,
+                        assistantTtsModel = SYSTEM_MODEL_ID
+                    )
+                },
+                channelsProvider = { emptyList() },
+                hydrateChannels = { it },
+                nowPlayingProvider = { RemoteNowPlaying() },
+                onTuneChannel = {},
+                onSystemTts = { _, _ ->
+                    systemTtsCalled = true
+                    Result.success(fakeWav)
+                }
+            )
 
-            val tst = httpPostJson("$base/api/assistant/tts/test", "{}")
-            assertEquals(200, tst.code)
-            assertEquals("44100", json.parseToJsonElement(tst.body).jsonObject.getValue("bytes").jsonPrimitive.content)
+            // Uploaded audio with system STT fails gracefully
+            val badAudio = harness.handleAudioTurn(byteArrayOf(1, 2, 3), synthesizeTts = true)
+            assertNotNull(badAudio.error)
+            assertTrue(badAudio.reply.contains("TV mic"))
 
-            val del = httpPostJson("$base/api/assistant/tts/delete", "{}")
-            assertEquals(200, del.code)
-            assertEquals("NOT_DOWNLOADED", json.parseToJsonElement(del.body).jsonObject.getValue("localTts").jsonObject.getValue("status").jsonPrimitive.content)
+            // Text turn uses Android system TTS
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"Hi from Android TTS!"}}]}"""))
+            val reply = harness.handleTextTurn("Hello", synthesizeTts = true)
+            assertTrue(systemTtsCalled)
+            assertEquals("audio/wav", reply.audioMimeType)
+            assertNotNull(reply.audioMp3)
         } finally {
-            server.stop()
+            server.shutdown()
         }
     }
 

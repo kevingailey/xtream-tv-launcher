@@ -112,8 +112,8 @@ class LocalWebSettingsServer(
         Result.failure(UnsupportedOperationException("Local TTS unavailable"))
     },
     private val onLocalTtsDelete: suspend () -> Unit = {},
-    private val onLocalTtsTest: suspend () -> Result<Pair<Int, Long>> = {
-        Result.failure(UnsupportedOperationException("Local TTS unavailable"))
+    private val onLocalTtsTest: suspend (engine: String) -> Result<Pair<Int, Long>> = {
+        Result.failure(UnsupportedOperationException("TTS test unavailable"))
     }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -544,15 +544,18 @@ class LocalWebSettingsServer(
                     }
 
                     request.method == "POST" && path == "/api/assistant/tts/test" -> {
-                        onLocalTtsTest().onSuccess { (bytes, durationMs) ->
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val engine = parsedObj?.stringOrNull("engine")?.trim()?.ifBlank { "on-device" } ?: "on-device"
+                        onLocalTtsTest(engine).onSuccess { (bytes, durationMs) ->
                             val body = buildJsonObject {
                                 put("ok", true)
+                                put("engine", engine)
                                 put("bytes", bytes)
                                 put("durationMs", durationMs)
                             }.toString()
                             writeJson(output, 200, "OK", body)
                         }.onFailure { err ->
-                            writeError(output, 500, "Internal Server Error", err.message ?: "Piper TTS synthesis failed")
+                            writeError(output, 500, "Internal Server Error", err.message ?: "TTS synthesis failed")
                         }
                     }
 

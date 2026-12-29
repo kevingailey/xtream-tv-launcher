@@ -28,6 +28,7 @@ class AssistantHarness(
     private val onTuneChannel: (LiveChannel) -> Unit,
     private val onToggleAiCc: ((Boolean) -> Unit)? = null,
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
+    private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
     private val onLocalStt: (suspend (audioBytes: ByteArray, mimeType: String) -> Result<String>)? = null,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
 ) {
@@ -46,17 +47,27 @@ class AssistantHarness(
         synthesizeTts: Boolean = true
     ): AssistantReply {
         val settings = settingsProvider()
-        val sttResult = if (settings.assistantSttModel.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true) && onLocalStt != null) {
-            onLocalStt.invoke(audioBytes, mimeType)
-        } else {
-            client.transcribeAudio(
-                baseUrl = settings.assistantBaseUrl,
-                apiKey = settings.assistantApiKey,
-                model = settings.assistantSttModel,
-                audioBytes = audioBytes,
-                filename = filename,
-                mimeType = mimeType
-            )
+        val sttResult = when {
+            settings.assistantSttModel.equals(SYSTEM_MODEL_ID, ignoreCase = true) -> {
+                Result.failure(
+                    IllegalStateException(
+                        "Android system STT runs directly from the TV mic — use 'on-device' or an OpenAI STT model for uploaded audio."
+                    )
+                )
+            }
+            settings.assistantSttModel.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true) && onLocalStt != null -> {
+                onLocalStt.invoke(audioBytes, mimeType)
+            }
+            else -> {
+                client.transcribeAudio(
+                    baseUrl = settings.assistantBaseUrl,
+                    apiKey = settings.assistantApiKey,
+                    model = settings.assistantSttModel,
+                    audioBytes = audioBytes,
+                    filename = filename,
+                    mimeType = mimeType
+                )
+            }
         }
         val transcript = sttResult.getOrElse { err ->
             return AssistantReply(
@@ -170,8 +181,12 @@ class AssistantHarness(
         val useLocalTts = synthesizeTts &&
             settings.assistantTtsModel.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true) &&
             onLocalTts != null
+        val useSystemTts = synthesizeTts &&
+            settings.assistantTtsModel.equals(SYSTEM_MODEL_ID, ignoreCase = true) &&
+            onSystemTts != null
         val audioResult: Pair<ByteArray?, String> = when {
             useLocalTts -> onLocalTts!!.invoke(replyText).getOrNull() to "audio/wav"
+            useSystemTts -> onSystemTts!!.invoke(replyText, settings.assistantTtsVoice).getOrNull() to "audio/wav"
             synthesizeTts && settings.assistantTtsModel.isNotBlank() -> client.synthesizeSpeech(
                 baseUrl = baseUrl,
                 apiKey = apiKey,

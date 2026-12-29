@@ -23,6 +23,9 @@ import com.xtreamtv.launcher.data.assistant.LocalSttTranscriber
 import com.xtreamtv.launcher.data.assistant.LocalTtsManager
 import com.xtreamtv.launcher.data.assistant.LocalTtsState
 import com.xtreamtv.launcher.data.assistant.OpenAiAssistantClient
+import com.xtreamtv.launcher.data.assistant.SYSTEM_MODEL_ID
+import com.xtreamtv.launcher.data.assistant.SystemSttRecognizer
+import com.xtreamtv.launcher.data.assistant.SystemTtsEngine
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
@@ -103,6 +106,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val voiceRecorder = VoiceRecorder()
     private val assistantAudioPlayer = AssistantAudioPlayer(application)
     private val localTts = LocalTtsManager.forContext(application)
+    private val systemTts = SystemTtsEngine(application)
+    private val systemStt = SystemSttRecognizer(application)
     private val aiCaptionModels = AiCaptionModelManager.forContext(application)
     private val assistantHarness = AssistantHarness(
         client = assistantClient,
@@ -125,6 +130,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 localTts.downloadModel().getOrElse { return@AssistantHarness Result.failure(it) }
             }
             localTts.synthesizeToWav(text)
+        },
+        onSystemTts = { text, voice ->
+            systemTts.synthesizeToWav(text, voice)
         },
         onLocalStt = { bytes, _ ->
             val model = _uiState.value.settings.aiCaptionModel
@@ -171,7 +179,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onReminderDelete = { id -> deleteShowReminder(id) },
         onLocalTtsDownload = { localTts.downloadModel() },
         onLocalTtsDelete = { localTts.deleteModel() },
-        onLocalTtsTest = { testLocalTtsInternal() }
+        onLocalTtsTest = { engine -> testTtsInternal(engine) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -2042,6 +2050,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun closeAssistantOverlay() {
         if (voiceRecorder.isRecording) voiceRecorder.cancel()
+        systemStt.cancel()
         assistantAudioPlayer.stop()
         _uiState.update {
             it.copy(
@@ -2052,6 +2061,63 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleVoiceListening() {
+        val sttModel = _uiState.value.settings.assistantSttModel
+        if (sttModel.equals(SYSTEM_MODEL_ID, ignoreCase = true)) {
+            if (systemStt.isListening) {
+                systemStt.stop()
+                return
+            }
+            assistantAudioPlayer.stop()
+            val started = systemStt.start(
+                onRms = { level ->
+                    _uiState.update { s ->
+                        if (s.assistantState.phase == AssistantPhase.LISTENING) {
+                            s.copy(assistantState = s.assistantState.copy(micLevel = level))
+                        } else s
+                    }
+                },
+                onPartial = { partial ->
+                    _uiState.update {
+                        it.copy(assistantState = it.assistantState.copy(lastTranscript = partial))
+                    }
+                },
+                onFinal = { finalText ->
+                    askAssistantText(finalText, speakOnTv = true)
+                },
+                onError = { errMsg ->
+                    _uiState.update {
+                        it.copy(
+                            assistantState = it.assistantState.copy(
+                                phase = AssistantPhase.ERROR,
+                                micLevel = 0f,
+                                errorMessage = errMsg
+                            )
+                        )
+                    }
+                }
+            )
+            started.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        assistantState = it.assistantState.copy(
+                            phase = AssistantPhase.LISTENING,
+                            errorMessage = null
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        assistantState = it.assistantState.copy(
+                            phase = AssistantPhase.ERROR,
+                            errorMessage = err.message ?: "System speech recognition unavailable"
+                        )
+                    )
+                }
+            }
+            return
+        }
+
         if (voiceRecorder.isRecording) {
             val wav = voiceRecorder.stopAndEncodeWav()
             askAssistantAudio(wav, filename = "voice.wav", mimeType = "audio/wav", speakOnTv = true)
@@ -2168,6 +2234,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     } else s
                 }
             }
+        } else if (speakOnTv &&
+            reply.error == null &&
+            _uiState.value.settings.assistantTtsModel.equals(SYSTEM_MODEL_ID, ignoreCase = true)
+        ) {
+            val voice = _uiState.value.settings.assistantTtsVoice
+            viewModelScope.launch {
+                systemTts.speakDirect(reply.reply, voice) {
+                    _uiState.update { s ->
+                        if (s.assistantState.phase == AssistantPhase.SPEAKING) {
+                            s.copy(assistantState = s.assistantState.copy(phase = AssistantPhase.IDLE))
+                        } else s
+                    }
+                }
+            }
         }
     }
 
@@ -2253,13 +2333,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun testLocalTts() {
         viewModelScope.launch {
-            testLocalTtsInternal().onFailure { err ->
+            testTtsInternal(LocalTtsManager.LOCAL_MODEL_ID).onFailure { err ->
                 showTemporaryBanner("Piper TTS error: ${err.message}")
             }
         }
     }
 
-    private suspend fun testLocalTtsInternal(): Result<Pair<Int, Long>> {
+    fun testSystemTts() {
+        viewModelScope.launch {
+            testTtsInternal(SYSTEM_MODEL_ID).onFailure { err ->
+                showTemporaryBanner("System TTS error: ${err.message}")
+            }
+        }
+    }
+
+    private suspend fun testTtsInternal(engine: String): Result<Pair<Int, Long>> {
+        if (engine.equals(SYSTEM_MODEL_ID, ignoreCase = true)) {
+            val voice = _uiState.value.settings.assistantTtsVoice
+            val phrase = "Hello, Android system voice is ready."
+            val wavRes = systemTts.synthesizeToWav(phrase, voice)
+            if (wavRes.isSuccess) {
+                val wav = wavRes.getOrThrow()
+                assistantAudioPlayer.playAudio(wav, extension = "wav")
+                return Result.success(wav.size to systemTts.lastSynthesisMs())
+            }
+            return systemTts.speakDirect(phrase, voice).map { elapsed ->
+                0 to elapsed
+            }
+        }
         if (localTts.refreshState() !is LocalTtsState.Ready) {
             localTts.downloadModel().getOrElse { return Result.failure(it) }
         }
@@ -2286,6 +2387,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         localTts.synthesizeToWav(alertText).onSuccess { wav ->
                             assistantAudioPlayer.playAudio(wav, extension = "wav")
                         }
+                    }
+                } else if (s.assistantTtsModel.equals(SYSTEM_MODEL_ID, ignoreCase = true)) {
+                    val wavRes = systemTts.synthesizeToWav(alertText, s.assistantTtsVoice)
+                    if (wavRes.isSuccess) {
+                        assistantAudioPlayer.playAudio(wavRes.getOrThrow(), extension = "wav")
+                    } else {
+                        systemTts.speakDirect(alertText, s.assistantTtsVoice)
                     }
                 } else if (s.assistantTtsModel.isNotBlank() && s.assistantBaseUrl.isNotBlank()) {
                     val mp3 = assistantClient.synthesizeSpeech(
@@ -2370,8 +2478,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         travelFallbackJob?.cancel()
         reminderTickerJob?.cancel()
         voiceRecorder.cancel()
+        systemStt.cancel()
         assistantAudioPlayer.stop()
         localTts.releaseRuntime()
+        systemTts.release()
         if (networkCallbackRegistered) {
             val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             runCatching { cm?.unregisterNetworkCallback(networkCallback) }

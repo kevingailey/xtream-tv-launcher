@@ -49,6 +49,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.assistant.LocalTtsManager
 import com.xtreamtv.launcher.data.assistant.LocalTtsState
+import com.xtreamtv.launcher.data.assistant.SYSTEM_MODEL_ID
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
@@ -95,6 +96,7 @@ fun SettingsOverlay(
     onDownloadLocalTts: () -> Unit = {},
     onDeleteLocalTts: () -> Unit = {},
     onTestLocalTts: () -> Unit = {},
+    onTestSystemTts: () -> Unit = {},
     aiCaptionModelState: ModelDownloadState = ModelDownloadState.NotDownloaded,
     onSelectAiCaptionModel: (AiCaptionModel) -> Unit = {},
     onTogglePreloadAiCaptionEngine: (Boolean) -> Unit = {},
@@ -591,7 +593,7 @@ fun SettingsOverlay(
                         }
                     )
                     SettingsPill(
-                        "Use On-Device TTS (Piper)",
+                        "TTS: Piper (On-Device)",
                         asstTtsModelInput.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true)
                     ) {
                         asstTtsModelInput = LocalTtsManager.LOCAL_MODEL_ID
@@ -608,7 +610,21 @@ fun SettingsOverlay(
                         }
                     }
                     SettingsPill(
-                        "Use On-Device STT (AI CC)",
+                        "TTS: System (Android)",
+                        asstTtsModelInput.equals(SYSTEM_MODEL_ID, ignoreCase = true)
+                    ) {
+                        asstTtsModelInput = SYSTEM_MODEL_ID
+                        onSaveAssistantSettings(
+                            asstBaseUrlInput,
+                            asstApiKeyInput,
+                            asstChatModelInput,
+                            asstSttModelInput,
+                            asstTtsModelInput,
+                            asstTtsVoiceInput
+                        )
+                    }
+                    SettingsPill(
+                        "STT: AI CC (On-Device)",
                         asstSttModelInput.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true)
                     ) {
                         asstSttModelInput = LocalTtsManager.LOCAL_MODEL_ID
@@ -621,9 +637,24 @@ fun SettingsOverlay(
                             asstTtsVoiceInput
                         )
                     }
+                    SettingsPill(
+                        "STT: System (Android)",
+                        asstSttModelInput.equals(SYSTEM_MODEL_ID, ignoreCase = true)
+                    ) {
+                        asstSttModelInput = SYSTEM_MODEL_ID
+                        onSaveAssistantSettings(
+                            asstBaseUrlInput,
+                            asstApiKeyInput,
+                            asstChatModelInput,
+                            asstSttModelInput,
+                            asstTtsModelInput,
+                            asstTtsVoiceInput
+                        )
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsBtn("Test System Voice", onClick = onTestSystemTts)
                     when (val ttsState = state.assistantState.localTtsState) {
                         LocalTtsState.NotDownloaded -> {
                             SettingsBtn("Download Piper TTS (~20 MB)", onClick = onDownloadLocalTts)

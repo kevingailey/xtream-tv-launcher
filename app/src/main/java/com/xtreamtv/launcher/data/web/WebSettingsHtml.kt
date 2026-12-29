@@ -988,12 +988,15 @@ object WebSettingsHtml {
     <div class="btn-row">
       <button type="button" class="primary small" id="btnSaveAssistant">Save Assistant</button>
       <button type="button" class="small" id="btnFetchAsstModels">Fetch Models</button>
-      <button type="button" class="small" id="btnUseLocalTts">Use On-Device TTS (Piper ~20 MB)</button>
-      <button type="button" class="small" id="btnUseLocalStt">Use On-Device STT (AI CC)</button>
+      <button type="button" class="small" id="btnUseLocalTts">TTS: On-Device (Piper)</button>
+      <button type="button" class="small" id="btnUseSystemTts">TTS: System (Android)</button>
+      <button type="button" class="small" id="btnUseLocalStt">STT: On-Device (AI CC)</button>
+      <button type="button" class="small" id="btnUseSystemStt">STT: System (Android)</button>
     </div>
     <div class="btn-row" style="margin-top:8px">
-      <button type="button" class="small" id="btnTestLocalTts">Test On-Device Voice</button>
-      <button type="button" class="small danger" id="btnDeleteLocalTts">Delete On-Device TTS</button>
+      <button type="button" class="small" id="btnTestLocalTts">Test Piper Voice</button>
+      <button type="button" class="small" id="btnTestSystemTts">Test System Voice</button>
+      <button type="button" class="small danger" id="btnDeleteLocalTts">Delete Piper TTS</button>
       <span class="list-meta" id="localTtsStatus" style="align-self:center"></span>
     </div>
     <div id="asstModelChips" class="chips" style="margin-top:8px"></div>
@@ -2049,6 +2052,39 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-assistantSttModel").value = "on-device";
     await patchSettings({ assistantSttModel: "on-device" });
     setToast("Using on-device AI CC model for STT", "ok");
+  };
+
+  document.getElementById("btnUseSystemTts").onclick = async () => {
+    document.getElementById("f-assistantTtsModel").value = "system";
+    await patchSettings({ assistantTtsModel: "system" });
+    setToast("Using Android system TTS", "ok");
+  };
+
+  document.getElementById("btnUseSystemStt").onclick = async () => {
+    document.getElementById("f-assistantSttModel").value = "system";
+    await patchSettings({ assistantSttModel: "system" });
+    setToast("Using Android system STT (TV mic)", "ok");
+  };
+
+  document.getElementById("btnTestSystemTts").onclick = async () => {
+    const el = document.getElementById("localTtsStatus");
+    if (el) el.textContent = "Synthesizing system voice…";
+    try {
+      const res = await fetch("/api/assistant/tts/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ engine: "system" })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (el) {
+        el.textContent = data.bytes > 0
+          ? "System spoke in " + data.durationMs + "ms (" + Math.round(data.bytes / 1024) + " KB)"
+          : "System spoke directly in " + data.durationMs + "ms";
+      }
+    } catch (err) {
+      if (el) el.textContent = "System TTS error: " + err.message;
+    }
   };
 
   document.getElementById("btnTestLocalTts").onclick = async () => {
