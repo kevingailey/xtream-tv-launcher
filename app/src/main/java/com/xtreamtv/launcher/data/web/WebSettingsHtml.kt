@@ -1384,6 +1384,7 @@ object WebSettingsHtml {
       <button type="button" class="small" id="btnAmazonTrimNow">Trim Amazon Now</button>
       <button type="button" class="small danger" id="btnAmazonDisableBloat">Disable Safe Bloat</button>
       <button type="button" class="small" id="btnAmazonEnableBloat">Re-enable Bloat</button>
+      <button type="button" class="small primary" id="btnTurboOptimize">Turbo Optimize (AOT + 0.25x)</button>
     </div>
     <div class="list-meta" id="amazonBloatSummary"></div>
   </section>
@@ -3379,6 +3380,21 @@ window.__INITIAL_STATE__ = $safeState;
     }
   }
   document.getElementById("btnAmazonTrimNow").onclick = () => amazonBloatAction("trim_now");
+  document.getElementById("btnTurboOptimize").onclick = async () => {
+    showRootMsg("amazonBloatSummary", "Running Turbo Optimize (AOT compile + 0.25x animations + VM + RAM)…", true);
+    try {
+      const r = await fetch("/api/root/maintenance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "turbo_optimize", value: 25 })
+      });
+      const d = await r.json();
+      showRootMsg("amazonBloatSummary", d.message || (d.ok ? "Optimized" : "Failed"), Boolean(d.ok));
+      if (d.health) renderRootHealth(d.health);
+    } catch (e) {
+      showRootMsg("amazonBloatSummary", "Turbo optimize error: " + e.message, false);
+    }
+  };
   document.getElementById("btnAmazonDisableBloat").onclick = () => {
     if (confirm("Disable safe Fire OS bloat apps (Photos screensaver, Music, Shopping, Freevee, Ads, Alexa Alerts)? Prime Video and Settings stay untouched.")) {
       amazonBloatAction("disable_bloat");

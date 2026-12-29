@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.harness
 
+import androidx.compose.runtime.Immutable
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,11 +13,13 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
+@Immutable
 data class MatchedPlayingGame(
     val game: LiveSportsGame,
     val matchSource: String
 )
 
+@Immutable
 data class CrunchTimeAlert(
     val game: LiveSportsGame,
     val reason: String,
@@ -25,6 +28,7 @@ data class CrunchTimeAlert(
     val channelName: String?
 )
 
+@Immutable
 data class LiveSportsChannelEntry(
     val game: LiveSportsGame,
     val scoreText: String,
@@ -34,6 +38,7 @@ data class LiveSportsChannelEntry(
     val crunchReason: String = ""
 )
 
+@Immutable
 data class ChannelSportsBadge(
     val game: LiveSportsGame,
     val scoreText: String,

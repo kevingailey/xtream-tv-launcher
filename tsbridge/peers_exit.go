@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -227,6 +228,7 @@ func (b *Bridge) ListXtreamTvPeersJson() string {
 // DiscoverServicesJson probes online tailnet peers concurrently for Channels DVR, Plex,
 // Jellyfin, Ollama, and OpenAI-compatible LLM endpoints.
 func (b *Bridge) DiscoverServicesJson(timeoutMs int) string {
+	defer func() { go debug.FreeOSMemory() }()
 	b.mu.Lock()
 	srv := b.server
 	lc := b.localClient

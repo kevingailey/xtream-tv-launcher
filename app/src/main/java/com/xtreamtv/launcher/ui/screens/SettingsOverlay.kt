@@ -120,6 +120,7 @@ fun SettingsOverlay(
     onTrimAmazonNow: () -> Unit = {},
     onDisableAmazonBloat: () -> Unit = {},
     onEnableAmazonBloat: () -> Unit = {},
+    onTurboOptimize: () -> Unit = {},
     onToggleTailscaleRemoteAdb: (Boolean) -> Unit = {},
     onSaveTailscaleExitNode: (String) -> Unit = {},
     onToggleCrunchTimeAlertsEnabled: (Boolean) -> Unit = {},
@@ -834,6 +835,7 @@ fun SettingsOverlay(
                     SettingsBtn("Trim Amazon Now", onClick = onTrimAmazonNow)
                     SettingsBtn("Disable Safe Bloat", onClick = onDisableAmazonBloat)
                     SettingsBtn("Re-enable Bloat", onClick = onEnableAmazonBloat)
+                    SettingsBtn("Turbo Optimize (AOT + 0.25x)", primary = true, onClick = onTurboOptimize)
                 }
 
                 Spacer(Modifier.height(12.dp))

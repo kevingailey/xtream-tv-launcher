@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.harness
 
+import androidx.compose.runtime.Immutable
 import com.xtreamtv.launcher.data.model.LiveChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -22,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
+@Immutable
 @Serializable
 data class SportsStatLeader(
     val teamAbbrev: String,
@@ -30,6 +32,7 @@ data class SportsStatLeader(
     val displayValue: String
 )
 
+@Immutable
 @Serializable
 data class TeamStatComparison(
     val label: String,
@@ -37,6 +40,7 @@ data class TeamStatComparison(
     val homeValue: String
 )
 
+@Immutable
 @Serializable
 data class PlayerStatLine(
     val teamAbbrev: String,
@@ -44,6 +48,7 @@ data class PlayerStatLine(
     val summaryLine: String
 )
 
+@Immutable
 @Serializable
 data class PlayByPlayItem(
     val clock: String,
@@ -51,6 +56,7 @@ data class PlayByPlayItem(
     val text: String
 )
 
+@Immutable
 @Serializable
 data class GameStatsSummary(
     val eventId: String,
@@ -75,6 +81,7 @@ data class GameStatsSummary(
     val fetchedAtMs: Long = 0L
 )
 
+@Immutable
 @Serializable
 data class LiveSportsGame(
     val league: String,

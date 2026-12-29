@@ -82,7 +82,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(uiState.settings.preloadAiCaptionEngine, selectedAiModel, aiModelState) {
                 if (uiState.settings.preloadAiCaptionEngine) {
                     val ready = aiModelState as? ModelDownloadState.Ready ?: return@LaunchedEffect
-                    kotlinx.coroutines.delay(3_500L)
+                    kotlinx.coroutines.delay(8_000L)
                     CaptionEnginePool.preload(ready.paths)
                 }
             }
@@ -319,6 +319,7 @@ class MainActivity : ComponentActivity() {
                             onTrimAmazonNow = viewModel::trimAmazonAppsNow,
                             onDisableAmazonBloat = { viewModel.setAmazonBloatDisabled(true) },
                             onEnableAmazonBloat = { viewModel.setAmazonBloatDisabled(false) },
+                            onTurboOptimize = viewModel::runTurboOptimize,
                             onToggleTailscaleRemoteAdb = viewModel::setTailscaleRemoteAdb,
                             onSaveTailscaleExitNode = viewModel::setTailscaleExitNode,
                             onToggleCrunchTimeAlertsEnabled = viewModel::setCrunchTimeAlertsEnabled,

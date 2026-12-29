@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.model
 
+import androidx.compose.runtime.Immutable
 import com.xtreamtv.launcher.data.root.RemapButtonAction
 import com.xtreamtv.launcher.data.root.SwappinessProfile
 import kotlin.math.ceil
@@ -14,6 +15,7 @@ data class XtreamAccountInfo(
     val serverTimeOffsetSec: Long = 0L
 )
 
+@Immutable
 data class EpgProgram(
     val id: String,
     val title: String,
@@ -50,6 +52,7 @@ data class EpgProgram(
     }
 }
 
+@Immutable
 data class LiveChannel(
     val streamId: String,
     val number: String,
@@ -73,12 +76,14 @@ enum class MediaCategoryKind {
     SERIES
 }
 
+@Immutable
 data class MediaCategory(
     val id: String,
     val name: String,
     val kind: MediaCategoryKind
 )
 
+@Immutable
 data class VodMovie(
     val streamId: String,
     val name: String,
@@ -96,6 +101,7 @@ data class VodMovie(
     val releaseDate: String? = null
 )
 
+@Immutable
 data class VodSeries(
     val seriesId: String,
     val name: String,
@@ -132,6 +138,7 @@ enum class WatchHistoryKind {
     CATCHUP
 }
 
+@Immutable
 data class WatchHistoryItem(
     val key: String,
     val kind: WatchHistoryKind,
@@ -237,6 +244,7 @@ enum class HomeRowKind {
     APPS
 }
 
+@Immutable
 data class HomeRowConfig(
     val id: String,
     val title: String,
@@ -279,6 +287,7 @@ enum class SidebarBrandIcon(val label: String) {
     DIAMOND("Diamond")
 }
 
+@Immutable
 data class LauncherSettings(
     val serverUrl: String = "",
     val username: String = "",
@@ -322,6 +331,7 @@ data class LauncherSettings(
     val crunchTimeAlertsEnabled: Boolean = true
 )
 
+@Immutable
 data class TvAppInfo(
     val packageName: String,
     val label: String,

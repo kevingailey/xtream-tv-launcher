@@ -113,6 +113,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -903,6 +904,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         bootAmazonTrimAttempted = true
                         viewModelScope.launch {
                             delay(4_000L)
+                            rootTools.applyKernelVmTuning()
                             rootTools.trimAmazonAppsNow()
                         }
                     }
@@ -1065,6 +1067,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun runTurboOptimize() {
+        viewModelScope.launch {
+            showTemporaryBanner("Running Turbo Optimize (AOT + 0.25x + VM + RAM)…")
+            rootTools.runTurboOptimize(animScale = 0.25f).fold(
+                onSuccess = { msg -> showTemporaryBanner(msg) },
+                onFailure = { err -> showTemporaryBanner("Turbo optimize failed: ${err.message}") }
+            )
+            refreshSystemHealthInternal()
+        }
+    }
+
     private suspend fun handleRootMaintenance(action: String, value: Int?): Result<String> {
         val result = when (action) {
             "kill_background" -> rootTools.killBackgroundApps()
@@ -1073,6 +1086,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 rootTools.applySwappiness(target)
             }
             "resize_zram" -> rootTools.resizeZram(value ?: 1024)
+            "aot_compile" -> rootTools.compileAppAotSpeed()
+            "animation_scale" -> rootTools.applyAnimationScale(((value ?: 25).coerceIn(0, 100)) / 100f)
+            "kernel_vm_tune" -> rootTools.applyKernelVmTuning()
+            "turbo_optimize" -> rootTools.runTurboOptimize(animScale = ((value ?: 25).coerceIn(0, 100)) / 100f)
             "reboot" -> rootTools.rebootDevice()
             else -> Result.failure(IllegalArgumentException("Unknown maintenance action '$action'"))
         }
@@ -2938,14 +2955,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         }
         viewModelScope.launch {
-            _uiState.collectLatest { state ->
-                if (state.liveChannels.isNotEmpty() && state.sportsGames.isNotEmpty() && state.sportsByChannelId.isEmpty()) {
-                    val enriched = SportsEpgEnricher.buildChannelSportsMap(state.sportsGames, state.liveChannels)
-                    if (enriched.isNotEmpty()) {
-                        _uiState.update { recomputeSportsHudState(it.copy(sportsByChannelId = enriched)) }
+            _uiState
+                .map { it.liveChannels.size to it.sportsGames.size }
+                .distinctUntilChanged()
+                .collectLatest { (chCount, gameCount) ->
+                    val state = _uiState.value
+                    if (chCount > 0 && gameCount > 0 && state.sportsByChannelId.isEmpty()) {
+                        val enriched = SportsEpgEnricher.buildChannelSportsMap(state.sportsGames, state.liveChannels)
+                        if (enriched.isNotEmpty()) {
+                            _uiState.update { recomputeSportsHudState(it.copy(sportsByChannelId = enriched)) }
+                        }
                     }
                 }
-            }
         }
     }
 

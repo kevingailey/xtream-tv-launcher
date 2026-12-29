@@ -228,8 +228,29 @@ class RootToolsTest {
             assertEquals(listOf("sleep"), cecActions)
 
             assertEquals(200, httpPostJson("$base/api/root/maintenance", """{"action":"apply_swappiness","value":30}""").code)
+            assertEquals(200, httpPostJson("$base/api/root/maintenance", """{"action":"aot_compile"}""").code)
+            assertEquals(200, httpPostJson("$base/api/root/maintenance", """{"action":"animation_scale","value":25}""").code)
+            assertEquals(200, httpPostJson("$base/api/root/maintenance", """{"action":"kernel_vm_tune"}""").code)
+            assertEquals(200, httpPostJson("$base/api/root/maintenance", """{"action":"turbo_optimize","value":25}""").code)
             assertEquals(400, httpPostJson("$base/api/root/maintenance", """{"action":"wipe_all"}""").code)
-            assertEquals(listOf("apply_swappiness" to 30), maintCalls)
+            assertEquals(
+                listOf(
+                    "apply_swappiness" to 30,
+                    "aot_compile" to null,
+                    "animation_scale" to 25,
+                    "kernel_vm_tune" to null,
+                    "turbo_optimize" to 25
+                ),
+                maintCalls
+            )
+            val bloatIds = RootToolsManager.PERMANENT_DISABLE_SAFE_BLOAT.map { it.first }.toSet()
+            assertTrue(bloatIds.contains("com.amazon.diode"))
+            assertTrue(bloatIds.contains("com.amazon.wirelessmetrics.service"))
+            assertTrue(bloatIds.contains("com.amazon.device.sale.service"))
+            assertTrue(bloatIds.contains("com.amazon.smarthomemapviewapp"))
+            assertTrue(bloatIds.contains("com.amazon.whad"))
+            assertTrue(!bloatIds.contains("com.amazon.firebat"))
+            assertTrue(!bloatIds.contains("com.amazon.tv.ime"))
 
             assertEquals(200, httpPostJson("$base/api/root/dns", """{"hostname":"dns.adguard-dns.com"}""").code)
             assertEquals(400, httpPostJson("$base/api/root/dns", """{"hostname":"bad;cmd"}""").code)

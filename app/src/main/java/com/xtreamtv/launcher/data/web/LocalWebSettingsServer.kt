@@ -893,7 +893,7 @@ class LocalWebSettingsServer(
                             return
                         }
                         val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase()
-                        if (action !in setOf("kill_background", "apply_swappiness", "resize_zram", "reboot")) {
+                        if (action !in setOf("kill_background", "apply_swappiness", "resize_zram", "aot_compile", "animation_scale", "kernel_vm_tune", "turbo_optimize", "reboot")) {
                             writeError(output, 400, "Bad Request", "Invalid maintenance action '$action'")
                             return
                         }

@@ -268,6 +268,11 @@ class RootToolsManager(private val context: Context) {
             "com.disney.disneyplus",
             "com.hulu.plus",
             "com.amazon.avod",
+            "com.amazon.firebat",
+            "com.bamnetworks.mobile.android.gameday.atbat",
+            "com.amazon.diode",
+            "com.amazon.wirelessmetrics.service",
+            "com.amazon.device.sale.service",
             "com.amazon.kso.blackbird",
             "com.amazon.tv.launcher"
         ).joinToString(" ")
@@ -292,6 +297,64 @@ class RootToolsManager(private val context: Context) {
             Result.success("Rebooting device…")
         } else {
             Result.failure(IllegalStateException(res?.output?.ifBlank { "Reboot failed" } ?: "Root unavailable"))
+        }
+    }
+
+    suspend fun compileAppAotSpeed(packageName: String = context.packageName): Result<String> = withContext(Dispatchers.IO) {
+        val safePkg = packageName.trim().ifBlank { context.packageName }
+        if (!Regex("""^[a-zA-Z0-9_.]+$""").matches(safePkg)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid package name '$safePkg'"))
+        }
+        val res = runSu("cmd package compile -m speed -f $safePkg", timeoutSec = 90L)
+            ?: return@withContext Result.failure(IllegalStateException("AOT compile timed out or root unavailable"))
+        if (res.exitCode == 0) {
+            Result.success("AOT speed compiled $safePkg")
+        } else {
+            Result.failure(IllegalStateException(res.output.ifBlank { "AOT compile failed" }))
+        }
+    }
+
+    suspend fun applyAnimationScale(scale: Float = 0.25f): Result<String> = withContext(Dispatchers.IO) {
+        val clamped = scale.coerceIn(0f, 1f)
+        val formatted = String.format(java.util.Locale.US, "%.2f", clamped).trimEnd('0').trimEnd('.').ifBlank { "0" }
+        val cmd = "settings put global window_animation_scale $formatted; " +
+            "settings put global transition_animation_scale $formatted; " +
+            "settings put global animator_duration_scale $formatted"
+        val res = runSu(cmd, timeoutSec = 5L)
+            ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
+        if (res.exitCode == 0) {
+            Result.success("Animations set to ${formatted}x")
+        } else {
+            Result.failure(IllegalStateException(res.output.ifBlank { "Failed to set animation scale" }))
+        }
+    }
+
+    suspend fun applyKernelVmTuning(): Result<String> = withContext(Dispatchers.IO) {
+        val cmd = "sysctl -w vm.vfs_cache_pressure=150 vm.dirty_background_ratio=5 vm.dirty_ratio=10 vm.page-cluster=0 vm.swappiness=30 2>/dev/null || " +
+            "(echo 150 > /proc/sys/vm/vfs_cache_pressure; echo 5 > /proc/sys/vm/dirty_background_ratio; echo 10 > /proc/sys/vm/dirty_ratio; echo 0 > /proc/sys/vm/page-cluster; echo 30 > /proc/sys/vm/swappiness)"
+        val res = runSu(cmd, timeoutSec = 5L)
+            ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
+        if (res.exitCode == 0) {
+            Result.success("VM tuned (vfs=150, dirty=5/10, swap=30)")
+        } else {
+            Result.failure(IllegalStateException(res.output.ifBlank { "Kernel VM tuning failed" }))
+        }
+    }
+
+    suspend fun runTurboOptimize(
+        packageName: String = context.packageName,
+        animScale: Float = 0.25f
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val parts = mutableListOf<String>()
+        applyKernelVmTuning().onSuccess { parts.add(it) }
+        applyAnimationScale(animScale).onSuccess { parts.add(it) }
+        killBackgroundApps().onSuccess { parts.add(it) }
+        compileAppAotSpeed(packageName).onSuccess { parts.add(it) }
+            .onFailure { err -> parts.add("AOT failed: ${err.message}") }
+        if (parts.isEmpty()) {
+            Result.failure(IllegalStateException("Root unavailable for turbo optimize"))
+        } else {
+            Result.success(parts.joinToString(" · "))
         }
     }
 
@@ -482,7 +545,12 @@ class RootToolsManager(private val context: Context) {
             "com.amazon.ceviche" to "Amazon Ambient Promos",
             "com.amazon.aca" to "Amazon Recommendations Overlay",
             "com.amazon.tv.alexaalerts" to "Amazon Alexa Alerts",
-            "com.amazon.tv.alexanotifications" to "Amazon Alexa Notifications"
+            "com.amazon.tv.alexanotifications" to "Amazon Alexa Notifications",
+            "com.amazon.diode" to "Amazon Diagnostics / Diode",
+            "com.amazon.wirelessmetrics.service" to "Amazon Wireless Metrics",
+            "com.amazon.device.sale.service" to "Amazon Device Sale Promos",
+            "com.amazon.smarthomemapviewapp" to "Amazon Smart Home Map View",
+            "com.amazon.whad" to "Amazon Audio Discovery (WHAD)"
         )
 
         /**

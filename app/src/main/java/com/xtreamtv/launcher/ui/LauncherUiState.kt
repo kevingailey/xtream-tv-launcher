@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.ui
 
+import androidx.compose.runtime.Immutable
 import com.xtreamtv.launcher.data.assistant.AssistantUiState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.harness.CatchMeUpResult
@@ -54,6 +55,7 @@ data class CatchUpOverlayState(
     val isLoading: Boolean = false
 )
 
+@Immutable
 data class LauncherUiState(
     val settings: LauncherSettings = LauncherSettings(),
     val activeSection: HomeNavSection = HomeNavSection.HOME,
@@ -116,8 +118,8 @@ data class LauncherUiState(
     val connectionTestResult: ConnectionTestResult? = null,
     val statusBannerMessage: String? = null
 ) {
-    val visibleHomeRows: List<HomeRowConfig>
-        get() = allRows.filter { row ->
+    val visibleHomeRows: List<HomeRowConfig> by lazy(LazyThreadSafetyMode.NONE) {
+        allRows.filter { row ->
             if (row.isHidden) return@filter false
             when (row.kind) {
                 HomeRowKind.CONTINUE_WATCHING,
@@ -128,24 +130,29 @@ data class LauncherUiState(
                 HomeRowKind.APPS -> true
             }
         }
+    }
 
-    val favoriteChannels: List<LiveChannel>
-        get() = liveChannels.filter { it.streamId in settings.favoriteChannelIds }
+    val favoriteChannels: List<LiveChannel> by lazy(LazyThreadSafetyMode.NONE) {
+        liveChannels.filter { it.streamId in settings.favoriteChannelIds }
+    }
 
-    val filteredLiveChannels: List<LiveChannel>
-        get() = when (selectedLiveCategoryId) {
+    val filteredLiveChannels: List<LiveChannel> by lazy(LazyThreadSafetyMode.NONE) {
+        when (selectedLiveCategoryId) {
             "all" -> liveChannels
             "sports" -> liveChannels.filter { it.streamId in sportsByChannelId }
             "favorites" -> favoriteChannels
             "catchup" -> liveChannels.filter { it.hasCatchUp }
             else -> channelsByCategoryId[selectedLiveCategoryId].orEmpty()
         }
+    }
 
-    val filteredVodMovies: List<VodMovie>
-        get() = if (selectedVodCategoryId == "all") vodMovies
+    val filteredVodMovies: List<VodMovie> by lazy(LazyThreadSafetyMode.NONE) {
+        if (selectedVodCategoryId == "all") vodMovies
         else vodMovies.filter { it.categoryId == selectedVodCategoryId }
+    }
 
-    val filteredVodSeries: List<VodSeries>
-        get() = if (selectedSeriesCategoryId == "all") vodSeries
+    val filteredVodSeries: List<VodSeries> by lazy(LazyThreadSafetyMode.NONE) {
+        if (selectedSeriesCategoryId == "all") vodSeries
         else vodSeries.filter { it.categoryId == selectedSeriesCategoryId }
+    }
 }

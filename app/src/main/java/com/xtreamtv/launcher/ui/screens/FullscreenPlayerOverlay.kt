@@ -523,38 +523,52 @@ fun FullscreenPlayerOverlay(
         var tick = 0
         val readyModel = modelState is ModelDownloadState.Ready
         while (true) {
-            val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            atomicPlaybackPosMs.set(if (isSeekableStream) curPos else -1L)
+            if (!isSeekableStream) {
+                atomicPlaybackPosMs.set(-1L)
+                if (replayingCachedCc) replayingCachedCc = false
+                if (cachedCaptionLines.isNotEmpty()) cachedCaptionLines = emptyList()
+                audioTap.tapEnabled = aiCcEnabled && readyModel
+                delay(1_000L)
+                continue
+            }
 
-            if (aiCcEnabled && isSeekableStream) {
+            val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            atomicPlaybackPosMs.set(curPos)
+
+            if (aiCcEnabled) {
                 val cachedNow = CaptionTimelineCache.isPositionCached(mediaKey, curPos)
                 if (cachedNow) {
                     if (!replayingCachedCc) {
                         captionEngine?.resetStream()
+                        replayingCachedCc = true
                     }
-                    replayingCachedCc = true
-                    cachedCaptionLines = CaptionTimelineCache.linesAt(mediaKey, curPos)
+                    val nextLines = CaptionTimelineCache.linesAt(mediaKey, curPos)
+                    if (nextLines != cachedCaptionLines) cachedCaptionLines = nextLines
                     audioTap.tapEnabled = false
                 } else {
-                    replayingCachedCc = false
-                    cachedCaptionLines = emptyList()
+                    if (replayingCachedCc) replayingCachedCc = false
+                    if (cachedCaptionLines.isNotEmpty()) cachedCaptionLines = emptyList()
                     audioTap.tapEnabled = readyModel
                 }
             } else {
-                replayingCachedCc = false
-                cachedCaptionLines = emptyList()
-                audioTap.tapEnabled = aiCcEnabled && readyModel
+                if (replayingCachedCc) replayingCachedCc = false
+                if (cachedCaptionLines.isNotEmpty()) cachedCaptionLines = emptyList()
+                audioTap.tapEnabled = false
             }
 
-            if (tick % 5 == 0) {
-                positionMs = curPos
-                durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            val stepDelay = if (aiCcEnabled) 200L else 1_000L
+            val posUpdateMod = if (aiCcEnabled) 5 else 1
+            val progressMod = if (aiCcEnabled) 50 else 10
+            if (tick % posUpdateMod == 0) {
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                if (curPos != positionMs) positionMs = curPos
+                if (dur != durationMs) durationMs = dur
             }
-            if (isSeekableStream && tick > 0 && tick % 50 == 0 && curPos > 0L) {
+            if (tick > 0 && tick % progressMod == 0 && curPos > 0L) {
                 onProgressUpdate(target, curPos, exoPlayer.duration.coerceAtLeast(0L))
             }
             tick++
-            delay(200L)
+            delay(stepDelay)
         }
     }
 

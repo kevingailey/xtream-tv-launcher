@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,12 +44,22 @@ const (
 
 var (
 	initHooksOnce   sync.Once
+	initMemOnce     sync.Once
 	ifaceListerMu   sync.RWMutex
 	globalIfaceList InterfaceLister
 
 	dnsMu      sync.RWMutex
 	dnsServers = []string{"1.1.1.1:53", "8.8.8.8:53"}
 )
+
+const goSoftMemoryLimitBytes = 24 << 20 // 24 MiB soft heap cap for 1.67 GB RAM Fire TV Stick
+
+func configureGoMemoryBudget() {
+	initMemOnce.Do(func() {
+		debug.SetGCPercent(50)
+		debug.SetMemoryLimit(goSoftMemoryLimitBytes)
+	})
+}
 
 // RegisterInterfaceLister registers an Android InterfaceLister for netmon
 // to avoid netlink permission denied errors on Android 11+ SELinux.
@@ -263,6 +274,7 @@ type Bridge struct {
 
 // NewBridge constructs a new embedded Tailscale Bridge instance.
 func NewBridge(stateDir string, hostname string, authKey string, listener StateListener) (*Bridge, error) {
+	configureGoMemoryBudget()
 	if strings.TrimSpace(stateDir) == "" {
 		return nil, errors.New("stateDir cannot be empty")
 	}
@@ -420,6 +432,7 @@ func (b *Bridge) Stop() {
 	if srv != nil {
 		_ = srv.Close()
 	}
+	debug.FreeOSMemory()
 	b.notify(StateStopped, "", "", "", "")
 }
 
@@ -512,6 +525,7 @@ func (b *Bridge) runLoop(ctx context.Context, srv *tsnet.Server) {
 						tailnet = tn
 					}
 				}
+				go debug.FreeOSMemory()
 			case ipn.Stopped:
 				stateStr = StateStopped
 			}

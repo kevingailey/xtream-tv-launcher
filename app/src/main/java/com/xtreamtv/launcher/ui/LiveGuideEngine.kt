@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.ui
 
+import androidx.compose.runtime.Immutable
 import com.xtreamtv.launcher.data.model.EpgProgram
 import com.xtreamtv.launcher.data.model.LiveChannel
 import java.time.Instant
@@ -13,6 +14,7 @@ enum class GuideCellStatus {
     PLACEHOLDER
 }
 
+@Immutable
 data class GuideProgramCell(
     val key: String,
     val program: EpgProgram?,
