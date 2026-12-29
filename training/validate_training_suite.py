@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -13,7 +14,40 @@ ROOT = Path(__file__).resolve().parent.parent
 HARNESS_KT = ROOT / "app/src/main/java/com/xtreamtv/launcher/data/assistant/AssistantHarness.kt"
 SHORTLISTER_KT = ROOT / "app/src/main/java/com/xtreamtv/launcher/data/assistant/LocalToolShortlister.kt"
 TEST_JSONL = ROOT / "training/data/test.jsonl"
-NOTEBOOK = ROOT / "training/finetune_lfm2_colab.ipynb"
+NOTEBOOKS = [
+    ROOT / "training/finetune_lfm2_colab.ipynb",
+    ROOT / "training/distill_dataset_and_vision_colab.ipynb",
+    ROOT / "training/finetune_zipformer_asr_colab.ipynb",
+    ROOT / "training/train_commercial_classifier_colab.ipynb",
+]
+
+
+def check_notebook(nb_path: Path) -> int:
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert nb.get("nbformat") == 4, f"{nb_path.name}: unexpected nbformat {nb.get('nbformat')}"
+    cells = nb.get("cells")
+    assert isinstance(cells, list) and len(cells) >= 6, f"{nb_path.name}: missing expected cells"
+    for i, cell in enumerate(cells):
+        ctype = cell.get("cell_type")
+        assert ctype in ("code", "markdown"), f"{nb_path.name}: bad cell_type at {i}"
+        src_lines = cell.get("source")
+        assert isinstance(src_lines, list) and len(src_lines) > 0, f"{nb_path.name}: cell {i} empty"
+        if ctype == "code":
+            # Mask IPython shell/magic lines while preserving line count & indentation
+            cleaned = []
+            for line in src_lines:
+                stripped = line.lstrip()
+                if stripped.startswith("!") or stripped.startswith("%"):
+                    indent = line[: len(line) - len(stripped)]
+                    cleaned.append(f"{indent}pass  # ipython magic\n")
+                else:
+                    cleaned.append(line)
+            code_str = "".join(cleaned)
+            try:
+                ast.parse(code_str, filename=f"{nb_path.name}#cell{i}")
+            except SyntaxError as exc:
+                raise AssertionError(f"{nb_path.name} cell {i} SyntaxError: {exc}") from exc
+    return len(cells)
 
 
 def parse_kotlin_core_tools(source: str) -> list[str]:
@@ -59,13 +93,6 @@ def main() -> None:
             f"Required args mismatch for {name}: py={py_req} vs kt={kt_req}"
         )
 
-    nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
-    assert nb.get("nbformat") == 4, f"Unexpected nbformat: {nb.get('nbformat')}"
-    assert isinstance(nb.get("cells"), list) and len(nb["cells"]) >= 6, "Notebook missing expected cells"
-    for i, cell in enumerate(nb["cells"]):
-        assert cell.get("cell_type") in ("code", "markdown"), f"Bad cell_type at {i}"
-        assert isinstance(cell.get("source"), list), f"Cell {i} source must be list"
-
     print(f"OK: {len(kt_names)}/36 tools match AssistantHarness.kt (names + required args).")
     kt_core = parse_kotlin_core_tools(SHORTLISTER_KT.read_text(encoding="utf-8"))
     assert kt_core == LOCAL_CORE_TOOLS, f"CORE_TOOLS mismatch: kt={kt_core} vs py={LOCAL_CORE_TOOLS}"
@@ -98,7 +125,9 @@ def main() -> None:
                 print(f"  missing={missing} | user={ut!r}")
         assert recall >= 98.0, f"Shortlist recall {recall:.1f}% is below 98.0%!"
 
-    print(f"OK: {NOTEBOOK.name} is valid nbformat v4 ({len(nb['cells'])} cells).")
+    for nb_path in NOTEBOOKS:
+        count = check_notebook(nb_path)
+        print(f"OK: {nb_path.name} is valid nbformat v4 ({count} cells, AST clean).")
 
 
 if __name__ == "__main__":

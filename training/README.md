@@ -6,8 +6,15 @@ Fine-tune **Liquid AI `LFM2.5-VL-450M`** (default — tool calling + frozen SigL
 - `tool_schemas.py` — Exact 36 tool JSON schemas, deterministic local 10–14 tool shortlister (`shortlist_local_tools`, mirroring `LocalToolShortlister.kt`), and KV-cache-friendly system prompt (including conditional static list injection, `SOUL.md` digest, Layer-2 ambient footer, and live captions tail).
 - `generate_dataset.py` — Zero-dependency deterministic dataset generator producing shortlisted 10–14 tool rows matching on-device inference (single-turn tools, Round-2 compact spoken replies, multi-tool commands, and no-tool/clarification examples).
 - `eval_harness.py` — Evaluator supporting both OpenAI `tool_calls` and raw LFM2 `<|tool_call_start|>[...]<|tool_call_end|>` / `<tool_call>{...}</tool_call>` output.
-- `validate_training_suite.py` — Asserts 36/36 parity with `AssistantHarness.kt`, `LOCAL_CORE_TOOLS` parity with `LocalToolShortlister.kt`, zero-hint shortlist recall (`>= 98%`) on `test.jsonl`, and valid notebook JSON.
-- `finetune_lfm2_colab.ipynb` — Turnkey Google Colab notebook (T4 / L4 / A100) using `MAX_SEQ_LEN = 2560` (zero truncation for shortlisted Round-1/Round-2 rows; runtime `-c 6144` safety headroom on device), exact tokenizer length audit, and GGUF export.
+- `validate_training_suite.py` — Asserts 36/36 parity with `AssistantHarness.kt`, `LOCAL_CORE_TOOLS` parity with `LocalToolShortlister.kt`, zero-hint shortlist recall (`>= 98%`) on `test.jsonl`, and nbformat v4 + Python AST validity across all 4 notebooks.
+
+## Colab Notebooks (Use Extra Credits for Maximum On-Device Performance)
+| Notebook | Purpose | GPU | Outputs | Launch |
+|---|---|---|---|---|
+| `finetune_lfm2_colab.ipynb` | Auto Full-FT / LoRA (TRL v5 safe) + Self-Mined DPO + GPU `llama-imatrix` (`Q4_K_M`, `IQ4_XS`, `Q3_K_M`) + lean `mmproj-Q5_K` | L4 / A100 (or T4) | Quantized GGUFs + `mmproj` | [Open in Colab](https://colab.research.google.com/github/kevingailey/xtream-tv-launcher/blob/main/training/finetune_lfm2_colab.ipynb) |
+| `distill_dataset_and_vision_colab.ipynb` | Teacher-distilled messy voice dataset (`Qwen2.5-14B/32B`) + Vision-grounded TV scorebug/chyron Stage-2 (`multi_modal_projector` unfrozen) | A100 / L4 | `distilled_train.jsonl` + Stage-B HF checkpoint | [Open in Colab](https://colab.research.google.com/github/kevingailey/xtream-tv-launcher/blob/main/training/distill_dataset_and_vision_colab.ipynb) |
+| `finetune_zipformer_asr_colab.ipynb` | Broadcast-noisy TV/sports `Zipformer-20M` adaptation + proper-noun hotwords (aims for Kroko-65M accuracy at Zipformer-20M CPU) | A100 / L4 | `tv_sports_hotwords.txt` + `icefall` INT8 ONNX recipe | [Open in Colab](https://colab.research.google.com/github/kevingailey/xtream-tv-launcher/blob/main/training/finetune_zipformer_asr_colab.ipynb) |
+| `train_commercial_classifier_colab.ipynb` | `<400 KB` INT8 ONNX 4-class caption classifier (`PROGRAM`, `COMMERCIAL`, `STUDIO_BANTER`, `BIG_PLAY_HIGHLIGHT`), `<1 ms` CPU | T4 / CPU | `commercial_highlight_int8.onnx` + `meta.json` | [Open in Colab](https://colab.research.google.com/github/kevingailey/xtream-tv-launcher/blob/main/training/train_commercial_classifier_colab.ipynb) |
 
 ## Quick Local Check
 ```bash
