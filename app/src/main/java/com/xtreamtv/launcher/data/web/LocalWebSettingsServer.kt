@@ -48,6 +48,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -90,6 +92,7 @@ class LocalWebSettingsServer(
     private val settingsStore: SettingsStore,
     private val preferredPorts: IntRange = 8765..8775,
     private val snapshotProvider: () -> WebSettingsSnapshot = { WebSettingsSnapshot() },
+    private val nowPlayingProvider: (() -> RemoteNowPlaying)? = null,
     private val onTestConnection: suspend (serverUrl: String, username: String, password: String) -> ConnectionTestResult = { url, _, _ ->
         ConnectionTestResult(
             success = false,
@@ -262,6 +265,7 @@ class LocalWebSettingsServer(
         port = socket.localPort
 
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val concurrencyGate = Semaphore(4)
         scope = serverScope
         acceptJob = serverScope.launch {
             while (isActive && !socket.isClosed) {
@@ -273,7 +277,9 @@ class LocalWebSettingsServer(
                     if (socket.isClosed) break else continue
                 }
                 launch {
-                    handleClient(client)
+                    concurrencyGate.withPermit {
+                        handleClient(client)
+                    }
                 }
             }
         }
@@ -310,19 +316,50 @@ class LocalWebSettingsServer(
             val path = request.path.substringBefore('?')
             val isHead = request.method == "HEAD"
             val routeMethod = if (isHead) "GET" else request.method
+            val originHeader = request.headers["origin"]
+            val hostHeader = request.headers["host"]
+            val allowedOrigin = sameOriginOrNull(originHeader, hostHeader)
+            val configuredPin = settingsStore.readCurrent().webSettingsPin.trim()
+            val providedPin = request.headers["x-xtream-pin"]?.trim()
+                ?: parseQueryParams(request.path)["pin"]?.trim().orEmpty()
+            val isAuthenticated = configuredPin.isEmpty() || providedPin == configuredPin
+
+            if (path.startsWith("/api/") && path != "/api/auth/status" && routeMethod != "OPTIONS" && !isAuthenticated) {
+                val errBody = buildJsonObject {
+                    put("error", "PIN required")
+                    put("pinRequired", true)
+                }.toString()
+                writeJson(output, 401, "Unauthorized", errBody, headOnly = isHead, allowOrigin = allowedOrigin)
+                return
+            }
 
             try {
                 when {
                     routeMethod == "OPTIONS" -> {
-                        writeResponse(output, 204, "No Content", "text/plain; charset=utf-8", ByteArray(0), headOnly = isHead)
+                        writeResponse(output, 204, "No Content", "text/plain; charset=utf-8", ByteArray(0), headOnly = isHead, allowOrigin = allowedOrigin)
+                    }
+
+                    routeMethod == "GET" && path == "/api/auth/status" -> {
+                        val body = buildJsonObject {
+                            put("pinRequired", configuredPin.isNotEmpty())
+                            put("authenticated", isAuthenticated)
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
                     }
 
                     routeMethod == "GET" && (path == "/" || path == "/index.html") -> {
                         val settings = settingsStore.readCurrent()
                         val schemaJson = json.encodeToString(SettingsSchema.descriptors())
-                        val stateJson = buildStateJson(settings, snapshotProvider()).toString()
-                        val html = WebSettingsHtml.render(schemaJson, stateJson)
-                        writeResponse(output, 200, "OK", "text/html; charset=utf-8", html.toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
+                        val stateObj = if (isAuthenticated) {
+                            buildStateJson(settings, snapshotProvider())
+                        } else {
+                            buildJsonObject {
+                                put("pinRequired", true)
+                                put("settings", buildJsonObject {})
+                            }
+                        }
+                        val html = WebSettingsHtml.render(schemaJson, stateObj.toString())
+                        writeResponse(output, 200, "OK", "text/html; charset=utf-8", html.toByteArray(StandardCharsets.UTF_8), headOnly = isHead, allowOrigin = allowedOrigin)
                     }
 
                     routeMethod == "GET" && path == "/api/schema" -> {
@@ -541,10 +578,11 @@ class LocalWebSettingsServer(
                     }
 
                     routeMethod == "GET" && path == "/api/remote/status" -> {
+                        val np = nowPlayingProvider?.invoke() ?: snapshotProvider().nowPlaying
                         val body = buildJsonObject {
-                            put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                            put("nowPlaying", nowPlayingToJson(np))
                         }.toString()
-                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                        writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
                     }
 
                     request.method == "POST" && path == "/api/remote" -> {
@@ -2271,8 +2309,23 @@ class LocalWebSettingsServer(
         )
     }
 
-    private fun writeJson(output: OutputStream, code: Int, reason: String, jsonBody: String, headOnly: Boolean = false) {
-        writeResponse(output, code, reason, "application/json; charset=utf-8", jsonBody.toByteArray(StandardCharsets.UTF_8), headOnly = headOnly)
+    private fun writeJson(
+        output: OutputStream,
+        code: Int,
+        reason: String,
+        jsonBody: String,
+        headOnly: Boolean = false,
+        allowOrigin: String? = null
+    ) {
+        writeResponse(
+            output,
+            code,
+            reason,
+            "application/json; charset=utf-8",
+            jsonBody.toByteArray(StandardCharsets.UTF_8),
+            headOnly = headOnly,
+            allowOrigin = allowOrigin
+        )
     }
 
     private fun writeError(output: OutputStream, code: Int, reason: String, message: String) {
@@ -2287,16 +2340,20 @@ class LocalWebSettingsServer(
         contentType: String,
         body: ByteArray,
         headOnly: Boolean = false,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        allowOrigin: String? = null
     ) {
         val headers = buildString {
             append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
             append("Cache-Control: no-store\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
+            if (allowOrigin != null) {
+                append("Access-Control-Allow-Origin: ").append(allowOrigin).append("\r\n")
+                append("Vary: Origin\r\n")
+            }
             append("Access-Control-Allow-Methods: GET, HEAD, POST, PATCH, OPTIONS\r\n")
-            append("Access-Control-Allow-Headers: Content-Type\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, X-Xtream-Pin\r\n")
             extraHeaders.forEach { (k, v) ->
                 append(k).append(": ").append(v).append("\r\n")
             }
@@ -2306,6 +2363,14 @@ class LocalWebSettingsServer(
         output.write(headers)
         if (!headOnly && body.isNotEmpty()) output.write(body)
         output.flush()
+    }
+
+    private fun sameOriginOrNull(origin: String?, host: String?): String? {
+        val cleanOrigin = origin?.trim().orEmpty()
+        val cleanHost = host?.trim().orEmpty()
+        if (cleanOrigin.isBlank() || cleanHost.isBlank()) return null
+        val originHostPort = cleanOrigin.substringAfter("://", "").substringBefore('/')
+        return if (originHostPort.equals(cleanHost, ignoreCase = true)) cleanOrigin else null
     }
 
     private fun JsonObject.stringOrNull(key: String): String? {

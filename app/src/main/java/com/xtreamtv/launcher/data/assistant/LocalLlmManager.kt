@@ -3,6 +3,7 @@ package com.xtreamtv.launcher.data.assistant
 import android.content.Context
 import android.util.Log
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
+import com.xtreamtv.launcher.data.network.AppHttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -72,14 +73,14 @@ class LocalLlmManager private constructor(
     private val nativeLibDir: File,
     private val tailnetProxyProvider: () -> String?
 ) {
-    private val baseClient = OkHttpClient.Builder()
+    private val baseClient = AppHttpClient.shared.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
 
-    private val healthClient = OkHttpClient.Builder()
+    private val healthClient = AppHttpClient.shared.newBuilder()
         .connectTimeout(2, TimeUnit.SECONDS)
         .readTimeout(2, TimeUnit.SECONDS)
         .build()
@@ -138,7 +139,7 @@ class LocalLlmManager private constructor(
             return@withContext Result.failure(IOException(err))
         }
 
-        stopServer()
+        stopServerAwait()
         val fileName = deriveGgufFileName(cleanUrl)
         val tmpFile = File(modelDir, "$fileName.tmp")
         val targetFile = File(modelDir, fileName)
@@ -207,7 +208,7 @@ class LocalLlmManager private constructor(
     }
 
     suspend fun deleteModel() = withContext(Dispatchers.IO) {
-        stopServer()
+        stopServerAwait()
         if (modelDir.exists()) {
             modelDir.deleteRecursively()
         }
@@ -243,11 +244,16 @@ class LocalLlmManager private constructor(
                 "-m", modelFile.absolutePath,
                 "-c", CONTEXT_SIZE.toString(),
                 "-t", INFERENCE_THREADS.toString(),
+                "-tb", BATCH_THREADS.toString(),
                 "-b", BATCH_SIZE.toString(),
                 "-ub", UBATCH_SIZE.toString(),
                 "--parallel", "1",
                 "--jinja",
                 "--no-webui",
+                "--no-warmup",
+                "--flash-attn", "on",
+                "--cache-type-k", "q8_0",
+                "--cache-type-v", "q8_0",
                 "--cache-reuse", "64"
             )
             synchronized(logLock) { stderrTail.clear() }
@@ -337,6 +343,22 @@ class LocalLlmManager private constructor(
         } finally {
             CaptionEnginePool.setPausedForAssistantSpeech(false)
             scheduleIdleRelease()
+        }
+    }
+
+    suspend fun stopServerAwait() {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
+        withContext(llmDispatcher) {
+            destroyProcessLocked()
+            val file = locateGgufFile()
+            if (file != null && _state.value !is LocalLlmState.Downloading) {
+                _state.value = LocalLlmState.Ready(
+                    totalBytes = file.length(),
+                    fileName = file.name,
+                    serverRunning = false
+                )
+            }
         }
     }
 
@@ -458,8 +480,9 @@ class LocalLlmManager private constructor(
         private const val APPROX_FALLBACK_BYTES = 240L * 1024L * 1024L
         private const val STARTUP_TIMEOUT_MS = 35_000L
         private const val IDLE_RELEASE_MS = 90_000L
-        private const val CONTEXT_SIZE = 2048
+        private const val CONTEXT_SIZE = 3072
         private const val INFERENCE_THREADS = 3
+        private const val BATCH_THREADS = 4
         private const val BATCH_SIZE = 256
         private const val UBATCH_SIZE = 128
         private const val MAX_STDERR_LINES = 40

@@ -22,6 +22,8 @@ import com.xtreamtv.launcher.data.root.RemapButtonAction
 import com.xtreamtv.launcher.data.root.SwappinessProfile
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -80,13 +82,19 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val LIVE_TIMESHIFT_ENABLED = booleanPreferencesKey("live_timeshift_enabled")
         val ASSISTANT_FEEDBACK_LOGGING = booleanPreferencesKey("assistant_feedback_logging")
         val SMART_AUDIO_PROFILE = stringPreferencesKey("smart_audio_profile")
+        val WEB_SETTINGS_PIN = stringPreferencesKey("web_settings_pin")
     }
+
+    private val lastChannelPrefs by lazy {
+        context.applicationContext.getSharedPreferences("xtream_last_channel", Context.MODE_PRIVATE)
+    }
+    private val _lastWatchedChannelId = MutableStateFlow(
+        lastChannelPrefs.getString("stream_id", "").orEmpty()
+    )
 
     val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map(::mapPrefsToSettings)
 
-    val lastWatchedChannelIdFlow: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LAST_WATCHED_CHANNEL_ID].orEmpty()
-    }
+    val lastWatchedChannelIdFlow: Flow<String> = _lastWatchedChannelId.asStateFlow()
 
     private fun mapPrefsToSettings(prefs: Preferences): LauncherSettings {
         val rowOrderRaw = prefs[Keys.ROW_ORDER].orEmpty()
@@ -149,9 +157,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             autoMuteCommercials = prefs[Keys.AUTO_MUTE_COMMERCIALS] ?: false,
             otaGithubRepo = prefs[Keys.OTA_GITHUB_REPO]?.ifBlank { "kevingailey/xtream-tv-launcher" } ?: "kevingailey/xtream-tv-launcher",
             otaGithubToken = prefs[Keys.OTA_GITHUB_TOKEN].orEmpty(),
-            liveTimeshiftEnabled = prefs[Keys.LIVE_TIMESHIFT_ENABLED] ?: true,
+            liveTimeshiftEnabled = prefs[Keys.LIVE_TIMESHIFT_ENABLED] ?: false,
             assistantFeedbackLogging = prefs[Keys.ASSISTANT_FEEDBACK_LOGGING] ?: true,
-            smartAudioProfile = enumOrDefault(prefs[Keys.SMART_AUDIO_PROFILE], SmartAudioProfile.SMART_TV_2_1)
+            smartAudioProfile = enumOrDefault(prefs[Keys.SMART_AUDIO_PROFILE], SmartAudioProfile.SMART_TV_2_1),
+            webSettingsPin = prefs[Keys.WEB_SETTINGS_PIN].orEmpty()
         )
     }
 
@@ -223,6 +232,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.liveTimeshiftEnabled != null) prefs[Keys.LIVE_TIMESHIFT_ENABLED] = updated.liveTimeshiftEnabled
             if (patch.assistantFeedbackLogging != null) prefs[Keys.ASSISTANT_FEEDBACK_LOGGING] = updated.assistantFeedbackLogging
             if (patch.smartAudioProfile != null) prefs[Keys.SMART_AUDIO_PROFILE] = updated.smartAudioProfile.name
+            if (patch.webSettingsPin != null) prefs[Keys.WEB_SETTINGS_PIN] = updated.webSettingsPin
         }
         return result
     }
@@ -311,6 +321,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         applyPatch(SettingsPatch(smartAudioProfile = profile))
     }
 
+    suspend fun updateWebSettingsPin(pin: String) {
+        applyPatch(SettingsPatch(webSettingsPin = pin))
+    }
+
     suspend fun updateTailscaleExitNode(exitNode: String) {
         applyPatch(SettingsPatch(tailscaleExitNode = exitNode))
     }
@@ -360,7 +374,11 @@ class SettingsRepository(private val context: Context) : SettingsStore {
     }
 
     suspend fun updateLastWatchedChannelId(streamId: String) {
-        context.dataStore.edit { it[Keys.LAST_WATCHED_CHANNEL_ID] = streamId.trim() }
+        val clean = streamId.trim()
+        if (_lastWatchedChannelId.value != clean) {
+            _lastWatchedChannelId.value = clean
+            lastChannelPrefs.edit().putString("stream_id", clean).apply()
+        }
     }
 
     suspend fun updateCredentials(serverUrl: String, username: String, password: String) {

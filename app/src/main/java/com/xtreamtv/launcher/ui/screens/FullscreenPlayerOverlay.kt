@@ -46,6 +46,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -196,20 +199,34 @@ fun FullscreenPlayerOverlay(
         is FullscreenPlaybackTarget.Episode -> target.streamUrl
     }
 
-    var activeUrl by remember(target) { mutableStateOf(primaryUrl) }
+    val candidateTsUrl = remember(target, liveTimeshiftEnabled) {
+        if (target is FullscreenPlaybackTarget.Live && liveTimeshiftEnabled) {
+            timeshiftUpstreamUrlProvider(target.channel).ifBlank { primaryUrl }
+        } else ""
+    }
+    val shouldStartTimeshift = target is FullscreenPlaybackTarget.Live &&
+        liveTimeshiftEnabled &&
+        candidateTsUrl.startsWith("http") &&
+        !candidateTsUrl.contains(".m3u8", ignoreCase = true)
+
+    var activeUrl by remember(target, liveTimeshiftEnabled) {
+        mutableStateOf<String?>(if (shouldStartTimeshift) null else primaryUrl)
+    }
     var triedFallback by remember(target) { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isBuffering by remember(target) { mutableStateOf(true) }
+    var errorMessage by remember(target) { mutableStateOf<String?>(null) }
     var retryCount by remember(target, activeUrl) { mutableIntStateOf(0) }
-    var reconnectingText by remember { mutableStateOf<String?>(null) }
+    var reconnectingText by remember(target) { mutableStateOf<String?>(null) }
     var showOsd by remember { mutableStateOf(true) }
     var osdTick by remember { mutableIntStateOf(0) }
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
+    var positionMs by remember(target) { mutableLongStateOf(0L) }
+    var durationMs by remember(target) { mutableLongStateOf(0L) }
     var hasNativeCaptions by remember(target) { mutableStateOf(false) }
     var ccNotice by remember { mutableStateOf<String?>(null) }
     var captionEngine by remember { mutableStateOf<OnDeviceCaptionEngine?>(null) }
+    var captionEpoch by remember { mutableIntStateOf(0) }
+    val isAiModelReady = modelState is ModelDownloadState.Ready
     val mediaKey = remember(target) { CaptionTimelineCache.mediaKeyFor(target) }
     val timeshiftServer = remember(context) { LiveTimeshiftServer(context.cacheDir, maxDiskMb = 256) }
     var liveTimeshiftActive by remember(target) { mutableStateOf(false) }
@@ -251,6 +268,7 @@ fun FullscreenPlayerOverlay(
     LaunchedEffect(commercialState.inCommercial) {
         if (!commercialState.inCommercial) {
             userOverrodeMuteForBreak = false
+            smartHopCount = 0
         }
     }
 
@@ -308,19 +326,6 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    val audioTap = remember {
-        CaptionAudioTapProcessor { bytes, length, sampleRate, channelCount, isFloat ->
-            captionEngine?.submitPcmChunk(
-                pcmBytes = bytes,
-                length = length,
-                sampleRate = sampleRate,
-                channelCount = channelCount,
-                isFloat = isFloat,
-                mediaPosMs = atomicPlaybackPosMs.get()
-            )
-        }
-    }
-
     var pendingSeekMs by remember(target) {
         mutableLongStateOf(
             when (target) {
@@ -332,20 +337,19 @@ fun FullscreenPlayerOverlay(
         )
     }
 
-    val smartAudioProcessor = remember { SmartAudioProcessor() }
-    LaunchedEffect(smartAudioProfile) {
-        smartAudioProcessor.profile = smartAudioProfile
-    }
+    val needSmartAudio = smartAudioProfile != SmartAudioProfile.OFF
+    val needAiCcAudio = aiCcEnabled && isAiModelReady
+    val forcePcmForAiCc = needAiCcAudio || needSmartAudio
 
-    val forcePcmForAiCc = (aiCcEnabled && modelState is ModelDownloadState.Ready) ||
-        smartAudioProfile != SmartAudioProfile.OFF
-
-    val exoPlayer = remember(context, bufferProfile, forcePcmForAiCc) {
+    // Create audioTap + smartAudioProcessor INSIDE the exoPlayer remember block so player
+    // recreations NEVER share a processor instance between an old releasing player and a new one.
+    val playerBundle = remember(context, bufferProfile, forcePcmForAiCc) {
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(XtreamApi.USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(if (bufferProfile == BufferProfile.TRAVEL_HIGH) 18_000 else 12_000)
             .setReadTimeoutMs(if (bufferProfile == BufferProfile.TRAVEL_HIGH) 28_000 else 18_000)
+        val targetBytes = if (bufferProfile == BufferProfile.TRAVEL_HIGH) 32 * 1024 * 1024 else 16 * 1024 * 1024
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 bufferProfile.minBufferMs,
@@ -353,7 +357,20 @@ fun FullscreenPlayerOverlay(
                 bufferProfile.playbackBufferMs,
                 bufferProfile.rebufferMs
             )
+            .setTargetBufferBytes(targetBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
+        val localTap = CaptionAudioTapProcessor { bytes, length, sampleRate, channelCount, isFloat ->
+            captionEngine?.submitPcmChunk(
+                pcmBytes = bytes,
+                length = length,
+                sampleRate = sampleRate,
+                channelCount = channelCount,
+                isFloat = isFloat,
+                mediaPosMs = atomicPlaybackPosMs.get()
+            )
+        }
+        val localSmartAudio = SmartAudioProcessor().apply { profile = smartAudioProfile }
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
                 ctx: Context,
@@ -369,12 +386,18 @@ fun FullscreenPlayerOverlay(
                 } else {
                     DefaultAudioSink.Builder(ctx)
                 }
+                // Order: smartAudioProcessor BEFORE audioTap so 5.1 -> 2.1 downmix cuts AI CC PCM by 3x!
+                val processors = if (forcePcmForAiCc) {
+                    arrayOf(localSmartAudio, localTap)
+                } else {
+                    emptyArray()
+                }
                 return builder
-                    .setAudioProcessors(arrayOf(audioTap, smartAudioProcessor))
+                    .setAudioProcessors(processors)
                     .build()
             }
         }
-        ExoPlayer.Builder(context, renderersFactory)
+        val player = ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
@@ -382,10 +405,18 @@ fun FullscreenPlayerOverlay(
                 volume = 1f
                 repeatMode = Player.REPEAT_MODE_OFF
             }
+        Triple(player, localTap, localSmartAudio)
+    }
+    val exoPlayer = playerBundle.first
+    val audioTap = playerBundle.second
+    val smartAudioProcessor = playerBundle.third
+
+    LaunchedEffect(smartAudioProcessor, smartAudioProfile) {
+        smartAudioProcessor.profile = smartAudioProfile
     }
 
     // Lifecycle for on-device AI caption engine (kept warm in CaptionEnginePool across channel switches)
-    DisposableEffect(aiCcEnabled, aiCaptionModel, modelState, mediaKey, isSeekableStream, commercialDetectionEnabled, commercialDetector) {
+    DisposableEffect(aiCcEnabled, aiCaptionModel, isAiModelReady, captionEpoch, mediaKey, isSeekableStream, commercialDetectionEnabled, commercialDetector, audioTap) {
         val ready = modelState as? ModelDownloadState.Ready
         if (aiCcEnabled && ready != null) {
             val engine = CaptionEnginePool.acquire(ready.paths)
@@ -447,11 +478,14 @@ fun FullscreenPlayerOverlay(
                 noticeText = "Skipped marked commercial"
             } else {
                 val consecutiveHop = (nowWall - lastSmartHopWallMs) <= 15_000L
-                smartHopCount = if (consecutiveHop) smartHopCount + 1 else 1
-                val hopMs = if (smartHopCount == 1) 120_000L else 30_000L
+                val nextHopCount = if (consecutiveHop) smartHopCount + 1 else 1
+                val hopMs = if (nextHopCount == 1) 120_000L else 30_000L
                 targetPos = (cur + hopMs).coerceAtMost(dur - 5_000L).coerceAtLeast(cur)
-                lastSmartHopWallMs = nowWall
-                commercialDetector.recordManualOrSkippedSpan(cur, targetPos, "Skipped commercial")
+                if (targetPos > cur + 1_000L) {
+                    smartHopCount = nextHopCount
+                    lastSmartHopWallMs = nowWall
+                    commercialDetector.recordManualOrSkippedSpan(cur, targetPos, "Skipped commercial")
+                }
                 noticeText = if (hopMs >= 120_000L) "Skipped ahead +2:00 (Undo available)" else "Skipped ahead +0:30 (Undo available)"
             }
             if (targetPos > cur + 1_000L) {
@@ -509,7 +543,7 @@ fun FullscreenPlayerOverlay(
         captionEngine?.resetStream()
     }
 
-    LaunchedEffect(aiCcEnabled, aiCaptionModel, modelState) {
+    LaunchedEffect(aiCcEnabled, aiCaptionModel, isAiModelReady) {
         if (aiCcEnabled && (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error)) {
             modelManager.downloadModels(aiCaptionModel)
         }
@@ -529,8 +563,8 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    val aiCaptionLines by (captionEngine?.captionLines ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsState()
-    val aiStatusMessage by (captionEngine?.statusMessage ?: kotlinx.coroutines.flow.MutableStateFlow(null)).collectAsState()
+    val aiCaptionLines by (captionEngine?.captionLines ?: EMPTY_CAPTION_LINES_FLOW).collectAsState()
+    val aiStatusMessage by (captionEngine?.statusMessage ?: EMPTY_CAPTION_STATUS_FLOW).collectAsState()
 
     DisposableEffect(exoPlayer, target) {
         val listener = object : Player.Listener {
@@ -639,34 +673,34 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    LaunchedEffect(target, liveTimeshiftEnabled) {
-        if (target is FullscreenPlaybackTarget.Live && liveTimeshiftEnabled) {
-            val candidateUrl = timeshiftUpstreamUrlProvider(target.channel).ifBlank { primaryUrl }
-            val looksTs = candidateUrl.startsWith("http") && !candidateUrl.contains(".m3u8", ignoreCase = true)
-            if (looksTs) {
-                val res = timeshiftServer.start(candidateUrl, proxyAddr = tailnetProxyProvider())
-                if (res.isSuccess) {
-                    liveTimeshiftActive = true
-                    activeUrl = res.getOrThrow()
-                } else {
-                    liveTimeshiftActive = false
-                }
+    LaunchedEffect(target, liveTimeshiftEnabled, shouldStartTimeshift) {
+        if (shouldStartTimeshift) {
+            val res = timeshiftServer.start(candidateTsUrl, proxyAddr = tailnetProxyProvider())
+            if (res.isSuccess) {
+                liveTimeshiftActive = true
+                activeUrl = res.getOrThrow()
             } else {
                 liveTimeshiftActive = false
-                timeshiftServer.stop()
+                activeUrl = primaryUrl
             }
         } else {
             liveTimeshiftActive = false
             timeshiftServer.stop()
+            activeUrl = primaryUrl
         }
     }
 
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+            if (event == Lifecycle.Event.ON_PAUSE) {
                 exoPlayer.pause()
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+                timeshiftServer.stop()
+                liveTimeshiftActive = false
             } else if (event == Lifecycle.Event.ON_RESUME) {
                 exoPlayer.playWhenReady = true
+                if (aiCcEnabled) captionEpoch++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -681,13 +715,14 @@ fun FullscreenPlayerOverlay(
     }
 
     LaunchedEffect(activeUrl, reloadNonce, exoPlayer) {
+        val urlToPlay = activeUrl ?: return@LaunchedEffect
         errorMessage = null
         isBuffering = true
         showOsd = true
         osdTick++
 
-        val builder = MediaItem.Builder().setUri(activeUrl)
-        if (activeUrl.endsWith(".m3u8", ignoreCase = true)) {
+        val builder = MediaItem.Builder().setUri(urlToPlay)
+        if (urlToPlay.endsWith(".m3u8", ignoreCase = true)) {
             builder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         exoPlayer.setMediaItem(builder.build())
@@ -934,6 +969,9 @@ fun FullscreenPlayerOverlay(
             update = { view ->
                 if (view.player !== exoPlayer) view.player = exoPlayer
                 view.subtitleView?.visibility = if (nativeCcEnabled) View.VISIBLE else View.GONE
+            },
+            onRelease = { view ->
+                view.player = null
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -2425,61 +2463,47 @@ private fun SeekProgressBarWithCommercials(
     currentPosMs: Long
 ) {
     val amber = Color(0xFFF59E0B)
+    val progressColor = TvColors.HuluGreen.copy(alpha = 0.90f)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(
+        Spacer(
             modifier = Modifier
                 .fillMaxWidth(0.50f)
                 .height(6.dp)
                 .clip(RoundedCornerShape(3.dp))
-                .background(Color.White.copy(alpha = 0.18f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
-                    .background(TvColors.HuluGreen.copy(alpha = 0.90f))
-            )
-            if (durationMs > 0L) {
-                spans.forEach { span ->
-                    val startFrac = (span.startMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    val endFrac = (span.endMs.toFloat() / durationMs.toFloat()).coerceIn(startFrac, 1f)
-                    val clampedEnd = endFrac.coerceAtLeast(startFrac + 0.012f).coerceAtMost(1f)
-                    val widthFrac = (clampedEnd - startFrac).coerceAtLeast(0.012f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(clampedEnd)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
-                                .fillMaxWidth((widthFrac / clampedEnd.coerceAtLeast(0.012f)).coerceIn(0f, 1f))
-                                .background(amber.copy(alpha = 0.92f))
+                .drawBehind {
+                    drawRect(color = Color.White.copy(alpha = 0.18f))
+                    val pWidth = size.width * progressFraction.coerceIn(0f, 1f)
+                    if (pWidth > 0f) {
+                        drawRect(
+                            color = progressColor,
+                            size = Size(pWidth, size.height)
                         )
                     }
-                }
-                if (activeSpanStartMs >= 0L && currentPosMs > activeSpanStartMs) {
-                    val startFrac = (activeSpanStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    val endFrac = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(startFrac, 1f)
-                    val clampedEnd = endFrac.coerceAtLeast(startFrac + 0.012f).coerceAtMost(1f)
-                    val widthFrac = (clampedEnd - startFrac).coerceAtLeast(0.012f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(clampedEnd)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
-                                .fillMaxWidth((widthFrac / clampedEnd.coerceAtLeast(0.012f)).coerceIn(0f, 1f))
-                                .background(amber)
-                        )
+                    if (durationMs > 0L) {
+                        val minSegW = (size.width * 0.012f).coerceAtLeast(3f)
+                        spans.forEach { span ->
+                            val startX = (span.startMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * size.width
+                            val endX = (span.endMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * size.width
+                            val segW = (endX - startX).coerceAtLeast(minSegW).coerceAtMost(size.width - startX)
+                            drawRect(
+                                color = amber.copy(alpha = 0.92f),
+                                topLeft = Offset(startX, 0f),
+                                size = Size(segW, size.height)
+                            )
+                        }
+                        if (activeSpanStartMs >= 0L && currentPosMs > activeSpanStartMs) {
+                            val startX = (activeSpanStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * size.width
+                            val endX = (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * size.width
+                            val segW = (endX - startX).coerceAtLeast(minSegW).coerceAtMost(size.width - startX)
+                            drawRect(
+                                color = amber,
+                                topLeft = Offset(startX, 0f),
+                                size = Size(segW, size.height)
+                            )
+                        }
                     }
                 }
-            }
-        }
+        )
         if (spans.isNotEmpty() || activeSpanStartMs >= 0L) {
             val count = spans.size + if (activeSpanStartMs >= 0L) 1 else 0
             Text(
@@ -2491,6 +2515,11 @@ private fun SeekProgressBarWithCommercials(
         }
     }
 }
+
+private val EMPTY_CAPTION_LINES_FLOW: kotlinx.coroutines.flow.StateFlow<List<String>> =
+    kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+private val EMPTY_CAPTION_STATUS_FLOW: kotlinx.coroutines.flow.StateFlow<String?> =
+    kotlinx.coroutines.flow.MutableStateFlow(null)
 
 private fun formatDuration(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)

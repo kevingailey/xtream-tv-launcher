@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.assistant
 
+import com.xtreamtv.launcher.data.network.AppHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -35,7 +36,7 @@ data class ChatCompletionChoice(
 )
 
 class OpenAiAssistantClient(
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = AppHttpClient.shared.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

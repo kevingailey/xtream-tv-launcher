@@ -176,7 +176,8 @@ class SettingsParityTest {
             SettingKey.OTA_GITHUB_TOKEN to (settingsOverlay.contains("state.settings.otaGithubToken") && settingsOverlay.contains("onSaveOtaConfig")),
             SettingKey.LIVE_TIMESHIFT_ENABLED to (settingsOverlay.contains("state.settings.liveTimeshiftEnabled") && settingsOverlay.contains("onToggleLiveTimeshiftEnabled")),
             SettingKey.ASSISTANT_FEEDBACK_LOGGING to (settingsOverlay.contains("state.settings.assistantFeedbackLogging") && settingsOverlay.contains("onToggleAssistantFeedbackLogging")),
-            SettingKey.SMART_AUDIO_PROFILE to (settingsOverlay.contains("state.settings.smartAudioProfile") && settingsOverlay.contains("SmartAudioProfile.entries") && settingsOverlay.contains("onSelectSmartAudioProfile"))
+            SettingKey.SMART_AUDIO_PROFILE to (settingsOverlay.contains("state.settings.smartAudioProfile") && settingsOverlay.contains("SmartAudioProfile.entries") && settingsOverlay.contains("onSelectSmartAudioProfile")),
+            SettingKey.WEB_SETTINGS_PIN to (settingsOverlay.contains("state.settings.webSettingsPin") && settingsOverlay.contains("onSaveWebSettingsPin"))
         )
 
         checks.forEach { (key, present) ->
@@ -303,9 +304,10 @@ class SettingsParityTest {
                 put(SettingKey.AUTO_MUTE_COMMERCIALS.jsonKey, true)
                 put(SettingKey.OTA_GITHUB_REPO.jsonKey, "acme/my-tv-fork")
                 put(SettingKey.OTA_GITHUB_TOKEN.jsonKey, "ghp_test123")
-                put(SettingKey.LIVE_TIMESHIFT_ENABLED.jsonKey, false)
+                put(SettingKey.LIVE_TIMESHIFT_ENABLED.jsonKey, true)
                 put(SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey, false)
                 put(SettingKey.SMART_AUDIO_PROFILE.jsonKey, SmartAudioProfile.NIGHT_MODE.name)
+                put(SettingKey.WEB_SETTINGS_PIN.jsonKey, "4321")
             }
 
             val postResp = httpPostJson("$base/api/settings", payload.toString())
@@ -358,14 +360,20 @@ class SettingsParityTest {
                 autoMuteCommercials = true,
                 otaGithubRepo = "acme/my-tv-fork",
                 otaGithubToken = "ghp_test123",
-                liveTimeshiftEnabled = false,
+                liveTimeshiftEnabled = true,
                 assistantFeedbackLogging = false,
-                smartAudioProfile = SmartAudioProfile.NIGHT_MODE
+                smartAudioProfile = SmartAudioProfile.NIGHT_MODE,
+                webSettingsPin = "4321"
             )
             assertEquals(expected, store.readCurrent())
 
-            // Follow-up GET echoes all 12 updated values
-            val afterResp = httpGet("$base/api/settings")
+            // Once webSettingsPin is set, unauthenticated GET is rejected
+            val unauthResp = httpGet("$base/api/settings")
+            assertEquals(401, unauthResp.code)
+
+            // Follow-up GET with X-Xtream-Pin echoes all 50 updated values
+            val pinHeaders = mapOf("X-Xtream-Pin" to "4321")
+            val afterResp = httpGet("$base/api/settings", pinHeaders)
             assertEquals(200, afterResp.code)
             val afterSettings = json.parseToJsonElement(afterResp.body).jsonObject.getValue("settings").jsonObject
             assertEquals(expected.serverUrl, afterSettings.getValue("serverUrl").jsonPrimitive.content)
@@ -417,19 +425,20 @@ class SettingsParityTest {
             assertEquals(expected.liveTimeshiftEnabled, afterSettings.getValue("liveTimeshiftEnabled").jsonPrimitive.boolean)
             assertEquals(expected.assistantFeedbackLogging, afterSettings.getValue("assistantFeedbackLogging").jsonPrimitive.boolean)
             assertEquals(expected.smartAudioProfile.name, afterSettings.getValue("smartAudioProfile").jsonPrimitive.content)
+            assertEquals(expected.webSettingsPin, afterSettings.getValue("webSettingsPin").jsonPrimitive.content)
 
             // 5. Invalid enum value returns 400 and does NOT mutate store
-            val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""")
+            val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""", pinHeaders)
             assertEquals(400, badTintResp.code)
             assertEquals(expected, store.readCurrent())
 
             // 6. Invalid dwell value returns 400 and does NOT mutate store
-            val badDwellResp = httpPostJson("$base/api/settings", """{"previewDwellMs":9999}""")
+            val badDwellResp = httpPostJson("$base/api/settings", """{"previewDwellMs":9999}""", pinHeaders)
             assertEquals(400, badDwellResp.code)
             assertEquals(expected, store.readCurrent())
 
             // 7. Wrong JSON type returns 400 and does NOT mutate store
-            val badTypeResp = httpPostJson("$base/api/settings", """{"mutePreview":"yes"}""")
+            val badTypeResp = httpPostJson("$base/api/settings", """{"mutePreview":"yes"}""", pinHeaders)
             assertEquals(400, badTypeResp.code)
             assertEquals(expected, store.readCurrent())
         } finally {
@@ -449,11 +458,12 @@ class SettingsParityTest {
 
     private data class HttpResp(val code: Int, val contentType: String, val body: String)
 
-    private fun httpGet(url: String): HttpResp {
+    private fun httpGet(url: String, headers: Map<String, String> = emptyMap()): HttpResp {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 5_000
             readTimeout = 5_000
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -461,13 +471,14 @@ class SettingsParityTest {
         return HttpResp(code, conn.contentType.orEmpty(), body)
     }
 
-    private fun httpPostJson(url: String, jsonBody: String): HttpResp {
+    private fun httpPostJson(url: String, jsonBody: String, headers: Map<String, String> = emptyMap()): HttpResp {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 5_000
             readTimeout = 5_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode

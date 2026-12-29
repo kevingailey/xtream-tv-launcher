@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.player
 
+import com.xtreamtv.launcher.data.network.AppHttpClient
 import com.xtreamtv.launcher.data.xtream.XtreamApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedOutputStream
@@ -62,7 +64,8 @@ class TsSegmenter(
     private val currentBuffer = ByteArrayOutputStream(256 * 1024)
     private var currentSegStartMs = 0L
     private var currentSegHasData = false
-    private val residual = ByteArrayOutputStream(TS_PACKET_SIZE * 2)
+    private var scratchBuf = ByteArray(32 * 1024 + TS_PACKET_SIZE * 2)
+    private var residualLen = 0
 
     init {
         sessionDir.mkdirs()
@@ -70,44 +73,58 @@ class TsSegmenter(
 
     fun feed(bytes: ByteArray, length: Int = bytes.size) {
         if (length <= 0) return
-        val combined: ByteArray = if (residual.size() > 0) {
-            val prev = residual.toByteArray()
-            residual.reset()
-            ByteArray(prev.size + length).also {
-                System.arraycopy(prev, 0, it, 0, prev.size)
-                System.arraycopy(bytes, 0, it, prev.size, length)
-            }
-        } else {
-            if (length == bytes.size) bytes else bytes.copyOf(length)
+        val needed = residualLen + length
+        if (scratchBuf.size < needed) {
+            val grown = ByteArray(needed + TS_PACKET_SIZE * 2)
+            if (residualLen > 0) System.arraycopy(scratchBuf, 0, grown, 0, residualLen)
+            scratchBuf = grown
         }
+        System.arraycopy(bytes, 0, scratchBuf, residualLen, length)
+        val totalLen = residualLen + length
+        val combined = scratchBuf
 
         val nowMs = nowMsProvider()
+        val pendingWrites = mutableListOf<PendingSegment>()
         var offset = 0
-        while (offset + TS_PACKET_SIZE <= combined.size) {
-            if (combined[offset] != TS_SYNC_BYTE) {
-                offset++
-                continue
+        // Single lock acquisition per feed() batch instead of ~170x per 32 KB chunk
+        synchronized(lock) {
+            while (offset + TS_PACKET_SIZE <= totalLen) {
+                if (combined[offset] != TS_SYNC_BYTE) {
+                    offset++
+                    continue
+                }
+                if (offset + TS_PACKET_SIZE < totalLen && combined[offset + TS_PACKET_SIZE] != TS_SYNC_BYTE) {
+                    offset++
+                    continue
+                }
+                handlePacketLocked(combined, offset, nowMs, pendingWrites)
+                offset += TS_PACKET_SIZE
             }
-            if (offset + TS_PACKET_SIZE < combined.size && combined[offset + TS_PACKET_SIZE] != TS_SYNC_BYTE) {
-                offset++
-                continue
-            }
-            handlePacket(combined, offset, nowMs)
-            offset += TS_PACKET_SIZE
         }
-        if (offset < combined.size) {
-            residual.write(combined, offset, combined.size - offset)
+        residualLen = totalLen - offset
+        if (residualLen > 0 && offset > 0) {
+            System.arraycopy(combined, offset, scratchBuf, 0, residualLen)
         }
+        // Write flushed segments to eMMC OUTSIDE lock so loopback HTTP fetches never stall
+        pendingWrites.forEach { finalizeSegmentWrite(it) }
     }
 
+    private class PendingSegment(
+        val seq: Int,
+        val file: File,
+        val bytes: ByteArray,
+        val durationMs: Long
+    )
+
     fun flushCurrent(force: Boolean = false): TimeshiftSegment? {
-        synchronized(lock) {
+        val pending = synchronized(lock) {
             if (!currentSegHasData || currentBuffer.size() == 0) return null
             val nowMs = nowMsProvider()
             val durMs = (nowMs - currentSegStartMs).coerceAtLeast(1_000L)
             if (!force && durMs < 500L) return null
-            return writeSegmentLocked(durMs)
+            detachSegmentLocked(durMs)
         }
+        return finalizeSegmentWrite(pending)
     }
 
     fun segmentCount(): Int = synchronized(lock) { segments.size }
@@ -143,15 +160,25 @@ class TsSegmenter(
         totalDiskBytes = 0L
         currentBuffer.reset()
         currentSegHasData = false
-        residual.reset()
+        residualLen = 0
         runCatching { sessionDir.deleteRecursively() }
     }
 
-    private fun handlePacket(data: ByteArray, offset: Int, nowMs: Long) {
+    private fun handlePacketLocked(
+        data: ByteArray,
+        offset: Int,
+        nowMs: Long,
+        pendingWrites: MutableList<PendingSegment>
+    ) {
         val b1 = data[offset + 1].toInt() and 0xFF
         val b2 = data[offset + 2].toInt() and 0xFF
         val pusi = (b1 and 0x40) != 0
         val pid = ((b1 and 0x1F) shl 8) or b2
+        val afc = (data[offset + 3].toInt() ushr 4) and 0x03
+        val hasRai = if (afc == 2 || afc == 3) {
+            val adaptLen = data[offset + 4].toInt() and 0xFF
+            adaptLen >= 1 && (data[offset + 5].toInt() and 0x40) != 0
+        } else false
 
         if (pid == 0x0000) {
             patPacket = data.copyOfRange(offset, offset + TS_PACKET_SIZE)
@@ -160,55 +187,65 @@ class TsSegmenter(
             pmtPacket = data.copyOfRange(offset, offset + TS_PACKET_SIZE)
         }
 
-        synchronized(lock) {
-            if (!currentSegHasData) {
-                currentSegStartMs = nowMs
-                currentSegHasData = true
-                // Prepend latest PAT/PMT so every segment is independently decodable on seek/rewind
-                patPacket?.let { currentBuffer.write(it) }
-                pmtPacket?.let { currentBuffer.write(it) }
-            }
-
-            val elapsed = nowMs - currentSegStartMs
-            val isFirstSeg = segments.isEmpty()
-            val shouldCutForSize = isFirstSeg && currentBuffer.size() >= FIRST_SEG_MIN_BYTES && elapsed >= 800L
-            val shouldCutNormal = !isFirstSeg && ((pusi && elapsed >= segmentTargetMs) || elapsed >= segmentMaxMs)
-            val shouldCutFirst = isFirstSeg && ((pusi && elapsed >= firstSegmentTargetMs) || elapsed >= segmentMaxMs)
-
-            if (currentBuffer.size() > 0 && (shouldCutForSize || shouldCutFirst || shouldCutNormal)) {
-                writeSegmentLocked(elapsed.coerceAtLeast(1_000L))
-                currentSegStartMs = nowMs
-                currentSegHasData = true
-                patPacket?.let { currentBuffer.write(it) }
-                pmtPacket?.let { currentBuffer.write(it) }
-            }
-
-            currentBuffer.write(data, offset, TS_PACKET_SIZE)
+        if (!currentSegHasData) {
+            currentSegStartMs = nowMs
+            currentSegHasData = true
+            // Prepend latest PAT/PMT so every segment is independently decodable on seek/rewind
+            patPacket?.let { currentBuffer.write(it) }
+            pmtPacket?.let { currentBuffer.write(it) }
         }
+
+        val elapsed = nowMs - currentSegStartMs
+        val isFirstSeg = segments.isEmpty() && pendingWrites.isEmpty()
+        val cutBoundary = hasRai || pusi
+        val shouldCutForSize = isFirstSeg && currentBuffer.size() >= FIRST_SEG_MIN_BYTES && elapsed >= 800L
+        val shouldCutNormal = !isFirstSeg && ((hasRai && elapsed >= segmentTargetMs) || (pusi && elapsed >= segmentMaxMs - 800L) || elapsed >= segmentMaxMs)
+        val shouldCutFirst = isFirstSeg && ((cutBoundary && elapsed >= firstSegmentTargetMs) || elapsed >= segmentMaxMs)
+
+        if (currentBuffer.size() > 0 && (shouldCutForSize || shouldCutFirst || shouldCutNormal)) {
+            pendingWrites.add(detachSegmentLocked(elapsed.coerceAtLeast(1_000L)))
+            currentSegStartMs = nowMs
+            currentSegHasData = true
+            patPacket?.let { currentBuffer.write(it) }
+            pmtPacket?.let { currentBuffer.write(it) }
+        }
+
+        currentBuffer.write(data, offset, TS_PACKET_SIZE)
     }
 
-    private fun writeSegmentLocked(durationMs: Long): TimeshiftSegment {
+    private fun detachSegmentLocked(durationMs: Long): PendingSegment {
         val seq = nextSeq++
         val segFile = File(sessionDir, "seg_$seq.ts")
         val bytes = currentBuffer.toByteArray()
         currentBuffer.reset()
         currentSegHasData = false
-        FileOutputStream(segFile).use { it.write(bytes) }
-        val seg = TimeshiftSegment(
+        return PendingSegment(
             seq = seq,
             file = segFile,
-            durationMs = durationMs.coerceAtLeast(1_000L),
-            sizeBytes = bytes.size.toLong()
+            bytes = bytes,
+            durationMs = durationMs.coerceAtLeast(1_000L)
         )
-        segments.addLast(seg)
-        totalDiskBytes += seg.sizeBytes
+    }
 
-        // Enforce bounded ring buffer disk cap
-        while (totalDiskBytes > maxDiskBytes && segments.size > 2) {
-            val evicted = segments.removeFirst()
-            totalDiskBytes = (totalDiskBytes - evicted.sizeBytes).coerceAtLeast(0L)
-            mediaSequence = evicted.seq + 1
-            runCatching { evicted.file.delete() }
+    private fun finalizeSegmentWrite(pending: PendingSegment): TimeshiftSegment {
+        FileOutputStream(pending.file).use { it.write(pending.bytes) }
+        val seg = TimeshiftSegment(
+            seq = pending.seq,
+            file = pending.file,
+            durationMs = pending.durationMs,
+            sizeBytes = pending.bytes.size.toLong()
+        )
+        synchronized(lock) {
+            segments.addLast(seg)
+            totalDiskBytes += seg.sizeBytes
+
+            // Enforce bounded ring buffer disk cap
+            while (totalDiskBytes > maxDiskBytes && segments.size > 2) {
+                val evicted = segments.removeFirst()
+                totalDiskBytes = (totalDiskBytes - evicted.sizeBytes).coerceAtLeast(0L)
+                mediaSequence = evicted.seq + 1
+                runCatching { evicted.file.delete() }
+            }
         }
         return seg
     }
@@ -263,6 +300,9 @@ class LiveTimeshiftServer(
     private var acceptJob: Job? = null
     private var segmenter: TsSegmenter? = null
 
+    @Volatile
+    private var activeCall: Call? = null
+
     private val _bufferedDurationMs = MutableStateFlow(0L)
     val bufferedDurationMs: StateFlow<Long> = _bufferedDurationMs.asStateFlow()
 
@@ -314,7 +354,9 @@ class LiveTimeshiftServer(
                     .get()
                     .build()
                 runCatching {
-                    okClient.newCall(req).execute().use { resp ->
+                    val call = okClient.newCall(req)
+                    activeCall = call
+                    call.execute().use { resp ->
                         if (!resp.isSuccessful) {
                             throw IllegalStateException("Upstream HTTP ${resp.code}")
                         }
@@ -333,6 +375,7 @@ class LiveTimeshiftServer(
                         }
                     }
                 }
+                activeCall = null
                 seg.flushCurrent(force = true)
                 _bufferedDurationMs.value = seg.bufferedDurationMs()
             }
@@ -363,6 +406,8 @@ class LiveTimeshiftServer(
     fun stop() {
         running = false
         activePlaylistUrl = ""
+        runCatching { activeCall?.cancel() }
+        activeCall = null
         ingestJob?.cancel()
         acceptJob?.cancel()
         ingestJob = null
@@ -434,7 +479,7 @@ class LiveTimeshiftServer(
     }
 
     private fun buildHttpClient(proxyAddr: String?, url: String): OkHttpClient {
-        val base = OkHttpClient.Builder()
+        val base = AppHttpClient.shared.newBuilder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)

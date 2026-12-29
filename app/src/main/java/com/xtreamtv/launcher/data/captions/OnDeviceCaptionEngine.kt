@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.captions
 
+import android.os.Build
 import android.os.Process
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
@@ -40,11 +41,28 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private class AudioChunk(val samples: FloatArray, val mediaPosMs: Long)
+    private class RawPcmChunk(
+        var bytes: ByteArray = ByteArray(0),
+        var length: Int = 0,
+        var sampleRate: Int = 48_000,
+        var channelCount: Int = 2,
+        var isFloat: Boolean = false,
+        var mediaPosMs: Long = -1L
+    )
 
-    private val audioChannel = Channel<AudioChunk>(
-        capacity = 32,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    private val slotPool = Array(POOL_CAPACITY) { RawPcmChunk() }
+    private val freeSlots = ArrayDeque<RawPcmChunk>(POOL_CAPACITY).apply {
+        slotPool.forEach { addLast(it) }
+    }
+    private val poolLock = Any()
+    private val resampleScratch = PcmResampler.Scratch()
+
+    private val audioChannel = Channel<RawPcmChunk>(
+        capacity = POOL_CAPACITY,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        onUndeliveredElement = { dropped ->
+            synchronized(poolLock) { freeSlots.addLast(dropped) }
+        }
     )
 
     @Volatile
@@ -107,21 +125,28 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         isFloat: Boolean = false,
         mediaPosMs: Long = -1L
     ) {
-        if (released || CaptionEnginePool.isPausedForAssistantSpeech()) return
-        val mono16k = if (isFloat) {
-            PcmResampler.pcmFloatToMono16k(pcmBytes, length, sampleRate, channelCount)
-        } else {
-            PcmResampler.pcm16ToMono16k(pcmBytes, length, sampleRate, channelCount)
+        if (released || length <= 0 || CaptionEnginePool.isPausedForAssistantSpeech()) return
+        val slot = synchronized(poolLock) { freeSlots.removeFirstOrNull() } ?: return
+        val safeLen = length.coerceAtMost(pcmBytes.size)
+        if (slot.bytes.size < safeLen) {
+            slot.bytes = ByteArray(safeLen)
         }
-        if (mono16k.isNotEmpty()) {
-            audioChannel.trySend(AudioChunk(mono16k, mediaPosMs))
+        System.arraycopy(pcmBytes, 0, slot.bytes, 0, safeLen)
+        slot.length = safeLen
+        slot.sampleRate = sampleRate
+        slot.channelCount = channelCount
+        slot.isFloat = isFloat
+        slot.mediaPosMs = mediaPosMs
+        if (audioChannel.trySend(slot).isFailure) {
+            synchronized(poolLock) { freeSlots.addLast(slot) }
         }
     }
 
     fun resetStream() {
         resetRequested = true
-        while (audioChannel.tryReceive().isSuccess) {
-            // Drop stale audio buffered from previous channel or session.
+        while (true) {
+            val stale = audioChannel.tryReceive().getOrNull() ?: break
+            synchronized(poolLock) { freeSlots.addLast(stale) }
         }
         formatter.clear()
         CaptionTranscriptBuffer.clear()
@@ -148,7 +173,8 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
     private fun initNative() {
         if (released) return
         val initStartMs = System.currentTimeMillis()
-        val asrThreads = if (modelPaths.model == AiCaptionModel.ZIPFORMER_20M) 1 else 2
+        val is32BitArm = Build.SUPPORTED_ABIS.firstOrNull()?.startsWith("armeabi") == true
+        val asrThreads = if (modelPaths.model == AiCaptionModel.ZIPFORMER_20M || is32BitArm) 1 else 2
         _statusMessage.value = "Loading AI CC model…"
         val vadConfig = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
@@ -225,9 +251,23 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         var spanLastPosMs = -1L
         var spanLastFlushPosMs = -1L
 
-        for (audioChunk in audioChannel) {
-            val chunk = audioChunk.samples
-            val chunkMediaPosMs = audioChunk.mediaPosMs
+        for (rawChunk in audioChannel) {
+            val chunkLen = try {
+                if (rawChunk.isFloat) {
+                    PcmResampler.pcmFloatToMono16kInto(
+                        rawChunk.bytes, rawChunk.length, rawChunk.sampleRate, rawChunk.channelCount, resampleScratch
+                    )
+                } else {
+                    PcmResampler.pcm16ToMono16kInto(
+                        rawChunk.bytes, rawChunk.length, rawChunk.sampleRate, rawChunk.channelCount, resampleScratch
+                    )
+                }
+            } finally {
+                synchronized(poolLock) { freeSlots.addLast(rawChunk) }
+            }
+            if (chunkLen <= 0) continue
+            val chunk = resampleScratch.out
+            val chunkMediaPosMs = rawChunk.mediaPosMs
             if (released) break
             if (resetRequested) {
                 resetRequested = false
@@ -262,9 +302,9 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
             }
 
             var idx = 0
-            while (idx < chunk.size) {
+            while (idx < chunkLen) {
                 if (released) break
-                val copyCount = minOf(VAD_WINDOW_SIZE - pendingLen, chunk.size - idx)
+                val copyCount = minOf(VAD_WINDOW_SIZE - pendingLen, chunkLen - idx)
                 System.arraycopy(chunk, idx, pendingSamples, pendingLen, copyCount)
                 pendingLen += copyCount
                 idx += copyCount
@@ -283,6 +323,11 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                         rmsCallback.invoke(rms, 32L, chunkMediaPosMs)
                     }
                     localVad.acceptWaveform(pendingSamples)
+                    // CRITICAL: drain Silero VAD's native segment queue so finished speech
+                    // segments (up to 768 KB each) never accumulate into a 275+ MB C++ leak.
+                    while (!localVad.empty()) {
+                        localVad.pop()
+                    }
                     val speechNow = localVad.isSpeechDetected()
                     if (speechNow) lastSpeechMs = nowMs
 
@@ -362,6 +407,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
 
     companion object {
         private const val TAG = "XtreamAiCC"
+        private const val POOL_CAPACITY = 32
         private const val VAD_WINDOW_SIZE = 512 // 32 ms @ 16 kHz
         private const val SPEECH_HANGOVER_MS = 850L
         private const val STALE_CLEAR_MS = 5_000L

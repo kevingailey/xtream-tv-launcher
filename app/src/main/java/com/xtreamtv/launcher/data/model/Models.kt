@@ -342,9 +342,10 @@ data class LauncherSettings(
     val autoMuteCommercials: Boolean = false,
     val otaGithubRepo: String = "kevingailey/xtream-tv-launcher",
     val otaGithubToken: String = "",
-    val liveTimeshiftEnabled: Boolean = true,
+    val liveTimeshiftEnabled: Boolean = false,
     val assistantFeedbackLogging: Boolean = true,
-    val smartAudioProfile: SmartAudioProfile = SmartAudioProfile.SMART_TV_2_1
+    val smartAudioProfile: SmartAudioProfile = SmartAudioProfile.SMART_TV_2_1,
+    val webSettingsPin: String = ""
 )
 
 @Immutable

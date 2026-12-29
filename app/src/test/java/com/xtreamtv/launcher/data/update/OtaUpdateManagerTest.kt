@@ -63,4 +63,12 @@ class OtaUpdateManagerTest {
             sums["xtream-tv-launcher-v1.0.9-armeabi-v7a.apk"]
         )
     }
+
+    @Test
+    fun `OtaReleaseParser rejects mismatched ABI instead of picking wrong APK`() {
+        val onlyArm64 = listOf(
+            OtaAsset("xtream-tv-launcher-v1.0.9-arm64-v8a.apk", "https://example.com/v8a.apk", "", 25_000_000L)
+        )
+        assertEquals(null, OtaReleaseParser.selectAssetForAbi(onlyArm64, listOf("armeabi-v7a")))
+    }
 }

@@ -10,10 +10,16 @@ import com.xtreamtv.launcher.data.model.XtreamAccountInfo
 import com.xtreamtv.launcher.data.model.XtreamCatalogPayload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
 class CatalogCacheRepository(private val cacheFile: File) {
 
@@ -22,14 +28,16 @@ class CatalogCacheRepository(private val cacheFile: File) {
         encodeDefaults = false
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     suspend fun load(serverUrl: String, username: String): XtreamCatalogPayload? = withContext(Dispatchers.IO) {
         if (!cacheFile.exists()) return@withContext null
         val key = cacheKey(serverUrl, username)
         if (key.isBlank()) return@withContext null
 
         runCatching {
-            val raw = cacheFile.readText(Charsets.UTF_8)
-            val snap = json.decodeFromString<CachedCatalog>(raw)
+            val snap = BufferedInputStream(FileInputStream(cacheFile), 32 * 1024).use { bis ->
+                json.decodeFromStream<CachedCatalog>(bis)
+            }
             if (snap.key != key) return@withContext null
             XtreamCatalogPayload(
                 accountInfo = XtreamAccountInfo(
@@ -151,7 +159,11 @@ class CatalogCacheRepository(private val cacheFile: File) {
             val parent = cacheFile.parentFile
             if (parent != null && !parent.exists()) parent.mkdirs()
             val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-            tmp.writeText(json.encodeToString(snap), Charsets.UTF_8)
+            @OptIn(ExperimentalSerializationApi::class)
+            BufferedOutputStream(FileOutputStream(tmp), 32 * 1024).use { bos ->
+                json.encodeToStream(snap, bos)
+                bos.flush()
+            }
             if (cacheFile.exists()) cacheFile.delete()
             tmp.renameTo(cacheFile)
         }

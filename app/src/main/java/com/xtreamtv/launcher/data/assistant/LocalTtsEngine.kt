@@ -8,6 +8,7 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
+import com.xtreamtv.launcher.data.network.AppHttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,7 +48,7 @@ data class LocalTtsPaths(
 
 class LocalTtsManager private constructor(private val modelDir: File) {
 
-    private val client = OkHttpClient.Builder()
+    private val client = AppHttpClient.shared.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .followRedirects(true)

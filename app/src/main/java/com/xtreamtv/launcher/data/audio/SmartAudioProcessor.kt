@@ -34,8 +34,13 @@ class SmartAudioProcessor : BaseAudioProcessor() {
     private var dsp = SmartAudioDsp(48_000)
     private var scratchIn = FloatArray(0)
     private var scratchOut = FloatArray(0)
+    private var shortIn = ShortArray(0)
+    private var shortOut = ShortArray(0)
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+        if (profile == SmartAudioProfile.OFF) {
+            return AudioFormat.NOT_SET
+        }
         val encoding = inputAudioFormat.encoding
         if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) {
             return AudioFormat.NOT_SET
@@ -74,13 +79,19 @@ class SmartAudioProcessor : BaseAudioProcessor() {
         if (scratchOut.size < outSampleCount) scratchOut = FloatArray(outSampleCount)
 
         if (inputIsFloat) {
+            if (scratchIn.size < inSampleCount) scratchIn = FloatArray(inSampleCount)
+            inputBuffer.asFloatBuffer().get(scratchIn, 0, inSampleCount)
+            inputBuffer.position(inputBuffer.position() + inSampleCount * 4)
             for (i in 0 until inSampleCount) {
-                val s = inputBuffer.float
-                scratchIn[i] = if (s.isFinite()) s else 0f
+                if (!scratchIn[i].isFinite()) scratchIn[i] = 0f
             }
         } else {
+            if (shortIn.size < inSampleCount) shortIn = ShortArray(inSampleCount)
+            if (scratchIn.size < inSampleCount) scratchIn = FloatArray(inSampleCount)
+            inputBuffer.asShortBuffer().get(shortIn, 0, inSampleCount)
+            inputBuffer.position(inputBuffer.position() + inSampleCount * 2)
             for (i in 0 until inSampleCount) {
-                scratchIn[i] = inputBuffer.short / 32768f
+                scratchIn[i] = shortIn[i] / 32768f
             }
         }
         // Discard any partial trailing bytes safely
@@ -98,14 +109,15 @@ class SmartAudioProcessor : BaseAudioProcessor() {
         val outBytes = outSampleCount * bytesPerSample
         val out = replaceOutputBuffer(outBytes)
         if (inputIsFloat) {
-            for (i in 0 until outSampleCount) {
-                out.putFloat(scratchOut[i])
-            }
+            out.asFloatBuffer().put(scratchOut, 0, outSampleCount)
+            out.position(outBytes)
         } else {
+            if (shortOut.size < outSampleCount) shortOut = ShortArray(outSampleCount)
             for (i in 0 until outSampleCount) {
-                val pcm = (scratchOut[i] * 32767f).toInt().coerceIn(-32768, 32767)
-                out.putShort(pcm.toShort())
+                shortOut[i] = (scratchOut[i] * 32767f).toInt().coerceIn(-32768, 32767).toShort()
             }
+            out.asShortBuffer().put(shortOut, 0, outSampleCount)
+            out.position(outBytes)
         }
         out.flip()
     }
@@ -114,6 +126,8 @@ class SmartAudioProcessor : BaseAudioProcessor() {
         dsp.reset()
         scratchIn = FloatArray(0)
         scratchOut = FloatArray(0)
+        shortIn = ShortArray(0)
+        shortOut = ShortArray(0)
     }
 }
 
@@ -150,14 +164,38 @@ class SmartAudioDsp(private val sampleRate: Int) {
         outputStereo: FloatArray,
         profile: SmartAudioProfile
     ) {
-        val activeEq = if (profile == SmartAudioProfile.NIGHT_MODE) eqNight else eqSmart
+        if (profile == SmartAudioProfile.OFF) {
+            if (inputChannels == 6) {
+                var inIdx = 0
+                var outIdx = 0
+                for (f in 0 until frameCount) {
+                    val fl = input[inIdx]
+                    val fr = input[inIdx + 1]
+                    val fc = input[inIdx + 2]
+                    val bl = input[inIdx + 4]
+                    val br = input[inIdx + 5]
+                    inIdx += 6
+                    outputStereo[outIdx++] = (fl * 0.707f + fc * 0.50f + bl * 0.50f).coerceIn(-0.99f, 0.99f)
+                    outputStereo[outIdx++] = (fr * 0.707f + fc * 0.50f + br * 0.50f).coerceIn(-0.99f, 0.99f)
+                }
+            } else {
+                System.arraycopy(input, 0, outputStereo, 0, frameCount * 2)
+            }
+            return
+        }
+
+        val isNight = profile == SmartAudioProfile.NIGHT_MODE
+        val eq = if (isNight) eqNight else eqSmart
+        val b0 = eq.b0; val b1 = eq.b1; val b2 = eq.b2; val a1 = eq.a1; val a2 = eq.a2
+        var sL1 = eqL1; var sL2 = eqL2; var sR1 = eqR1; var sR2 = eqR2
+        var localEnv = env
+        var localLfe = lfeLpState
+        val alpha = lfeAlpha
         var inIdx = 0
         var outIdx = 0
 
-        for (f in 0 until frameCount) {
-            var l: Float
-            var r: Float
-            if (inputChannels == 6) {
+        if (inputChannels == 6) {
+            for (f in 0 until frameCount) {
                 val fl = input[inIdx]
                 val fr = input[inIdx + 1]
                 val fc = input[inIdx + 2]
@@ -165,69 +203,56 @@ class SmartAudioDsp(private val sampleRate: Int) {
                 val bl = input[inIdx + 4]
                 val br = input[inIdx + 5]
                 inIdx += 6
+                localLfe += alpha * (lfe - localLfe)
+                val sub = localLfe * 0.35f
+                val center = fc * 1.50f
+                var l = fl * 0.90f + center + bl * 0.55f + sub
+                var r = fr * 0.90f + center + br * 0.55f + sub
 
-                lfeLpState += lfeAlpha * (lfe - lfeLpState)
-                if (profile == SmartAudioProfile.OFF) {
-                    // Neutral ITU downmix when profile is OFF and sink needs stereo
-                    l = fl * 0.707f + fc * 0.50f + bl * 0.50f
-                    r = fr * 0.707f + fc * 0.50f + br * 0.50f
-                    outputStereo[outIdx++] = l.coerceIn(-0.99f, 0.99f)
-                    outputStereo[outIdx++] = r.coerceIn(-0.99f, 0.99f)
-                    continue
-                } else {
-                    // Smart 2.1 dialogue-boosted downmix with low-passed sub fold-in
-                    val sub = lfeLpState * 0.35f
-                    val center = fc * 1.50f
-                    l = fl * 0.90f + center + bl * 0.55f + sub
-                    r = fr * 0.90f + center + br * 0.55f + sub
+                val eqLOut = b0 * l + sL1; sL1 = b1 * l - a1 * eqLOut + sL2; sL2 = b2 * l - a2 * eqLOut; l = eqLOut
+                val eqROut = b0 * r + sR1; sR1 = b1 * r - a1 * eqROut + sR2; sR2 = b2 * r - a2 * eqROut; r = eqROut
+
+                if (isNight) {
+                    val peak = maxOf(abs(l), abs(r))
+                    val coeff = if (peak > localEnv) attackCoeff else releaseCoeff
+                    localEnv = coeff * localEnv + (1f - coeff) * peak
+                    val gain = (if (localEnv > DRC_THRESHOLD) {
+                        ((DRC_THRESHOLD + (localEnv - DRC_THRESHOLD) / DRC_RATIO) / localEnv).coerceIn(0.15f, 1.0f)
+                    } else 1.0f) * NIGHT_MAKEUP_GAIN
+                    l *= gain; r *= gain
                 }
-            } else {
+                outputStereo[outIdx++] = softLimit(l)
+                outputStereo[outIdx++] = softLimit(r)
+            }
+        } else {
+            for (f in 0 until frameCount) {
                 val rawL = input[inIdx]
                 val rawR = input[inIdx + 1]
                 inIdx += 2
-                if (profile == SmartAudioProfile.OFF) {
-                    outputStereo[outIdx++] = rawL
-                    outputStereo[outIdx++] = rawR
-                    continue
+                val mid = (rawL + rawR) * 0.61f // 0.5 * 1.22
+                val side = (rawL - rawR) * 0.46f // 0.5 * 0.92
+                var l = mid + side
+                var r = mid - side
+
+                val eqLOut = b0 * l + sL1; sL1 = b1 * l - a1 * eqLOut + sL2; sL2 = b2 * l - a2 * eqLOut; l = eqLOut
+                val eqROut = b0 * r + sR1; sR1 = b1 * r - a1 * eqROut + sR2; sR2 = b2 * r - a2 * eqROut; r = eqROut
+
+                if (isNight) {
+                    val peak = maxOf(abs(l), abs(r))
+                    val coeff = if (peak > localEnv) attackCoeff else releaseCoeff
+                    localEnv = coeff * localEnv + (1f - coeff) * peak
+                    val gain = (if (localEnv > DRC_THRESHOLD) {
+                        ((DRC_THRESHOLD + (localEnv - DRC_THRESHOLD) / DRC_RATIO) / localEnv).coerceIn(0.15f, 1.0f)
+                    } else 1.0f) * NIGHT_MAKEUP_GAIN
+                    l *= gain; r *= gain
                 }
-                // Stereo mid/side center-image vocal enhancement
-                val mid = (rawL + rawR) * 0.5f
-                val side = (rawL - rawR) * 0.5f
-                val boostedMid = mid * 1.22f
-                val tonedSide = side * 0.92f
-                l = boostedMid + tonedSide
-                r = boostedMid - tonedSide
+                outputStereo[outIdx++] = softLimit(l)
+                outputStereo[outIdx++] = softLimit(r)
             }
-
-            // Vocal presence peaking EQ (2.4 kHz)
-            val eqLOut = activeEq.b0 * l + eqL1
-            eqL1 = activeEq.b1 * l - activeEq.a1 * eqLOut + eqL2
-            eqL2 = activeEq.b2 * l - activeEq.a2 * eqLOut
-            l = eqLOut
-
-            val eqROut = activeEq.b0 * r + eqR1
-            eqR1 = activeEq.b1 * r - activeEq.a1 * eqROut + eqR2
-            eqR2 = activeEq.b2 * r - activeEq.a2 * eqROut
-            r = eqROut
-
-            // Night Mode DRC (4:1 above -18 dBFS + 4.5 dB makeup gain)
-            if (profile == SmartAudioProfile.NIGHT_MODE) {
-                val peak = maxOf(abs(l), abs(r))
-                val coeff = if (peak > env) attackCoeff else releaseCoeff
-                env = coeff * env + (1f - coeff) * peak
-                val gain = if (env > DRC_THRESHOLD) {
-                    val compressed = DRC_THRESHOLD + (env - DRC_THRESHOLD) / DRC_RATIO
-                    (compressed / env).coerceIn(0.15f, 1.0f)
-                } else {
-                    1.0f
-                } * NIGHT_MAKEUP_GAIN
-                l *= gain
-                r *= gain
-            }
-
-            outputStereo[outIdx++] = softLimit(l)
-            outputStereo[outIdx++] = softLimit(r)
         }
+        eqL1 = sL1; eqL2 = sL2; eqR1 = sR1; eqR2 = sR2
+        env = localEnv
+        lfeLpState = localLfe
     }
 
     private class PeakingBiquad(sampleRate: Int, centerHz: Double, q: Double, gainDb: Double) {

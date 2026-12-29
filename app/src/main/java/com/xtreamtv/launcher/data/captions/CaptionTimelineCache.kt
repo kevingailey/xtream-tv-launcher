@@ -89,9 +89,33 @@ object CaptionTimelineCache {
         if (mediaKey.isBlank() || positionMs < 0L) return emptyList()
         val text = synchronized(lock) {
             val tl = streams[mediaKey] ?: return@synchronized ""
-            val active = tl.cues.filter { positionMs in it.startMs..it.endMs }
-            if (active.isEmpty()) return@synchronized ""
-            active.last().text
+            val cues = tl.cues
+            if (cues.isEmpty()) return@synchronized ""
+            // Binary search rightmost cue with startMs <= positionMs, then walk back briefly
+            var lo = 0
+            var hi = cues.size - 1
+            var candidate = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                if (cues[mid].startMs <= positionMs) {
+                    candidate = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            var found = ""
+            var idx = candidate
+            while (idx >= 0) {
+                val cue = cues[idx]
+                if (positionMs in cue.startMs..cue.endMs) {
+                    found = cue.text
+                    break
+                }
+                if (positionMs - cue.startMs > 20_000L) break
+                idx--
+            }
+            found
         }
         if (text.isBlank()) return emptyList()
         return wrapLines(text, maxCharsPerLine = maxCharsPerLine, maxLines = maxLines)
@@ -153,8 +177,10 @@ object CaptionTimelineCache {
         spans.add(insertIdx, newStart..newEnd)
     }
 
+    private val whitespaceRegex = Regex("""\s+""")
+
     private fun wrapLines(text: String, maxCharsPerLine: Int, maxLines: Int): List<String> {
-        val words = text.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val words = text.trim().split(whitespaceRegex).filter { it.isNotEmpty() }
         if (words.isEmpty()) return emptyList()
         val lines = mutableListOf<String>()
         val current = StringBuilder()

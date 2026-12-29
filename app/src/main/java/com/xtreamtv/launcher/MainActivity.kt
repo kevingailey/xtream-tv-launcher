@@ -51,25 +51,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        Coil.setImageLoader(
-            ImageLoader.Builder(applicationContext)
-                .allowRgb565(true)
-                .crossfade(false)
-                .respectCacheHeaders(false)
-                .memoryCache {
-                    MemoryCache.Builder(applicationContext)
-                        .maxSizePercent(0.10)
-                        .build()
-                }
-                .diskCache {
-                    DiskCache.Builder()
-                        .directory(cacheDir.resolve("image_cache"))
-                        .maxSizeBytes(32L * 1024L * 1024L)
-                        .build()
-                }
-                .build()
-        )
-
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
@@ -119,9 +100,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(uiState.fullscreenPlayback != null) {
+                if (uiState.fullscreenPlayback != null) {
+                    Coil.imageLoader(applicationContext).memoryCache?.clear()
+                }
+            }
+
             XtreamTvLauncherTheme(tintColor = uiState.settings.tintColor) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    LauncherHomeScreen(
+                    if (uiState.fullscreenPlayback == null) {
+                        LauncherHomeScreen(
                         state = uiState,
                         loadAppArtwork = viewModel::loadAppArtworkInfo,
                         onSelectSection = viewModel::selectNavSection,
@@ -156,6 +144,7 @@ class MainActivity : ComponentActivity() {
                         onSportsGameClick = viewModel::openSportsGame,
                         onDismissBanner = viewModel::dismissBanner
                     )
+                    }
 
                     uiState.detailsOverlay?.let { details ->
                         MediaDetailsOverlay(
@@ -329,6 +318,7 @@ class MainActivity : ComponentActivity() {
                             onSaveOtaConfig = viewModel::setOtaConfig,
                             onCheckOtaUpdate = viewModel::checkOtaUpdate,
                             onInstallOtaUpdate = viewModel::installOtaUpdate,
+                            onSaveWebSettingsPin = viewModel::setWebSettingsPin,
                             onDownloadAiCaptionModel = { coroutineScope.launch { aiModelManager.downloadModels(selectedAiModel) } },
                             onDeleteAiCaptionModel = { coroutineScope.launch { aiModelManager.deleteModels(selectedAiModel) } },
                             onOpenTailscaleLogin = viewModel::openTailscaleOverlay,
@@ -390,6 +380,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND || level >= TRIM_MEMORY_RUNNING_MODERATE) {
+            Coil.imageLoader(applicationContext).memoryCache?.clear()
+            viewModel.onTrimMemoryPressure()
+        }
         if (level >= TRIM_MEMORY_RUNNING_CRITICAL && viewModel.uiState.value.fullscreenPlayback == null) {
             CaptionEnginePool.releaseAll()
             LocalTtsManager.forContext(applicationContext).releaseRuntime()

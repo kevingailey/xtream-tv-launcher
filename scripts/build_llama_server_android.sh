@@ -36,10 +36,10 @@ build_abi() {
   local ABI="$1"
   local BUILD_DIR="$BUILD_ROOT/build-$ABI"
   local EXTRA_ARGS=()
-  local OPT_FLAGS="-Os -DNDEBUG"
+  local OPT_FLAGS="-O3 -DNDEBUG"
 
   if [[ "$ABI" == "armeabi-v7a" ]]; then
-    OPT_FLAGS="-march=armv7-a -mfpu=neon -Os -DNDEBUG"
+    OPT_FLAGS="-march=armv7-a -mfpu=neon-vfpv4 -O3 -DNDEBUG"
     EXTRA_ARGS+=(
       "-DGGML_CPU_ALL_VARIANTS=OFF"
     )

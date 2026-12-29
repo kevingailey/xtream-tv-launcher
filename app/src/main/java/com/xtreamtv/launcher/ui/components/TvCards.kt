@@ -20,7 +20,11 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -437,7 +441,9 @@ fun TvAppCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val artwork = remember(app.packageName) { loadArtwork(app.packageName) }
+    val artwork by produceState<AppArtwork?>(initialValue = null, key1 = app.packageName) {
+        value = withContext(Dispatchers.IO) { loadArtwork(app.packageName) }
+    }
 
     Column(modifier = modifier.width(176.dp)) {
         Surface(
@@ -461,12 +467,13 @@ fun TvAppCard(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize()
             ) {
-                if (artwork.drawable != null) {
+                val loadedArt = artwork
+                if (loadedArt?.drawable != null) {
                     AsyncImage(
-                        model = artwork.drawable,
+                        model = loadedArt.drawable,
                         contentDescription = app.label,
-                        contentScale = if (artwork.isBanner) ContentScale.Crop else ContentScale.Fit,
-                        modifier = if (artwork.isBanner) Modifier.fillMaxSize() else Modifier.size(56.dp)
+                        contentScale = if (loadedArt.isBanner) ContentScale.Crop else ContentScale.Fit,
+                        modifier = if (loadedArt.isBanner) Modifier.fillMaxSize() else Modifier.size(56.dp)
                     )
                 } else {
                     Text(

@@ -54,7 +54,7 @@ class CaptionAudioTapProcessor(
             inputBuffer.get(reusableBuffer, 0, remaining)
             inputBuffer.position(origPosition)
             onPcmChunk(
-                reusableBuffer.copyOf(remaining),
+                reusableBuffer,
                 remaining,
                 inputAudioFormat.sampleRate,
                 inputAudioFormat.channelCount,

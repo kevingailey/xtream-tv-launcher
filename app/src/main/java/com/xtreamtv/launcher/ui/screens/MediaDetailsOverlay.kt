@@ -49,7 +49,9 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.LocalContentColor as TvLocalContentColor
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.xtreamtv.launcher.data.model.SeriesEpisode
 import com.xtreamtv.launcher.data.model.VodMovie
 import com.xtreamtv.launcher.data.model.VodSeries
@@ -81,8 +83,12 @@ fun MediaDetailsOverlay(
             .background(TvColors.Background)
     ) {
         if (!backdropUrl.isNullOrBlank()) {
+            val ctx = LocalContext.current
+            val backdropReq = remember(ctx, backdropUrl) {
+                ImageRequest.Builder(ctx).data(backdropUrl).size(1280, 720).build()
+            }
             AsyncImage(
-                model = backdropUrl,
+                model = backdropReq,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -271,8 +277,12 @@ fun MediaDetailsOverlay(
                                             .padding(14.dp)
                                     ) {
                                         if (!ep.imageUrl.isNullOrBlank()) {
+                                            val ctx = LocalContext.current
+                                            val thumbReq = remember(ctx, ep.imageUrl) {
+                                                ImageRequest.Builder(ctx).data(ep.imageUrl).size(360, 202).build()
+                                            }
                                             AsyncImage(
-                                                model = ep.imageUrl,
+                                                model = thumbReq,
                                                 contentDescription = ep.title,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier

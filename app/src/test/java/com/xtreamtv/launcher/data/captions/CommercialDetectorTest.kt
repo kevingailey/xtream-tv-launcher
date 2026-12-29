@@ -126,4 +126,11 @@ class CommercialDetectorTest {
         assertFalse(detector.state.value.inCommercial)
         assertNull(CommercialTimelineCache.spanContaining(key, 250_000L))
     }
+
+    @Test
+    fun `single 1-800 mention does not double count into commercial`() {
+        val detector = CommercialDetector(mediaKey = "live_dedup", isSeekable = false)
+        detector.onCaptionText("Call 1-800-555-1234 for more info.", positionMs = -1L, wallNowMs = 1_000L)
+        assertFalse("Single 1-800 mention must not double-count", detector.state.value.inCommercial)
+    }
 }

@@ -122,6 +122,109 @@ object PcmResampler {
         }
         return out
     }
+
+    /** Reusable scratch buffers for zero-allocation resampling on the XtreamAiCC background thread. */
+    class Scratch {
+        var mono = FloatArray(0)
+        var out = FloatArray(0)
+    }
+
+    fun pcm16ToMono16kInto(
+        pcmBytes: ByteArray,
+        length: Int,
+        inputSampleRate: Int,
+        channelCount: Int,
+        scratch: Scratch
+    ): Int {
+        val safeChannels = channelCount.coerceAtLeast(1)
+        val safeRate = inputSampleRate.coerceAtLeast(1)
+        val bytesPerFrame = safeChannels * 2
+        val safeLength = length.coerceIn(0, pcmBytes.size)
+        val frameCount = safeLength / bytesPerFrame
+        if (frameCount <= 0) return 0
+
+        if (scratch.mono.size < frameCount) scratch.mono = FloatArray(frameCount)
+        val mono = scratch.mono
+        var offset = 0
+        for (i in 0 until frameCount) {
+            if (safeChannels == 6) {
+                val fl = readPcm16Sample(pcmBytes, offset)
+                val fr = readPcm16Sample(pcmBytes, offset + 2)
+                val fc = readPcm16Sample(pcmBytes, offset + 4)
+                val bl = readPcm16Sample(pcmBytes, offset + 8)
+                val br = readPcm16Sample(pcmBytes, offset + 10)
+                offset += 12
+                mono[i] = ((fl + fr + 1.414f * fc + 0.5f * bl + 0.5f * br) / 4.414f).coerceIn(-1f, 1f)
+            } else {
+                var sum = 0f
+                for (ch in 0 until safeChannels) {
+                    sum += readPcm16Sample(pcmBytes, offset)
+                    offset += 2
+                }
+                mono[i] = (sum / safeChannels).coerceIn(-1f, 1f)
+            }
+        }
+        return resampleInto(mono, frameCount, safeRate, scratch)
+    }
+
+    fun pcmFloatToMono16kInto(
+        pcmBytes: ByteArray,
+        length: Int,
+        inputSampleRate: Int,
+        channelCount: Int,
+        scratch: Scratch
+    ): Int {
+        val safeChannels = channelCount.coerceAtLeast(1)
+        val safeRate = inputSampleRate.coerceAtLeast(1)
+        val bytesPerFrame = safeChannels * 4
+        val safeLength = length.coerceIn(0, pcmBytes.size)
+        val frameCount = safeLength / bytesPerFrame
+        if (frameCount <= 0) return 0
+
+        if (scratch.mono.size < frameCount) scratch.mono = FloatArray(frameCount)
+        val mono = scratch.mono
+        var offset = 0
+        for (i in 0 until frameCount) {
+            if (safeChannels == 6) {
+                val fl = readPcmFloatSample(pcmBytes, offset)
+                val fr = readPcmFloatSample(pcmBytes, offset + 4)
+                val fc = readPcmFloatSample(pcmBytes, offset + 8)
+                val bl = readPcmFloatSample(pcmBytes, offset + 16)
+                val br = readPcmFloatSample(pcmBytes, offset + 20)
+                offset += 24
+                mono[i] = ((fl + fr + 1.414f * fc + 0.5f * bl + 0.5f * br) / 4.414f).coerceIn(-1f, 1f)
+            } else {
+                var sum = 0f
+                for (ch in 0 until safeChannels) {
+                    sum += readPcmFloatSample(pcmBytes, offset)
+                    offset += 4
+                }
+                mono[i] = (sum / safeChannels).coerceIn(-1f, 1f)
+            }
+        }
+        return resampleInto(mono, frameCount, safeRate, scratch)
+    }
+
+    private fun resampleInto(mono: FloatArray, frameCount: Int, safeRate: Int, scratch: Scratch): Int {
+        if (safeRate == TARGET_SAMPLE_RATE) {
+            if (scratch.out.size < frameCount) scratch.out = FloatArray(frameCount)
+            System.arraycopy(mono, 0, scratch.out, 0, frameCount)
+            return frameCount
+        }
+        val outCount = ((frameCount.toLong() * TARGET_SAMPLE_RATE) / safeRate).toInt().coerceAtLeast(0)
+        if (outCount <= 0) return 0
+        if (scratch.out.size < outCount) scratch.out = FloatArray(outCount)
+        val out = scratch.out
+        val ratio = safeRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
+        for (i in 0 until outCount) {
+            val srcPos = i * ratio
+            val idx = srcPos.toInt()
+            val nextIdx = (idx + 1).coerceAtMost(frameCount - 1)
+            val frac = (srcPos - idx).toFloat()
+            out[i] = mono[idx] + (mono[nextIdx] - mono[idx]) * frac
+        }
+        return outCount
+    }
 }
 
 class RollingCaptionFormatter(

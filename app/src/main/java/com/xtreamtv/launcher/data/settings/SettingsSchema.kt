@@ -88,7 +88,8 @@ enum class SettingKey(
     OTA_GITHUB_TOKEN("otaGithubToken", "GitHub PAT (Private Repo)", "Root Power Tools", SettingInputType.PASSWORD),
     LIVE_TIMESHIFT_ENABLED("liveTimeshiftEnabled", "Live TV Timeshift Buffer", "Playback & Catch-Up", SettingInputType.TOGGLE),
     ASSISTANT_FEEDBACK_LOGGING("assistantFeedbackLogging", "Log Voice Turns for LFM2 Fine-Tune", "Voice Assistant (OpenAI API)", SettingInputType.TOGGLE),
-    SMART_AUDIO_PROFILE("smartAudioProfile", "Smart Audio Profile", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT)
+    SMART_AUDIO_PROFILE("smartAudioProfile", "Smart Audio Profile", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
+    WEB_SETTINGS_PIN("webSettingsPin", "Web Settings PIN (Hotel Wi-Fi Lock)", "Tailscale, Rows & Launcher", SettingInputType.PASSWORD)
 }
 
 @Serializable
@@ -156,7 +157,8 @@ data class SettingsPatch(
     val otaGithubToken: String? = null,
     val liveTimeshiftEnabled: Boolean? = null,
     val assistantFeedbackLogging: Boolean? = null,
-    val smartAudioProfile: SmartAudioProfile? = null
+    val smartAudioProfile: SmartAudioProfile? = null,
+    val webSettingsPin: String? = null
 )
 
 object SettingsSchema {
@@ -287,6 +289,7 @@ object SettingsSchema {
         put(SettingKey.LIVE_TIMESHIFT_ENABLED.jsonKey, settings.liveTimeshiftEnabled)
         put(SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey, settings.assistantFeedbackLogging)
         put(SettingKey.SMART_AUDIO_PROFILE.jsonKey, settings.smartAudioProfile.name)
+        put(SettingKey.WEB_SETTINGS_PIN.jsonKey, settings.webSettingsPin)
     }
 
     fun parsePatch(body: JsonObject): SettingsPatch {
@@ -445,6 +448,9 @@ object SettingsSchema {
         val smartAudioProfile = body[SettingKey.SMART_AUDIO_PROFILE.jsonKey]?.let {
             requireEnum(SettingKey.SMART_AUDIO_PROFILE, it, SmartAudioProfile.entries)
         }
+        val webSettingsPin = body[SettingKey.WEB_SETTINGS_PIN.jsonKey]?.let {
+            requireString(SettingKey.WEB_SETTINGS_PIN, it)
+        }
 
         return SettingsPatch(
             serverUrl = serverUrl,
@@ -495,7 +501,8 @@ object SettingsSchema {
             otaGithubToken = otaGithubToken,
             liveTimeshiftEnabled = liveTimeshiftEnabled,
             assistantFeedbackLogging = assistantFeedbackLogging,
-            smartAudioProfile = smartAudioProfile
+            smartAudioProfile = smartAudioProfile,
+            webSettingsPin = webSettingsPin
         )
     }
 
@@ -558,7 +565,8 @@ object SettingsSchema {
             otaGithubToken = patch.otaGithubToken?.trim() ?: current.otaGithubToken,
             liveTimeshiftEnabled = patch.liveTimeshiftEnabled ?: current.liveTimeshiftEnabled,
             assistantFeedbackLogging = patch.assistantFeedbackLogging ?: current.assistantFeedbackLogging,
-            smartAudioProfile = patch.smartAudioProfile ?: current.smartAudioProfile
+            smartAudioProfile = patch.smartAudioProfile ?: current.smartAudioProfile,
+            webSettingsPin = patch.webSettingsPin?.trim()?.take(16) ?: current.webSettingsPin
         )
     }
 
@@ -691,7 +699,8 @@ object SettingsUiManifest {
         SettingKey.OTA_GITHUB_TOKEN to "SettingsOverlay.kt",
         SettingKey.LIVE_TIMESHIFT_ENABLED to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_FEEDBACK_LOGGING to "SettingsOverlay.kt",
-        SettingKey.SMART_AUDIO_PROFILE to "SettingsOverlay.kt"
+        SettingKey.SMART_AUDIO_PROFILE to "SettingsOverlay.kt",
+        SettingKey.WEB_SETTINGS_PIN to "SettingsOverlay.kt"
     )
 
     val TV_UI_SETTING_KEYS: Set<SettingKey> = TV_UI_SURFACE_BY_KEY.keys

@@ -524,10 +524,8 @@ class CommercialDetector(
             "ask your doctor",
             "talk to your doctor",
             "side effects",
-            "call 1-800",
             "1-800",
             "dot com",
-            ".com",
             "terms apply",
             "limited time",
             "offer ends",
@@ -549,9 +547,7 @@ class CommercialDetector(
             "bundle and save",
             "act now",
             "visit our website",
-            "new episode",
             "premieres",
-            "only on",
             "starting at"
         )
 

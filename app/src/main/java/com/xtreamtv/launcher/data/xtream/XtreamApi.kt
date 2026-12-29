@@ -13,6 +13,7 @@ import com.xtreamtv.launcher.data.model.VodMovie
 import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.model.XtreamAccountInfo
 import com.xtreamtv.launcher.data.model.XtreamCatalogPayload
+import com.xtreamtv.launcher.data.network.AppHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -230,7 +231,7 @@ class XtreamApi(
                             )
                         )
                     }
-                    list.sortedByDescending { it.addedEpochSec }
+                    list.apply { sortByDescending { it.addedEpochSec } }
                 }
             }.getOrDefault(emptyList())
         }
@@ -273,7 +274,7 @@ class XtreamApi(
                             )
                         )
                     }
-                    list.sortedByDescending { it.lastModifiedEpochSec }
+                    list.apply { sortByDescending { it.lastModifiedEpochSec } }
                 }
             }.getOrDefault(emptyList())
         }
@@ -720,7 +721,7 @@ class XtreamApi(
         private const val MAX_CATCHUP_PROGRAMS = 60
         private val rawDateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+        fun defaultClient(): OkHttpClient = AppHttpClient.shared.newBuilder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)

@@ -49,6 +49,9 @@ class WatchHistoryRepository(context: Context) {
     private val file = File(context.applicationContext.filesDir, "watch_history.json")
     private val mutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
+    private var lastDiskWriteMs = 0L
+    private var lastDiskSavedKey = ""
+    private var lastDiskSavedPosMs = -1L
 
     private val _history = MutableStateFlow<List<WatchHistoryItem>>(emptyList())
     val history: StateFlow<List<WatchHistoryItem>> = _history.asStateFlow()
@@ -67,13 +70,22 @@ class WatchHistoryRepository(context: Context) {
         }
     }
 
-    suspend fun recordProgress(item: WatchHistoryItem) = withContext(Dispatchers.IO) {
+    suspend fun recordProgress(item: WatchHistoryItem, forcePersist: Boolean = false) = withContext(Dispatchers.IO) {
         if (item.positionMs < WatchHistoryReducer.MIN_RESUME_MS && !item.watched) return@withContext
         mutex.withLock {
             val next = WatchHistoryReducer.upsert(_history.value, item)
             _history.value = next
-            runCatching {
-                file.writeText(json.encodeToString(next.map { WatchHistoryDto.fromModel(it) }))
+            val nowMs = System.currentTimeMillis()
+            val deltaPos = kotlin.math.abs(item.positionMs - lastDiskSavedPosMs)
+            val shouldPersist = forcePersist ||
+                item.watched ||
+                item.key != lastDiskSavedKey ||
+                (nowMs - lastDiskWriteMs >= 60_000L && deltaPos >= 15_000L)
+            if (shouldPersist) {
+                persistLocked(next)
+                lastDiskWriteMs = nowMs
+                lastDiskSavedKey = item.key
+                lastDiskSavedPosMs = item.positionMs
             }
         }
     }
@@ -82,8 +94,18 @@ class WatchHistoryRepository(context: Context) {
         mutex.withLock {
             val next = _history.value.filterNot { it.key == key }
             _history.value = next
-            runCatching {
-                file.writeText(json.encodeToString(next.map { WatchHistoryDto.fromModel(it) }))
+            persistLocked(next)
+        }
+    }
+
+    private fun persistLocked(items: List<WatchHistoryItem>) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(json.encodeToString(items.map { WatchHistoryDto.fromModel(it) }))
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
             }
         }
     }

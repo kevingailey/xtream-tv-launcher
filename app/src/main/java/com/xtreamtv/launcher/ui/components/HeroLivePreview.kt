@@ -210,7 +210,13 @@ private fun HeroPreviewVideoSurface(
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8_000)
             .setReadTimeoutMs(10_000)
+        val previewLoadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_500, 4_000, 800, 1_200)
+            .setTargetBufferBytes(6 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
         ExoPlayer.Builder(context)
+            .setLoadControl(previewLoadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
@@ -274,8 +280,12 @@ private fun HeroPreviewVideoSurface(
             if (view.player !== exoPlayer) {
                 view.player = exoPlayer
             }
+            view.visibility = if (videoAlpha > 0.05f) android.view.View.VISIBLE else android.view.View.INVISIBLE
         },
-        modifier = modifier.alpha(videoAlpha)
+        onRelease = { view ->
+            view.player = null
+        },
+        modifier = modifier
     )
 }
 

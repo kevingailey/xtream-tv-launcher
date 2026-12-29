@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.drawable.Drawable
+import android.util.LruCache
 import com.xtreamtv.launcher.data.model.TvAppInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,14 +61,20 @@ class InstalledAppsRepository(private val context: Context) {
         )
     }
 
+    private val artworkCache = LruCache<String, AppArtwork>(64)
+
     fun loadAppArtworkInfo(packageName: String): AppArtwork {
+        artworkCache.get(packageName)?.let { return it }
         val pm = context.packageManager
         val banner = runCatching { pm.getApplicationBanner(packageName) }.getOrNull()
-        if (banner != null) {
-            return AppArtwork(drawable = banner, isBanner = true)
+        val resolved = if (banner != null) {
+            AppArtwork(drawable = banner, isBanner = true)
+        } else {
+            val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
+            AppArtwork(drawable = icon, isBanner = false)
         }
-        val icon = runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
-        return AppArtwork(drawable = icon, isBanner = false)
+        artworkCache.put(packageName, resolved)
+        return resolved
     }
 
     fun launchApp(packageName: String): Boolean {

@@ -2,6 +2,7 @@ package com.xtreamtv.launcher.data.update
 
 import android.content.Context
 import android.os.Build
+import com.xtreamtv.launcher.data.network.AppHttpClient
 import com.xtreamtv.launcher.data.root.RootToolsManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,7 +127,14 @@ object OtaReleaseParser {
         val selected = supportedAbis.firstNotNullOfOrNull { abi ->
             apks.firstOrNull { it.name.contains(abi, ignoreCase = true) }
         } ?: apks.firstOrNull { it.name.contains("universal", ignoreCase = true) }
-            ?: apks.first()
+            ?: apks.firstOrNull { apk ->
+                val lower = apk.name.lowercase(Locale.US)
+                !lower.contains("arm64-v8a") &&
+                    !lower.contains("armeabi-v7a") &&
+                    !lower.contains("x86_64") &&
+                    !lower.contains("x86")
+            }
+            ?: return null
         val sha = assets.firstOrNull { it.name.equals("SHA256SUMS.txt", ignoreCase = true) }
         return selected to sha
     }
@@ -151,12 +159,17 @@ class OtaUpdateManager(
     private val rootTools: RootToolsManager,
     private val apiBaseUrl: String = "https://api.github.com"
 ) {
-    private val client = OkHttpClient.Builder()
+    private val client = AppHttpClient.shared.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+
+    init {
+        // Clean up any leftover OTA APK stranded if the previous install killed this process
+        runCatching { File(context.cacheDir, "xtream_ota_update.apk").delete() }
+    }
 
     val currentVersion: String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
@@ -225,27 +238,28 @@ class OtaUpdateManager(
         val apkFile = File(context.cacheDir, "xtream_ota_update.apk")
 
         return@withContext runCatching {
-            // Optional SHA-256 verification from SHA256SUMS.txt
+            // Mandatory SHA-256 verification whenever SHA256SUMS.txt is published on the release
             val expectedHash: String? = if (!release.sha256Url.isNullOrBlank() || !release.sha256ApiAssetUrl.isNullOrBlank()) {
                 val shaUrl = if (cleanToken.isNotEmpty() && !release.sha256ApiAssetUrl.isNullOrBlank()) {
                     release.sha256ApiAssetUrl
                 } else {
                     release.sha256Url.orEmpty()
                 }
-                runCatching {
-                    val req = Request.Builder()
-                        .url(shaUrl)
-                        .header("Accept", if (cleanToken.isNotEmpty()) "application/octet-stream" else "*/*")
-                        .header("User-Agent", "XtreamTVLauncher/$currentVersion")
-                        .apply { if (cleanToken.isNotEmpty()) header("Authorization", "Bearer $cleanToken") }
-                        .get()
-                        .build()
-                    client.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            OtaReleaseParser.parseSha256Sums(resp.body?.string().orEmpty())[release.apkName]
-                        } else null
+                val req = Request.Builder()
+                    .url(shaUrl)
+                    .header("Accept", if (cleanToken.isNotEmpty()) "application/octet-stream" else "*/*")
+                    .header("User-Agent", "XtreamTVLauncher/$currentVersion")
+                    .apply { if (cleanToken.isNotEmpty()) header("Authorization", "Bearer $cleanToken") }
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("Failed downloading SHA256SUMS.txt (HTTP ${resp.code})")
                     }
-                }.getOrNull()
+                    val parsed = OtaReleaseParser.parseSha256Sums(resp.body?.string().orEmpty())
+                    parsed[release.apkName]
+                        ?: throw SecurityException("SHA256SUMS.txt missing entry for ${release.apkName}")
+                }
             } else null
 
             _state.value = OtaUpdateState.Downloading(currentVersion, 0, "Downloading ${release.apkName}…")

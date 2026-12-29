@@ -133,23 +133,20 @@ class RootToolsManager(private val context: Context) {
         }
         val escapedPath = apkFile.absolutePath.replace("'", "'\\''")
         val tmpApk = "/data/local/tmp/xtream_ota.apk"
-        val installScript = buildString {
-            appendLine("cp '$escapedPath' $tmpApk || exit 2")
-            appendLine("chmod 644 $tmpApk")
-            appendLine("pm install -r -d $tmpApk")
-            appendLine("RC=\$?")
-            appendLine("rm -f $tmpApk")
-            appendLine("if [ \$RC -eq 0 ]; then")
-            appendLine("  nohup sh -c 'sleep 1; am start -n com.xtreamtv.launcher/.MainActivity' >/dev/null 2>&1 &")
-            appendLine("fi")
-            appendLine("exit \$RC")
+        // Copy to /data/local/tmp and delete app cache copy BEFORE detached pm install kills this process.
+        val prepCmd = "cp '$escapedPath' $tmpApk && chmod 644 $tmpApk && rm -f '$escapedPath'"
+        val prep = runSu(prepCmd, timeoutSec = 20L)
+            ?: return@withContext Result.failure(IllegalStateException("Root su unavailable preparing OTA APK"))
+        if (prep.exitCode != 0) {
+            return@withContext Result.failure(IllegalStateException("Failed staging OTA APK: ${prep.output.take(180)}"))
         }
-        val res = runSu(installScript, timeoutSec = 90L)
-            ?: return@withContext Result.failure(IllegalStateException("Root su unavailable or install timed out"))
-        if (res.exitCode != 0 || !res.output.contains("Success", ignoreCase = true)) {
-            return@withContext Result.failure(IllegalStateException("pm install failed (code=${res.exitCode}): ${res.output.take(240)}"))
+        val detachedCmd = "nohup sh -c 'pm install -r -d $tmpApk >/data/local/tmp/xtream_ota.log 2>&1; RC=\$?; rm -f $tmpApk; if [ \$RC -eq 0 ]; then sleep 1; am start -n com.xtreamtv.launcher/.MainActivity; fi' </dev/null >/dev/null 2>&1 &"
+        val launched = runSu(detachedCmd, timeoutSec = 5L)
+            ?: return@withContext Result.failure(IllegalStateException("Root su unavailable launching OTA installer"))
+        if (launched.exitCode != 0) {
+            return@withContext Result.failure(IllegalStateException("Failed starting detached install: ${launched.output.take(180)}"))
         }
-        Result.success(res.output.trim().ifBlank { "Success" })
+        Result.success("OTA install started — app will relaunch shortly")
     }
 
     suspend fun hdmiCecPower(action: String): Result<String> = withContext(Dispatchers.IO) {
@@ -211,12 +208,23 @@ class RootToolsManager(private val context: Context) {
                 IllegalArgumentException("Invalid ZRAM size ${sizeMb} MB. Allowed: ${ALLOWED_ZRAM_SIZES_MB.sorted()}")
             )
         }
+        // Guard swapoff with MemAvailable check so resizing ZRAM cannot OOM-kill the launcher.
+        val memInfo = RootToolsParsers.parseMemInfo(runSu("head -n 8 /proc/meminfo", timeoutSec = 3L)?.output.orEmpty())
+        val availMb = memInfo.second
+        val usedZramKb = runSu("awk 'NR>1{s+=\$4} END{print s+0}' /proc/swaps", timeoutSec = 3L)?.output?.trim()?.toLongOrNull() ?: 0L
+        val usedZramMb = (usedZramKb / 1024L).toInt()
+        if (availMb > 0 && usedZramMb > 0 && availMb < usedZramMb + 150) {
+            return@withContext Result.failure(
+                IllegalStateException("Not enough free RAM ($availMb MB) to safely swap off $usedZramMb MB ZRAM")
+            )
+        }
         val cmd = "swapoff /dev/block/zram0 && echo 1 > /sys/block/zram0/reset && " +
+            "(grep -qw lz4 /sys/block/zram0/comp_algorithm 2>/dev/null && echo lz4 > /sys/block/zram0/comp_algorithm || true) && " +
             "echo ${sizeMb}M > /sys/block/zram0/disksize && mkswap /dev/block/zram0 && " +
             "swapon /dev/block/zram0 -p 32758"
         val res = runSu(cmd, timeoutSec = 15L)
         if (res != null && res.exitCode == 0) {
-            Result.success("Resized ZRAM to ${sizeMb} MB")
+            Result.success("Resized ZRAM to ${sizeMb} MB (lz4 when available)")
         } else {
             Result.failure(IllegalStateException(res?.output?.ifBlank { "Failed to resize ZRAM" } ?: "Root unavailable or timed out"))
         }
@@ -354,13 +362,23 @@ class RootToolsManager(private val context: Context) {
         }
     }
 
-    suspend fun applyKernelVmTuning(): Result<String> = withContext(Dispatchers.IO) {
-        val cmd = "sysctl -w vm.vfs_cache_pressure=150 vm.dirty_background_ratio=5 vm.dirty_ratio=10 vm.page-cluster=0 vm.swappiness=30 2>/dev/null || " +
-            "(echo 150 > /proc/sys/vm/vfs_cache_pressure; echo 5 > /proc/sys/vm/dirty_background_ratio; echo 10 > /proc/sys/vm/dirty_ratio; echo 0 > /proc/sys/vm/page-cluster; echo 30 > /proc/sys/vm/swappiness)"
+    suspend fun applyKernelVmTuning(swappiness: Int = 30): Result<String> = withContext(Dispatchers.IO) {
+        val swapClamped = swappiness.coerceIn(0, 100)
+        val cmd = buildString {
+            append("(sysctl -w vm.vfs_cache_pressure=150 vm.dirty_background_ratio=5 vm.dirty_ratio=10 vm.page-cluster=0 vm.swappiness=$swapClamped 2>/dev/null || ")
+            append("(echo 150 > /proc/sys/vm/vfs_cache_pressure; echo 5 > /proc/sys/vm/dirty_background_ratio; echo 10 > /proc/sys/vm/dirty_ratio; echo 0 > /proc/sys/vm/page-cluster; echo $swapClamped > /proc/sys/vm/swappiness)); ")
+            // Safe eMMC queue tuning to reduce flash CPU overhead and write-stall latency
+            append("if [ -d /sys/block/mmcblk0/queue ]; then ")
+            append("echo 0 > /sys/block/mmcblk0/queue/iostats 2>/dev/null; ")
+            append("echo 0 > /sys/block/mmcblk0/queue/add_random 2>/dev/null; ")
+            append("echo 128 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null; ")
+            append("(grep -qw mq-deadline /sys/block/mmcblk0/queue/scheduler 2>/dev/null && echo mq-deadline > /sys/block/mmcblk0/queue/scheduler 2>/dev/null || true); ")
+            append("fi; true")
+        }
         val res = runSu(cmd, timeoutSec = 5L)
             ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
         if (res.exitCode == 0) {
-            Result.success("VM tuned (vfs=150, dirty=5/10, swap=30)")
+            Result.success("VM & eMMC tuned (vfs=150, dirty=5/10, swap=$swapClamped, ra=128)")
         } else {
             Result.failure(IllegalStateException(res.output.ifBlank { "Kernel VM tuning failed" }))
         }
@@ -520,12 +538,22 @@ class RootToolsManager(private val context: Context) {
             val process = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
                 .start()
+            // Drain stdout on a daemon thread BEFORE waitFor() to avoid the 64 KB pipe deadlock.
+            val out = ByteArrayOutputStream()
+            val readerThread = Thread {
+                runCatching { process.inputStream.copyTo(out) }
+            }.apply {
+                isDaemon = true
+                start()
+            }
             val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
+                readerThread.join(500L)
                 return@runCatching null
             }
-            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            readerThread.join(1_000L)
+            val output = out.toString(Charsets.UTF_8.name()).trim()
             SuCommandResult(exitCode = process.exitValue(), output = output)
         }.getOrNull()
     }

@@ -108,6 +108,7 @@ import com.xtreamtv.launcher.data.xtream.XtreamApi
 import com.xtreamtv.launcher.data.xtream.XtreamDemoDataProvider
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -121,11 +122,13 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.net.URI
 
 sealed interface RemoteUiEvent {
@@ -247,6 +250,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val webSettingsServer = LocalWebSettingsServer(
         settingsStore = settingsRepository,
         snapshotProvider = ::buildWebSettingsSnapshot,
+        nowPlayingProvider = { buildNowPlaying(_uiState.value) },
         onTestConnection = { serverUrl, username, password ->
             val effective = resolveEffectiveBaseUrl(serverUrl) ?: XtreamUrlBuilder.normalizeServerUrl(serverUrl)
             api.authenticate(effective, username, password)
@@ -371,7 +375,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(LauncherUiState())
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
-    private val epgCache = mutableMapOf<String, Pair<Long, ChannelEpgData>>()
+    private val epgCache = object : LinkedHashMap<String, Pair<Long, ChannelEpgData>>(97, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ChannelEpgData>>?): Boolean {
+            return size > 96
+        }
+    }
     private val epgInFlightIds = mutableSetOf<String>()
     private val pendingEpgUpdates = mutableMapOf<String, LiveChannel>()
     private val epgSemaphore = Semaphore(4)
@@ -783,8 +791,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 RemoteAction.TOGGLE_AI_CC, RemoteAction.TOGGLE_CC -> Unit
                 RemoteAction.SKIP_COMMERCIAL -> {
                     val playback = state.fullscreenPlayback
-                    if (playback == null || playback is FullscreenPlaybackTarget.Live) {
-                        showTemporaryBanner("Commercial skip is available during Catch-Up, Movies, or Series playback.")
+                    val canSkipLive = playback is FullscreenPlaybackTarget.Live && state.settings.liveTimeshiftEnabled
+                    if (playback == null || (playback is FullscreenPlaybackTarget.Live && !canSkipLive)) {
+                        showTemporaryBanner("Commercial skip is available during Catch-Up, VOD, or Live Timeshift playback.")
                     } else {
                         _uiState.update { it.copy(skipCommercialNonce = it.skipCommercialNonce + 1) }
                     }
@@ -978,7 +987,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         bootAmazonTrimAttempted = true
                         viewModelScope.launch {
                             delay(4_000L)
-                            rootTools.applyKernelVmTuning()
+                            rootTools.applyKernelVmTuning(settings.swappinessProfile.value)
                             rootTools.trimAmazonAppsNow()
                         }
                     }
@@ -1162,7 +1171,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             "resize_zram" -> rootTools.resizeZram(value ?: 1024)
             "aot_compile" -> rootTools.compileAppAotSpeed()
             "animation_scale" -> rootTools.applyAnimationScale(((value ?: 25).coerceIn(0, 100)) / 100f)
-            "kernel_vm_tune" -> rootTools.applyKernelVmTuning()
+            "kernel_vm_tune" -> rootTools.applyKernelVmTuning(_uiState.value.settings.swappinessProfile.value)
             "turbo_optimize" -> rootTools.runTurboOptimize(animScale = ((value ?: 25).coerceIn(0, 100)) / 100f)
             "reboot" -> rootTools.rebootDevice()
             else -> Result.failure(IllegalArgumentException("Unknown maintenance action '$action'"))
@@ -2105,10 +2114,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val nextIdx = if (idx == -1) 0 else (idx + delta + list.size) % list.size
         val nextChannel = list[nextIdx]
         val state = _uiState.value
+        if (current.channel.streamId != nextChannel.streamId) {
+            previousLiveChannelId = current.channel.streamId
+        }
         val url = resolveLiveStreamUrl(nextChannel, state.settings.streamFormat, state.activeBaseUrl, state.settings)
         _uiState.update {
             recomputeSportsHudState(
                 it.copy(
+                    hasPreviousChannel = previousLiveChannelId.isNotBlank(),
                     activeCatchMeUp = null,
                     isLoadingCatchMeUp = false,
                     fullscreenPlayback = current.copy(
@@ -2119,6 +2132,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     focusedTarget = FocusedTarget.Channel(nextChannel)
                 )
             )
+        }
+        viewModelScope.launch {
+            settingsRepository.updateLastWatchedChannelId(nextChannel.streamId)
+            hydrateChannelEpg(nextChannel, forceRefresh = false)
         }
     }
 
@@ -3048,18 +3065,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private fun observeSportsBoard() {
         viewModelScope.launch {
-            sportsRepository.snapshot.collectLatest { snap ->
-                _uiState.update { state ->
-                    val enriched = SportsEpgEnricher.buildChannelSportsMap(snap.games, state.liveChannels)
-                    recomputeSportsHudState(
-                        state.copy(
-                            sportsGames = snap.games,
-                            sportsByChannelId = enriched,
-                            sportsUpdatedAtMs = snap.updatedAtMs
+            sportsRepository.snapshot
+                .distinctUntilChangedBy { it.games to it.updatedAtMs }
+                .collectLatest { snap ->
+                    val channels = _uiState.value.liveChannels
+                    val enriched = withContext(Dispatchers.Default) {
+                        SportsEpgEnricher.buildChannelSportsMap(snap.games, channels)
+                    }
+                    _uiState.update { state ->
+                        recomputeSportsHudState(
+                            state.copy(
+                                sportsGames = snap.games,
+                                sportsByChannelId = enriched,
+                                sportsUpdatedAtMs = snap.updatedAtMs
+                            )
                         )
-                    )
+                    }
                 }
-            }
         }
         viewModelScope.launch {
             _uiState
@@ -3068,7 +3090,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 .collectLatest { (chCount, gameCount) ->
                     val state = _uiState.value
                     if (chCount > 0 && gameCount > 0 && state.sportsByChannelId.isEmpty()) {
-                        val enriched = SportsEpgEnricher.buildChannelSportsMap(state.sportsGames, state.liveChannels)
+                        val enriched = withContext(Dispatchers.Default) {
+                            SportsEpgEnricher.buildChannelSportsMap(state.sportsGames, state.liveChannels)
+                        }
                         if (enriched.isNotEmpty()) {
                             _uiState.update { recomputeSportsHudState(it.copy(sportsByChannelId = enriched)) }
                         }
@@ -3852,6 +3876,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             streamId = channel.streamId,
             format = com.xtreamtv.launcher.data.model.StreamFormat.MPEG_TS
         )
+    }
+
+    fun setWebSettingsPin(pin: String) {
+        viewModelScope.launch {
+            val clean = pin.trim().take(16)
+            settingsRepository.updateWebSettingsPin(clean)
+            showTemporaryBanner(if (clean.isBlank()) "Web Settings PIN cleared" else "Web Settings PIN saved")
+        }
+    }
+
+    fun onTrimMemoryPressure() {
+        epgCache.clear()
+        localLlm.stopServer()
+        localTts.releaseRuntime()
+        LocalSttTranscriber.releaseWarm()
     }
 
     fun currentTailnetProxyAddr(): String? =

@@ -9,6 +9,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -121,6 +123,50 @@ class VoiceFeedbackStoreTest {
             assertEquals(0, store.counts().total)
         } finally {
             server.stop()
+        }
+    }
+
+    @Test
+    fun `web server enforces optional PIN and omits wildcard CORS`() {
+        val store = InMemorySettingsStore(com.xtreamtv.launcher.data.model.LauncherSettings(webSettingsPin = "9876"))
+        val server = LocalWebSettingsServer(
+            settingsStore = store,
+            preferredPorts = 0..0,
+            nowPlayingProvider = { com.xtreamtv.launcher.data.web.RemoteNowPlaying(screen = "Home", title = "Home") }
+        )
+        val port = server.start()
+        val client = OkHttpClient()
+        try {
+            val base = "http://127.0.0.1:$port"
+
+            client.newCall(
+                Request.Builder()
+                    .url("$base/api/settings")
+                    .header("Origin", "http://evil.example")
+                    .build()
+            ).execute().use { resp ->
+                assertEquals(401, resp.code)
+                assertEquals(null, resp.header("Access-Control-Allow-Origin"))
+            }
+
+            val authStatus = httpGet("$base/api/auth/status")
+            assertEquals(200, authStatus.code)
+            assertTrue(authStatus.body.contains("\"pinRequired\":true"))
+
+            client.newCall(
+                Request.Builder()
+                    .url("$base/api/remote/status")
+                    .header("X-Xtream-Pin", "9876")
+                    .header("Origin", "http://127.0.0.1:$port")
+                    .build()
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertEquals("http://127.0.0.1:$port", resp.header("Access-Control-Allow-Origin"))
+            }
+        } finally {
+            server.stop()
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
         }
     }
 

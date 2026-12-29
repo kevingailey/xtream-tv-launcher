@@ -1409,6 +1409,10 @@ object WebSettingsHtml {
         <span class="list-meta" id="otaStatus" style="align-self:center"></span>
       </div>
     </div>
+    <div class="field" style="margin-top:10px">
+      <label class="lbl" for="f-webSettingsPin">Web Settings PIN (Hotel Wi-Fi Lock · blank = open)</label>
+      <input id="f-webSettingsPin" data-setting-key="webSettingsPin" type="password" placeholder="Optional PIN for /api/* access" autocomplete="off">
+    </div>
 
     <div class="field" style="border-top:1px solid var(--border);padding-top:12px;margin-top:10px">
       <label class="lbl">Memory Swappiness Profile</label>
@@ -1519,13 +1523,38 @@ window.__INITIAL_STATE__ = $safeState;
 (function() {
   const schema = window.__SETTINGS_SCHEMA__ || [];
   let appState = window.__INITIAL_STATE__ || { settings: {}, rows: [], tailscale: {}, connection: {}, favoriteChannelNames: {} };
+  const _origFetch = window.fetch.bind(window);
+  let _webPin = localStorage.getItem("xtream_web_pin") || "";
+  if (appState.pinRequired && !_webPin) {
+    const entered = prompt("Enter Web Settings PIN:") || "";
+    _webPin = entered.trim();
+    if (_webPin) localStorage.setItem("xtream_web_pin", _webPin);
+  }
+  window.fetch = function(input, init) {
+    const opts = Object.assign({}, init || {});
+    if (_webPin) {
+      opts.headers = Object.assign({}, opts.headers || {}, { "X-Xtream-Pin": _webPin });
+    }
+    return _origFetch(input, opts).then(resp => {
+      if (resp.status === 401) {
+        const retryPin = prompt("PIN required or incorrect. Enter Web Settings PIN:") || "";
+        _webPin = retryPin.trim();
+        if (_webPin) {
+          localStorage.setItem("xtream_web_pin", _webPin);
+          opts.headers = Object.assign({}, opts.headers || {}, { "X-Xtream-Pin": _webPin });
+          return _origFetch(input, opts);
+        }
+      }
+      return resp;
+    });
+  };
   let draft = deepClone(appState.settings || {});
   const HANDLED_KEYS = new Set([
     "serverUrl", "username", "password", "tintColor", "sidebarName", "sidebarIcon", "streamFormat",
     "catchUpFormat", "bufferProfile", "aiCaptionModel", "preloadAiCaptionEngine",
     "commercialDetectionEnabled", "autoSkipCommercials", "autoMuteCommercials",
     "liveTimeshiftEnabled", "smartAudioProfile", "assistantFeedbackLogging",
-    "otaGithubRepo", "otaGithubToken",
+    "otaGithubRepo", "otaGithubToken", "webSettingsPin",
     "previewDwellMs", "mutePreview", "rowOrder",
     "hiddenRowIds", "favoriteChannelIds", "demoMode",
     "autoStartTailscale", "bootToLastChannel", "travelWifiPriority",
@@ -1852,6 +1881,7 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-assistantFeedbackLogging").checked = Boolean(draft.assistantFeedbackLogging);
     document.getElementById("f-otaGithubRepo").value = draft.otaGithubRepo || "";
     document.getElementById("f-otaGithubToken").value = draft.otaGithubToken || "";
+    document.getElementById("f-webSettingsPin").value = draft.webSettingsPin || "";
     document.getElementById("f-demoMode").checked = Boolean(draft.demoMode);
     document.getElementById("f-autoStartTailscale").checked = Boolean(draft.autoStartTailscale);
     document.getElementById("f-bootToLastChannel").checked = Boolean(draft.bootToLastChannel);
@@ -2075,6 +2105,7 @@ window.__INITIAL_STATE__ = $safeState;
     draft.assistantFeedbackLogging = document.getElementById("f-assistantFeedbackLogging").checked;
     draft.otaGithubRepo = document.getElementById("f-otaGithubRepo").value;
     draft.otaGithubToken = document.getElementById("f-otaGithubToken").value;
+    draft.webSettingsPin = document.getElementById("f-webSettingsPin").value;
     draft.demoMode = document.getElementById("f-demoMode").checked;
     draft.autoStartTailscale = document.getElementById("f-autoStartTailscale").checked;
     draft.bootToLastChannel = document.getElementById("f-bootToLastChannel").checked;

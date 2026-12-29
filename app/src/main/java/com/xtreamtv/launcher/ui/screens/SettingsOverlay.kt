@@ -122,6 +122,7 @@ fun SettingsOverlay(
     onSaveOtaConfig: (repo: String, token: String) -> Unit = { _, _ -> },
     onCheckOtaUpdate: () -> Unit = {},
     onInstallOtaUpdate: () -> Unit = {},
+    onSaveWebSettingsPin: (String) -> Unit = {},
     onDownloadAiCaptionModel: () -> Unit = {},
     onDeleteAiCaptionModel: () -> Unit = {},
     onOpenTailscaleLogin: () -> Unit,
@@ -161,6 +162,7 @@ fun SettingsOverlay(
     var dnsHostInput by remember(state.settings.privateDnsHost) { mutableStateOf(state.settings.privateDnsHost) }
     var otaRepoInput by remember(state.settings.otaGithubRepo) { mutableStateOf(state.settings.otaGithubRepo) }
     var otaTokenInput by remember(state.settings.otaGithubToken) { mutableStateOf(state.settings.otaGithubToken) }
+    var webPinInput by remember(state.settings.webSettingsPin) { mutableStateOf(state.settings.webSettingsPin) }
     val initialFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
@@ -929,6 +931,27 @@ fun SettingsOverlay(
                         is OtaUpdateState.Installing -> SettingsPill("Installing ${ota.tagName}…", true) {}
                         is OtaUpdateState.Installed -> SettingsPill("Installed ${ota.tagName}!", true) {}
                         is OtaUpdateState.Error -> Text(ota.message, color = TvColors.ErrorRed, fontSize = 11.sp)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = webPinInput,
+                    onValueChange = { webPinInput = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("Web Settings PIN (hotel Wi-Fi lock, blank = open)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsBtn("Save Web PIN") { onSaveWebSettingsPin(webPinInput) }
+                    if (state.settings.webSettingsPin.isNotBlank()) {
+                        SettingsPill("Web PIN Enabled", true) {}
+                        SettingsBtn("Clear PIN") {
+                            webPinInput = ""
+                            onSaveWebSettingsPin("")
+                        }
                     }
                 }
 
