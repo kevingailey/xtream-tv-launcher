@@ -1199,6 +1199,30 @@ object WebSettingsHtml {
     </div>
   </section>
 
+  <section class="card" id="card-captions">
+    <h2>Closed Captioning Style &amp; Position</h2>
+    <p class="hint">Applies live to both on-device AI captions and native broadcast subtitles.</p>
+    <div id="captionPreviewStage" style="position:relative;height:96px;border-radius:10px;background:linear-gradient(180deg,#1a1d26,#0e1016);border:1px solid rgba(255,255,255,0.14);margin-bottom:14px;display:flex;justify-content:center;align-items:flex-end;padding:10px 16px;">
+      <div id="captionPreviewBox" style="padding:4px 12px;border-radius:6px;font-weight:600;color:#FFFFFF;background:rgba(0,0,0,0.78);font-size:15px;">Live captions appear right here.</div>
+    </div>
+    <div class="field">
+      <label class="lbl">Caption Text Color</label>
+      <div class="pills" id="f-captionTextColor" data-setting-key="captionTextColor"></div>
+    </div>
+    <div class="field">
+      <label class="lbl">Caption Background</label>
+      <div class="pills" id="f-captionBackgroundStyle" data-setting-key="captionBackgroundStyle"></div>
+    </div>
+    <div class="field">
+      <label class="lbl">Caption Position</label>
+      <div class="pills" id="f-captionPosition" data-setting-key="captionPosition"></div>
+    </div>
+    <div class="field">
+      <label class="lbl">Caption Text Size</label>
+      <div class="pills" id="f-captionTextSize" data-setting-key="captionTextSize"></div>
+    </div>
+  </section>
+
   <section class="card" id="card-rows">
     <h2>Home Rows</h2>
     <p class="hint">Reorder or hide rows shown on the TV home screen.</p>
@@ -1555,6 +1579,7 @@ window.__INITIAL_STATE__ = $safeState;
     "commercialDetectionEnabled", "autoSkipCommercials", "autoMuteCommercials",
     "liveTimeshiftEnabled", "smartAudioProfile", "assistantFeedbackLogging",
     "otaGithubRepo", "otaGithubToken", "webSettingsPin",
+    "captionTextColor", "captionBackgroundStyle", "captionPosition", "captionTextSize",
     "previewDwellMs", "mutePreview", "rowOrder",
     "hiddenRowIds", "favoriteChannelIds", "demoMode",
     "autoStartTailscale", "bootToLastChannel", "travelWifiPriority",
@@ -1905,6 +1930,11 @@ window.__INITIAL_STATE__ = $safeState;
     renderPills("f-bufferProfile", "bufferProfile");
     renderPills("f-aiCaptionModel", "aiCaptionModel");
     renderPills("f-smartAudioProfile", "smartAudioProfile");
+    renderPills("f-captionTextColor", "captionTextColor");
+    renderPills("f-captionBackgroundStyle", "captionBackgroundStyle");
+    renderPills("f-captionPosition", "captionPosition");
+    renderPills("f-captionTextSize", "captionTextSize");
+    renderCaptionPreview();
     renderPills("f-previewDwellMs", "previewDwellMs", v => Number(v));
     renderPills("f-swappinessProfile", "swappinessProfile");
     ["remapAlexaAction", "remapLiveTvAction", "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action"].forEach(k => {
@@ -1915,6 +1945,30 @@ window.__INITIAL_STATE__ = $safeState;
     renderTravelWifi();
     renderTailscale();
     renderExtraSchemaFields();
+  }
+
+  function renderCaptionPreview() {
+    const stage = document.getElementById("captionPreviewStage");
+    const box = document.getElementById("captionPreviewBox");
+    if (!stage || !box) return;
+    const colorMap = { WHITE:"#FFFFFF", YELLOW:"#FACC15", CYAN:"#38BDF8", GREEN:"#4ADE80", AMBER:"#FBBF24", MAGENTA:"#F472B6" };
+    const bgMap = {
+      SEMI_BLACK: "rgba(0,0,0,0.78)",
+      SOLID_BLACK: "#000000",
+      LIGHT_BLACK: "rgba(0,0,0,0.45)",
+      NONE_OUTLINE: "transparent",
+      NAVY_GLASS: "rgba(11,19,36,0.80)"
+    };
+    const sizeMap = { SMALL: "12px", MEDIUM: "15px", LARGE: "18px", EXTRA_LARGE: "21px" };
+    const pos = draft.captionPosition || "BOTTOM";
+    const bg = draft.captionBackgroundStyle || "SEMI_BLACK";
+    box.style.color = colorMap[draft.captionTextColor] || "#FFFFFF";
+    box.style.background = bgMap[bg] || "rgba(0,0,0,0.78)";
+    box.style.fontSize = sizeMap[draft.captionTextSize] || "15px";
+    box.style.textShadow = bg === "NONE_OUTLINE" ? "1.5px 1.5px 3px #000, -1px -1px 2px #000" : "0 1px 2px rgba(0,0,0,0.6)";
+    stage.style.alignItems = (pos === "TOP" || pos === "TOP_LOWER") ? "flex-start" : "flex-end";
+    stage.style.paddingTop = pos === "TOP_LOWER" ? "26px" : "10px";
+    stage.style.paddingBottom = pos === "BOTTOM_HIGH" ? "26px" : "10px";
   }
 
   async function patchSettings(patch) {

@@ -54,11 +54,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,6 +87,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Border
 import androidx.tv.material3.Button
@@ -117,6 +120,10 @@ import com.xtreamtv.launcher.data.harness.SportsEpgEnricher
 import com.xtreamtv.launcher.data.harness.SportsStatLeader
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.BufferProfile
+import com.xtreamtv.launcher.data.model.CaptionBackgroundStyle
+import com.xtreamtv.launcher.data.model.CaptionPosition
+import com.xtreamtv.launcher.data.model.CaptionTextColor
+import com.xtreamtv.launcher.data.model.CaptionTextSize
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.SeriesEpisode
@@ -136,6 +143,10 @@ fun FullscreenPlayerOverlay(
     aiCaptionModel: AiCaptionModel = AiCaptionModel.KROKO_65M,
     aiCcEnabled: Boolean = false,
     nativeCcEnabled: Boolean = false,
+    captionTextColor: CaptionTextColor = CaptionTextColor.WHITE,
+    captionBackgroundStyle: CaptionBackgroundStyle = CaptionBackgroundStyle.SEMI_BLACK,
+    captionPosition: CaptionPosition = CaptionPosition.BOTTOM,
+    captionTextSize: CaptionTextSize = CaptionTextSize.MEDIUM,
     commercialDetectionEnabled: Boolean = true,
     autoSkipCommercials: Boolean = false,
     autoMuteCommercials: Boolean = false,
@@ -969,7 +980,32 @@ fun FullscreenPlayerOverlay(
             },
             update = { view ->
                 if (view.player !== exoPlayer) view.player = exoPlayer
-                view.subtitleView?.visibility = if (nativeCcEnabled) View.VISIBLE else View.GONE
+                view.subtitleView?.let { sub ->
+                    sub.visibility = if (nativeCcEnabled) View.VISIBLE else View.GONE
+                    sub.setApplyEmbeddedStyles(false)
+                    sub.setApplyEmbeddedFontSizes(false)
+                    sub.setStyle(
+                        CaptionStyleCompat(
+                            captionTextColor.argb.toInt(),
+                            captionBackgroundStyle.argb.toInt(),
+                            android.graphics.Color.TRANSPARENT,
+                            if (captionBackgroundStyle.useTextOutline) {
+                                CaptionStyleCompat.EDGE_TYPE_OUTLINE
+                            } else {
+                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+                            },
+                            android.graphics.Color.BLACK,
+                            null
+                        )
+                    )
+                    sub.setFractionalTextSize(captionTextSize.nativeFraction)
+                    val padFrac = if (!captionPosition.isTop && showOsd && errorMessage == null) {
+                        maxOf(captionPosition.nativeBottomPaddingFraction, 0.28f)
+                    } else {
+                        captionPosition.nativeBottomPaddingFraction
+                    }
+                    sub.setBottomPaddingFraction(padFrac)
+                }
             },
             onRelease = { view ->
                 view.player = null
@@ -990,18 +1026,27 @@ fun FullscreenPlayerOverlay(
             !ccNotice.isNullOrBlank() -> ccNotice
             else -> null
         }
-        val captionBottomPad = when {
+        val captionAlignment = if (captionPosition.isTop) Alignment.TopCenter else Alignment.BottomCenter
+        val captionTopPad = if (captionPosition.isTop) captionPosition.verticalOffsetDp.dp else 0.dp
+        val captionBottomPad = if (captionPosition.isTop) {
+            0.dp
+        } else when {
             anySubOverlayOpen -> 24.dp
             showOsd && errorMessage == null && matchedGame != null -> 290.dp
             showOsd && errorMessage == null -> 210.dp
-            else -> 44.dp
+            else -> captionPosition.verticalOffsetDp.dp
+        }
+        val captionShadow = if (captionBackgroundStyle.useTextOutline) {
+            Shadow(color = Color.Black, offset = Offset(1.5f, 1.5f), blurRadius = 4f)
+        } else {
+            Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0.5f, 1f), blurRadius = 2f)
         }
         val displayedAiLines = if (replayingCachedCc) cachedCaptionLines else aiCaptionLines
         if (activeOverlayBanner != null) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = captionBottomPad, start = 48.dp, end = 48.dp)
+                    .align(captionAlignment)
+                    .padding(top = captionTopPad, bottom = captionBottomPad, start = 48.dp, end = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.Black.copy(alpha = 0.78f))
                     .padding(horizontal = 18.dp, vertical = 8.dp)
@@ -1019,19 +1064,20 @@ fun FullscreenPlayerOverlay(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = captionBottomPad, start = 64.dp, end = 64.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .align(captionAlignment)
+                    .padding(top = captionTopPad, bottom = captionBottomPad, start = 64.dp, end = 64.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(captionBackgroundStyle.argb))
+                    .padding(horizontal = 20.dp, vertical = 9.dp)
             ) {
                 displayedAiLines.forEach { line ->
                     Text(
                         text = line,
-                        color = Color.White,
-                        fontSize = 18.sp,
+                        color = Color(captionTextColor.argb),
+                        fontSize = captionTextSize.spSize.sp,
                         fontWeight = FontWeight.SemiBold,
-                        lineHeight = 24.sp,
+                        lineHeight = captionTextSize.lineHeightSp.sp,
+                        style = TextStyle(shadow = captionShadow),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

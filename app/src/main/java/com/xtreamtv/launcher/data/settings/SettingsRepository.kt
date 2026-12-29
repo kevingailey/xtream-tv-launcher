@@ -13,6 +13,10 @@ import com.xtreamtv.launcher.data.assistant.LocalLlmPreset
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
+import com.xtreamtv.launcher.data.model.CaptionBackgroundStyle
+import com.xtreamtv.launcher.data.model.CaptionPosition
+import com.xtreamtv.launcher.data.model.CaptionTextColor
+import com.xtreamtv.launcher.data.model.CaptionTextSize
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.SmartAudioProfile
@@ -83,6 +87,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val ASSISTANT_FEEDBACK_LOGGING = booleanPreferencesKey("assistant_feedback_logging")
         val SMART_AUDIO_PROFILE = stringPreferencesKey("smart_audio_profile")
         val WEB_SETTINGS_PIN = stringPreferencesKey("web_settings_pin")
+        val CAPTION_TEXT_COLOR = stringPreferencesKey("caption_text_color")
+        val CAPTION_BACKGROUND_STYLE = stringPreferencesKey("caption_background_style")
+        val CAPTION_POSITION = stringPreferencesKey("caption_position")
+        val CAPTION_TEXT_SIZE = stringPreferencesKey("caption_text_size")
     }
 
     private val lastChannelPrefs by lazy {
@@ -160,7 +168,11 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             liveTimeshiftEnabled = prefs[Keys.LIVE_TIMESHIFT_ENABLED] ?: false,
             assistantFeedbackLogging = prefs[Keys.ASSISTANT_FEEDBACK_LOGGING] ?: true,
             smartAudioProfile = enumOrDefault(prefs[Keys.SMART_AUDIO_PROFILE], SmartAudioProfile.SMART_TV_2_1),
-            webSettingsPin = prefs[Keys.WEB_SETTINGS_PIN].orEmpty()
+            webSettingsPin = prefs[Keys.WEB_SETTINGS_PIN].orEmpty(),
+            captionTextColor = enumOrDefault(prefs[Keys.CAPTION_TEXT_COLOR], CaptionTextColor.WHITE),
+            captionBackgroundStyle = enumOrDefault(prefs[Keys.CAPTION_BACKGROUND_STYLE], CaptionBackgroundStyle.SEMI_BLACK),
+            captionPosition = enumOrDefault(prefs[Keys.CAPTION_POSITION], CaptionPosition.BOTTOM),
+            captionTextSize = enumOrDefault(prefs[Keys.CAPTION_TEXT_SIZE], CaptionTextSize.MEDIUM)
         )
     }
 
@@ -233,6 +245,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.assistantFeedbackLogging != null) prefs[Keys.ASSISTANT_FEEDBACK_LOGGING] = updated.assistantFeedbackLogging
             if (patch.smartAudioProfile != null) prefs[Keys.SMART_AUDIO_PROFILE] = updated.smartAudioProfile.name
             if (patch.webSettingsPin != null) prefs[Keys.WEB_SETTINGS_PIN] = updated.webSettingsPin
+            if (patch.captionTextColor != null) prefs[Keys.CAPTION_TEXT_COLOR] = updated.captionTextColor.name
+            if (patch.captionBackgroundStyle != null) prefs[Keys.CAPTION_BACKGROUND_STYLE] = updated.captionBackgroundStyle.name
+            if (patch.captionPosition != null) prefs[Keys.CAPTION_POSITION] = updated.captionPosition.name
+            if (patch.captionTextSize != null) prefs[Keys.CAPTION_TEXT_SIZE] = updated.captionTextSize.name
         }
         return result
     }
@@ -323,6 +339,22 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateWebSettingsPin(pin: String) {
         applyPatch(SettingsPatch(webSettingsPin = pin))
+    }
+
+    suspend fun updateCaptionTextColor(color: CaptionTextColor) {
+        applyPatch(SettingsPatch(captionTextColor = color))
+    }
+
+    suspend fun updateCaptionBackgroundStyle(style: CaptionBackgroundStyle) {
+        applyPatch(SettingsPatch(captionBackgroundStyle = style))
+    }
+
+    suspend fun updateCaptionPosition(position: CaptionPosition) {
+        applyPatch(SettingsPatch(captionPosition = position))
+    }
+
+    suspend fun updateCaptionTextSize(size: CaptionTextSize) {
+        applyPatch(SettingsPatch(captionTextSize = size))
     }
 
     suspend fun updateTailscaleExitNode(exitNode: String) {

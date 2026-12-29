@@ -36,6 +36,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -57,6 +60,10 @@ import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
+import com.xtreamtv.launcher.data.model.CaptionBackgroundStyle
+import com.xtreamtv.launcher.data.model.CaptionPosition
+import com.xtreamtv.launcher.data.model.CaptionTextColor
+import com.xtreamtv.launcher.data.model.CaptionTextSize
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.SmartAudioProfile
 import com.xtreamtv.launcher.data.model.StreamFormat
@@ -123,6 +130,10 @@ fun SettingsOverlay(
     onCheckOtaUpdate: () -> Unit = {},
     onInstallOtaUpdate: () -> Unit = {},
     onSaveWebSettingsPin: (String) -> Unit = {},
+    onSelectCaptionTextColor: (CaptionTextColor) -> Unit = {},
+    onSelectCaptionBackgroundStyle: (CaptionBackgroundStyle) -> Unit = {},
+    onSelectCaptionPosition: (CaptionPosition) -> Unit = {},
+    onSelectCaptionTextSize: (CaptionTextSize) -> Unit = {},
     onDownloadAiCaptionModel: () -> Unit = {},
     onDeleteAiCaptionModel: () -> Unit = {},
     onOpenTailscaleLogin: () -> Unit,
@@ -392,6 +403,162 @@ fun SettingsOverlay(
                     SmartAudioProfile.entries.forEach { profile ->
                         SettingsPill(profile.label, state.settings.smartAudioProfile == profile) {
                             onSelectSmartAudioProfile(profile)
+                        }
+                    }
+                }
+            }
+
+            SettingsCard("Closed Captioning Style & Position") {
+                val ccColor = state.settings.captionTextColor
+                val ccBg = state.settings.captionBackgroundStyle
+                val ccPos = state.settings.captionPosition
+                val ccSize = state.settings.captionTextSize
+                Text(
+                    "Applies to both on-device AI captions and native broadcast subtitles.",
+                    color = TvColors.TextMuted,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                // Mini 16:9 TV preview box
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(92.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color(0xFF1A1D26), Color(0xFF0E1016))
+                            )
+                        )
+                        .border(1.dp, TvColors.HairlineStrong, RoundedCornerShape(8.dp))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(if (ccPos.isTop) Alignment.TopCenter else Alignment.BottomCenter)
+                            .padding(
+                                top = if (ccPos == CaptionPosition.TOP) 8.dp else if (ccPos == CaptionPosition.TOP_LOWER) 26.dp else 0.dp,
+                                bottom = if (ccPos == CaptionPosition.BOTTOM) 8.dp else if (ccPos == CaptionPosition.BOTTOM_HIGH) 26.dp else 0.dp,
+                                start = 16.dp,
+                                end = 16.dp
+                            )
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(ccBg.argb))
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Live captions appear right here.",
+                            color = Color(ccColor.argb),
+                            fontSize = (ccSize.spSize * 0.78f).sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = if (ccBg.useTextOutline) {
+                                TextStyle(shadow = Shadow(color = Color.Black, offset = Offset(1.5f, 1.5f), blurRadius = 4f))
+                            } else {
+                                TextStyle(shadow = Shadow(color = Color.Black.copy(alpha = 0.6f), offset = Offset(0.5f, 1f), blurRadius = 2f))
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Text Color", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CaptionTextColor.entries.forEach { option ->
+                        val selected = ccColor == option
+                        Surface(
+                            onClick = { onSelectCaptionTextColor(option) },
+                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = if (selected) TvColors.Accent.copy(alpha = 0.16f) else TvColors.SurfaceElevated,
+                                contentColor = if (selected) TvColors.TextPrimary else TvColors.TextSecondary,
+                                focusedContainerColor = TvColors.FocusRing,
+                                focusedContentColor = TvColors.Background
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                border = Border(BorderStroke(1.dp, if (selected) Color(option.argb).copy(alpha = 0.8f) else TvColors.Hairline)),
+                                focusedBorder = Border(BorderStroke(1.5.dp, TvColors.FocusRing))
+                            )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(11.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(option.argb))
+                                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = option.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Background Style", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CaptionBackgroundStyle.entries.forEach { style ->
+                        val selected = ccBg == style
+                        Surface(
+                            onClick = { onSelectCaptionBackgroundStyle(style) },
+                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = if (selected) TvColors.Accent.copy(alpha = 0.16f) else TvColors.SurfaceElevated,
+                                contentColor = if (selected) TvColors.Accent else TvColors.TextSecondary,
+                                focusedContainerColor = TvColors.FocusRing,
+                                focusedContentColor = TvColors.Background
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                border = Border(BorderStroke(1.dp, if (selected) TvColors.Accent.copy(alpha = 0.45f) else TvColors.Hairline)),
+                                focusedBorder = Border(BorderStroke(1.5.dp, TvColors.FocusRing))
+                            )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                if (style.argb ushr 24 != 0L) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(style.argb))
+                                            .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                                    )
+                                    Spacer(Modifier.width(7.dp))
+                                }
+                                Text(
+                                    text = style.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Screen Position", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CaptionPosition.entries.forEach { pos ->
+                        SettingsPill(pos.label, ccPos == pos) {
+                            onSelectCaptionPosition(pos)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Text Size", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CaptionTextSize.entries.forEach { sz ->
+                        SettingsPill(sz.label, ccSize == sz) {
+                            onSelectCaptionTextSize(sz)
                         }
                     }
                 }

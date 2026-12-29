@@ -33,6 +33,10 @@ import com.xtreamtv.launcher.data.assistant.VoiceFeedbackStore
 import com.xtreamtv.launcher.data.player.LiveTimeshiftServer
 import com.xtreamtv.launcher.data.update.OtaUpdateManager
 import com.xtreamtv.launcher.data.update.OtaUpdateState
+import com.xtreamtv.launcher.data.model.CaptionBackgroundStyle
+import com.xtreamtv.launcher.data.model.CaptionPosition
+import com.xtreamtv.launcher.data.model.CaptionTextColor
+import com.xtreamtv.launcher.data.model.CaptionTextSize
 import com.xtreamtv.launcher.data.model.SmartAudioProfile
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
@@ -3883,6 +3887,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val clean = pin.trim().take(16)
             settingsRepository.updateWebSettingsPin(clean)
             showTemporaryBanner(if (clean.isBlank()) "Web Settings PIN cleared" else "Web Settings PIN saved")
+        }
+    }
+
+    fun setCaptionTextColor(color: CaptionTextColor) {
+        viewModelScope.launch {
+            settingsRepository.updateCaptionTextColor(color)
+            showTemporaryBanner("Caption color: ${color.label}")
+        }
+    }
+
+    fun setCaptionBackgroundStyle(style: CaptionBackgroundStyle) {
+        viewModelScope.launch {
+            settingsRepository.updateCaptionBackgroundStyle(style)
+            showTemporaryBanner("Caption background: ${style.label}")
+        }
+    }
+
+    fun setCaptionPosition(position: CaptionPosition) {
+        viewModelScope.launch {
+            settingsRepository.updateCaptionPosition(position)
+            showTemporaryBanner("Caption position: ${position.label}")
+        }
+    }
+
+    fun setCaptionTextSize(size: CaptionTextSize) {
+        viewModelScope.launch {
+            settingsRepository.updateCaptionTextSize(size)
+            showTemporaryBanner("Caption size: ${size.label}")
         }
     }
 

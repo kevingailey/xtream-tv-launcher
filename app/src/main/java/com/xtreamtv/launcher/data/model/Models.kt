@@ -242,6 +242,47 @@ enum class SmartAudioProfile(val label: String) {
     NIGHT_MODE("Night Mode (Hotel DRC)")
 }
 
+enum class CaptionTextColor(val label: String, val argb: Long) {
+    WHITE("White", 0xFFFFFFFFL),
+    YELLOW("Yellow", 0xFFFACC15L),
+    CYAN("Cyan", 0xFF38BDF8L),
+    GREEN("Green", 0xFF4ADE80L),
+    AMBER("Amber", 0xFFFBBF24L),
+    MAGENTA("Magenta", 0xFFF472B6L)
+}
+
+enum class CaptionBackgroundStyle(val label: String, val argb: Long, val useTextOutline: Boolean = false) {
+    SEMI_BLACK("Dark Glass (78%)", 0xC7000000L),
+    SOLID_BLACK("Solid Black", 0xFF000000L),
+    LIGHT_BLACK("Subtle (45%)", 0x73000000L),
+    NONE_OUTLINE("None (Text Outline)", 0x00000000L, useTextOutline = true),
+    NAVY_GLASS("Deep Navy (80%)", 0xCC0B1324L)
+}
+
+enum class CaptionPosition(
+    val label: String,
+    val isTop: Boolean,
+    val verticalOffsetDp: Int,
+    val nativeBottomPaddingFraction: Float
+) {
+    BOTTOM("Bottom", isTop = false, verticalOffsetDp = 44, nativeBottomPaddingFraction = 0.06f),
+    BOTTOM_HIGH("Bottom Raised (Above Ticker)", isTop = false, verticalOffsetDp = 96, nativeBottomPaddingFraction = 0.16f),
+    TOP_LOWER("Upper Third", isTop = true, verticalOffsetDp = 96, nativeBottomPaddingFraction = 0.70f),
+    TOP("Top", isTop = true, verticalOffsetDp = 36, nativeBottomPaddingFraction = 0.82f)
+}
+
+enum class CaptionTextSize(
+    val label: String,
+    val spSize: Int,
+    val lineHeightSp: Int,
+    val nativeFraction: Float
+) {
+    SMALL("Small", 15, 20, 0.044f),
+    MEDIUM("Medium", 18, 24, 0.0533f),
+    LARGE("Large", 22, 29, 0.066f),
+    EXTRA_LARGE("Extra Large", 26, 34, 0.080f)
+}
+
 enum class HomeRowKind {
     CONTINUE_WATCHING,
     FAVORITES,
@@ -345,7 +386,11 @@ data class LauncherSettings(
     val liveTimeshiftEnabled: Boolean = false,
     val assistantFeedbackLogging: Boolean = true,
     val smartAudioProfile: SmartAudioProfile = SmartAudioProfile.SMART_TV_2_1,
-    val webSettingsPin: String = ""
+    val webSettingsPin: String = "",
+    val captionTextColor: CaptionTextColor = CaptionTextColor.WHITE,
+    val captionBackgroundStyle: CaptionBackgroundStyle = CaptionBackgroundStyle.SEMI_BLACK,
+    val captionPosition: CaptionPosition = CaptionPosition.BOTTOM,
+    val captionTextSize: CaptionTextSize = CaptionTextSize.MEDIUM
 )
 
 @Immutable

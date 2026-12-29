@@ -3,6 +3,10 @@ package com.xtreamtv.launcher.data.settings
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
+import com.xtreamtv.launcher.data.model.CaptionBackgroundStyle
+import com.xtreamtv.launcher.data.model.CaptionPosition
+import com.xtreamtv.launcher.data.model.CaptionTextColor
+import com.xtreamtv.launcher.data.model.CaptionTextSize
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.SmartAudioProfile
@@ -89,7 +93,11 @@ enum class SettingKey(
     LIVE_TIMESHIFT_ENABLED("liveTimeshiftEnabled", "Live TV Timeshift Buffer", "Playback & Catch-Up", SettingInputType.TOGGLE),
     ASSISTANT_FEEDBACK_LOGGING("assistantFeedbackLogging", "Log Voice Turns for LFM2 Fine-Tune", "Voice Assistant (OpenAI API)", SettingInputType.TOGGLE),
     SMART_AUDIO_PROFILE("smartAudioProfile", "Smart Audio Profile", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
-    WEB_SETTINGS_PIN("webSettingsPin", "Web Settings PIN (Hotel Wi-Fi Lock)", "Tailscale, Rows & Launcher", SettingInputType.PASSWORD)
+    WEB_SETTINGS_PIN("webSettingsPin", "Web Settings PIN (Hotel Wi-Fi Lock)", "Tailscale, Rows & Launcher", SettingInputType.PASSWORD),
+    CAPTION_TEXT_COLOR("captionTextColor", "Caption Text Color", "Closed Captioning", SettingInputType.COLOR_SELECT),
+    CAPTION_BACKGROUND_STYLE("captionBackgroundStyle", "Caption Background", "Closed Captioning", SettingInputType.COLOR_SELECT),
+    CAPTION_POSITION("captionPosition", "Caption Position", "Closed Captioning", SettingInputType.SINGLE_SELECT),
+    CAPTION_TEXT_SIZE("captionTextSize", "Caption Text Size", "Closed Captioning", SettingInputType.SINGLE_SELECT)
 }
 
 @Serializable
@@ -158,7 +166,11 @@ data class SettingsPatch(
     val liveTimeshiftEnabled: Boolean? = null,
     val assistantFeedbackLogging: Boolean? = null,
     val smartAudioProfile: SmartAudioProfile? = null,
-    val webSettingsPin: String? = null
+    val webSettingsPin: String? = null,
+    val captionTextColor: CaptionTextColor? = null,
+    val captionBackgroundStyle: CaptionBackgroundStyle? = null,
+    val captionPosition: CaptionPosition? = null,
+    val captionTextSize: CaptionTextSize? = null
 )
 
 object SettingsSchema {
@@ -208,6 +220,30 @@ object SettingsSchema {
             }
 
             SettingKey.SMART_AUDIO_PROFILE -> SmartAudioProfile.entries.map {
+                SettingOption(value = it.name, label = it.label)
+            }
+
+            SettingKey.CAPTION_TEXT_COLOR -> CaptionTextColor.entries.map {
+                SettingOption(
+                    value = it.name,
+                    label = it.label,
+                    colorHex = formatHexColor(it.argb)
+                )
+            }
+
+            SettingKey.CAPTION_BACKGROUND_STYLE -> CaptionBackgroundStyle.entries.map {
+                SettingOption(
+                    value = it.name,
+                    label = it.label,
+                    colorHex = if (it.argb ushr 24 != 0L) formatHexColor(it.argb) else null
+                )
+            }
+
+            SettingKey.CAPTION_POSITION -> CaptionPosition.entries.map {
+                SettingOption(value = it.name, label = it.label)
+            }
+
+            SettingKey.CAPTION_TEXT_SIZE -> CaptionTextSize.entries.map {
                 SettingOption(value = it.name, label = it.label)
             }
 
@@ -290,6 +326,10 @@ object SettingsSchema {
         put(SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey, settings.assistantFeedbackLogging)
         put(SettingKey.SMART_AUDIO_PROFILE.jsonKey, settings.smartAudioProfile.name)
         put(SettingKey.WEB_SETTINGS_PIN.jsonKey, settings.webSettingsPin)
+        put(SettingKey.CAPTION_TEXT_COLOR.jsonKey, settings.captionTextColor.name)
+        put(SettingKey.CAPTION_BACKGROUND_STYLE.jsonKey, settings.captionBackgroundStyle.name)
+        put(SettingKey.CAPTION_POSITION.jsonKey, settings.captionPosition.name)
+        put(SettingKey.CAPTION_TEXT_SIZE.jsonKey, settings.captionTextSize.name)
     }
 
     fun parsePatch(body: JsonObject): SettingsPatch {
@@ -451,6 +491,18 @@ object SettingsSchema {
         val webSettingsPin = body[SettingKey.WEB_SETTINGS_PIN.jsonKey]?.let {
             requireString(SettingKey.WEB_SETTINGS_PIN, it)
         }
+        val captionTextColor = body[SettingKey.CAPTION_TEXT_COLOR.jsonKey]?.let {
+            requireEnum(SettingKey.CAPTION_TEXT_COLOR, it, CaptionTextColor.entries)
+        }
+        val captionBackgroundStyle = body[SettingKey.CAPTION_BACKGROUND_STYLE.jsonKey]?.let {
+            requireEnum(SettingKey.CAPTION_BACKGROUND_STYLE, it, CaptionBackgroundStyle.entries)
+        }
+        val captionPosition = body[SettingKey.CAPTION_POSITION.jsonKey]?.let {
+            requireEnum(SettingKey.CAPTION_POSITION, it, CaptionPosition.entries)
+        }
+        val captionTextSize = body[SettingKey.CAPTION_TEXT_SIZE.jsonKey]?.let {
+            requireEnum(SettingKey.CAPTION_TEXT_SIZE, it, CaptionTextSize.entries)
+        }
 
         return SettingsPatch(
             serverUrl = serverUrl,
@@ -502,7 +554,11 @@ object SettingsSchema {
             liveTimeshiftEnabled = liveTimeshiftEnabled,
             assistantFeedbackLogging = assistantFeedbackLogging,
             smartAudioProfile = smartAudioProfile,
-            webSettingsPin = webSettingsPin
+            webSettingsPin = webSettingsPin,
+            captionTextColor = captionTextColor,
+            captionBackgroundStyle = captionBackgroundStyle,
+            captionPosition = captionPosition,
+            captionTextSize = captionTextSize
         )
     }
 
@@ -566,7 +622,11 @@ object SettingsSchema {
             liveTimeshiftEnabled = patch.liveTimeshiftEnabled ?: current.liveTimeshiftEnabled,
             assistantFeedbackLogging = patch.assistantFeedbackLogging ?: current.assistantFeedbackLogging,
             smartAudioProfile = patch.smartAudioProfile ?: current.smartAudioProfile,
-            webSettingsPin = patch.webSettingsPin?.trim()?.take(16) ?: current.webSettingsPin
+            webSettingsPin = patch.webSettingsPin?.trim()?.take(16) ?: current.webSettingsPin,
+            captionTextColor = patch.captionTextColor ?: current.captionTextColor,
+            captionBackgroundStyle = patch.captionBackgroundStyle ?: current.captionBackgroundStyle,
+            captionPosition = patch.captionPosition ?: current.captionPosition,
+            captionTextSize = patch.captionTextSize ?: current.captionTextSize
         )
     }
 
@@ -700,7 +760,11 @@ object SettingsUiManifest {
         SettingKey.LIVE_TIMESHIFT_ENABLED to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_FEEDBACK_LOGGING to "SettingsOverlay.kt",
         SettingKey.SMART_AUDIO_PROFILE to "SettingsOverlay.kt",
-        SettingKey.WEB_SETTINGS_PIN to "SettingsOverlay.kt"
+        SettingKey.WEB_SETTINGS_PIN to "SettingsOverlay.kt",
+        SettingKey.CAPTION_TEXT_COLOR to "SettingsOverlay.kt",
+        SettingKey.CAPTION_BACKGROUND_STYLE to "SettingsOverlay.kt",
+        SettingKey.CAPTION_POSITION to "SettingsOverlay.kt",
+        SettingKey.CAPTION_TEXT_SIZE to "SettingsOverlay.kt"
     )
 
     val TV_UI_SETTING_KEYS: Set<SettingKey> = TV_UI_SURFACE_BY_KEY.keys

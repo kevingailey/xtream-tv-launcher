@@ -3,6 +3,10 @@ package com.xtreamtv.launcher.data.settings
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
+import com.xtreamtv.launcher.data.model.CaptionBackgroundStyle
+import com.xtreamtv.launcher.data.model.CaptionPosition
+import com.xtreamtv.launcher.data.model.CaptionTextColor
+import com.xtreamtv.launcher.data.model.CaptionTextSize
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
 import com.xtreamtv.launcher.data.model.HomeRowConfig
@@ -177,7 +181,11 @@ class SettingsParityTest {
             SettingKey.LIVE_TIMESHIFT_ENABLED to (settingsOverlay.contains("state.settings.liveTimeshiftEnabled") && settingsOverlay.contains("onToggleLiveTimeshiftEnabled")),
             SettingKey.ASSISTANT_FEEDBACK_LOGGING to (settingsOverlay.contains("state.settings.assistantFeedbackLogging") && settingsOverlay.contains("onToggleAssistantFeedbackLogging")),
             SettingKey.SMART_AUDIO_PROFILE to (settingsOverlay.contains("state.settings.smartAudioProfile") && settingsOverlay.contains("SmartAudioProfile.entries") && settingsOverlay.contains("onSelectSmartAudioProfile")),
-            SettingKey.WEB_SETTINGS_PIN to (settingsOverlay.contains("state.settings.webSettingsPin") && settingsOverlay.contains("onSaveWebSettingsPin"))
+            SettingKey.WEB_SETTINGS_PIN to (settingsOverlay.contains("state.settings.webSettingsPin") && settingsOverlay.contains("onSaveWebSettingsPin")),
+            SettingKey.CAPTION_TEXT_COLOR to (settingsOverlay.contains("state.settings.captionTextColor") && settingsOverlay.contains("CaptionTextColor.entries") && settingsOverlay.contains("onSelectCaptionTextColor")),
+            SettingKey.CAPTION_BACKGROUND_STYLE to (settingsOverlay.contains("state.settings.captionBackgroundStyle") && settingsOverlay.contains("CaptionBackgroundStyle.entries") && settingsOverlay.contains("onSelectCaptionBackgroundStyle")),
+            SettingKey.CAPTION_POSITION to (settingsOverlay.contains("state.settings.captionPosition") && settingsOverlay.contains("CaptionPosition.entries") && settingsOverlay.contains("onSelectCaptionPosition")),
+            SettingKey.CAPTION_TEXT_SIZE to (settingsOverlay.contains("state.settings.captionTextSize") && settingsOverlay.contains("CaptionTextSize.entries") && settingsOverlay.contains("onSelectCaptionTextSize"))
         )
 
         checks.forEach { (key, present) ->
@@ -308,6 +316,10 @@ class SettingsParityTest {
                 put(SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey, false)
                 put(SettingKey.SMART_AUDIO_PROFILE.jsonKey, SmartAudioProfile.NIGHT_MODE.name)
                 put(SettingKey.WEB_SETTINGS_PIN.jsonKey, "4321")
+                put(SettingKey.CAPTION_TEXT_COLOR.jsonKey, CaptionTextColor.YELLOW.name)
+                put(SettingKey.CAPTION_BACKGROUND_STYLE.jsonKey, CaptionBackgroundStyle.NAVY_GLASS.name)
+                put(SettingKey.CAPTION_POSITION.jsonKey, CaptionPosition.TOP.name)
+                put(SettingKey.CAPTION_TEXT_SIZE.jsonKey, CaptionTextSize.LARGE.name)
             }
 
             val postResp = httpPostJson("$base/api/settings", payload.toString())
@@ -363,7 +375,11 @@ class SettingsParityTest {
                 liveTimeshiftEnabled = true,
                 assistantFeedbackLogging = false,
                 smartAudioProfile = SmartAudioProfile.NIGHT_MODE,
-                webSettingsPin = "4321"
+                webSettingsPin = "4321",
+                captionTextColor = CaptionTextColor.YELLOW,
+                captionBackgroundStyle = CaptionBackgroundStyle.NAVY_GLASS,
+                captionPosition = CaptionPosition.TOP,
+                captionTextSize = CaptionTextSize.LARGE
             )
             assertEquals(expected, store.readCurrent())
 
@@ -426,6 +442,10 @@ class SettingsParityTest {
             assertEquals(expected.assistantFeedbackLogging, afterSettings.getValue("assistantFeedbackLogging").jsonPrimitive.boolean)
             assertEquals(expected.smartAudioProfile.name, afterSettings.getValue("smartAudioProfile").jsonPrimitive.content)
             assertEquals(expected.webSettingsPin, afterSettings.getValue("webSettingsPin").jsonPrimitive.content)
+            assertEquals(expected.captionTextColor.name, afterSettings.getValue("captionTextColor").jsonPrimitive.content)
+            assertEquals(expected.captionBackgroundStyle.name, afterSettings.getValue("captionBackgroundStyle").jsonPrimitive.content)
+            assertEquals(expected.captionPosition.name, afterSettings.getValue("captionPosition").jsonPrimitive.content)
+            assertEquals(expected.captionTextSize.name, afterSettings.getValue("captionTextSize").jsonPrimitive.content)
 
             // 5. Invalid enum value returns 400 and does NOT mutate store
             val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""", pinHeaders)
