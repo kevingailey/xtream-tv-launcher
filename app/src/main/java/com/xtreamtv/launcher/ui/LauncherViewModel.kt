@@ -31,12 +31,20 @@ import com.xtreamtv.launcher.data.assistant.SystemSttRecognizer
 import com.xtreamtv.launcher.data.assistant.SystemTtsEngine
 import com.xtreamtv.launcher.data.assistant.VoiceFeedbackStore
 import com.xtreamtv.launcher.data.player.LiveTimeshiftServer
+import com.xtreamtv.launcher.data.player.VideoFrameGrabber
 import com.xtreamtv.launcher.data.update.OtaUpdateManager
 import com.xtreamtv.launcher.data.update.OtaUpdateState
 import com.xtreamtv.launcher.data.model.CaptionBackgroundStyle
 import com.xtreamtv.launcher.data.model.CaptionPosition
 import com.xtreamtv.launcher.data.model.CaptionTextColor
 import com.xtreamtv.launcher.data.model.CaptionTextSize
+import com.xtreamtv.launcher.data.captions.CaptionSearchHit
+import com.xtreamtv.launcher.data.captions.HighlightTimelineCache
+import com.xtreamtv.launcher.data.captions.TimelineHighlight
+import com.xtreamtv.launcher.data.harness.AiTvIntelligenceService
+import com.xtreamtv.launcher.data.harness.CuratorPick
+import com.xtreamtv.launcher.data.harness.CuratorResult
+import com.xtreamtv.launcher.data.harness.XRayContextResult
 import com.xtreamtv.launcher.data.model.SmartAudioProfile
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
@@ -159,6 +167,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         cacheFile = File(application.filesDir, "sports_scoreboard_cache.json")
     )
     private val catchMeUpService by lazy { CatchMeUpService(assistantClient) }
+    private val aiIntelligenceService by lazy { AiTvIntelligenceService(assistantClient) }
+    private val curatorCache = mutableMapOf<String, CuratorResult>()
     private val dismissedCrunchTimeIds = mutableSetOf<String>()
     private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
     private val assistantClient = OpenAiAssistantClient(
@@ -249,6 +259,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onRecordFeedback = { userText, reply, toolCalls, source, contextLine ->
             voiceFeedbackStore.recordTurn(userText, reply, toolCalls, source, contextLine)
             refreshFeedbackCounts()
+        },
+        onCaptureScreenFrame = {
+            VideoFrameGrabber.captureFrameJpegDataUrl(640, 360, 72) {
+                rootTools.captureScreenPng()
+            }
         }
     )
     private val webSettingsServer = LocalWebSettingsServer(
@@ -274,11 +289,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onChannelAction = ::handleWebChannelAction,
         onWifiAction = ::handleWebWifiAction,
         onRunDiagnostics = { runConnectionDiagnosticsInternal() },
-        onAssistantAsk = { text, audioBytes, filename, mimeType, speakOnTv, returnAudio ->
+        onAssistantAsk = { text, audioBytes, filename, mimeType, speakOnTv, returnAudio, includeScreen ->
             val reply = if (audioBytes != null) {
                 handleAssistantAudioInternal(audioBytes, filename, mimeType, speakOnTv, returnAudio)
             } else {
-                handleAssistantTextInternal(text.orEmpty(), speakOnTv, returnAudio)
+                handleAssistantTextInternal(text.orEmpty(), speakOnTv, returnAudio, includeScreen)
             }
             reply
         },
@@ -370,7 +385,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onDeleteRoutine = { id -> routineStore.deleteCustom(id) },
         onRunRoutine = { query -> runRoutineForHarness(query) },
         onPinnedScoreGames = { _uiState.value.pinnedScoreGames },
-        onPinGameScore = { query, action -> pinGameScoreForHarness(query, action) }
+        onPinGameScore = { query, action -> pinGameScoreForHarness(query, action) },
+        onLoadLiveXRay = { loadLiveXRayForApi() },
+        onCurateTonight = { mood, force -> curateTonightForApi(mood, force) },
+        onPlayCuratorPick = { kind, targetId -> playCuratorPickById(kind, targetId) },
+        onSearchCaptions = { query ->
+            val (hits, highlights) = searchActiveCaptions(query)
+            val target = _uiState.value.fullscreenPlayback
+            val cueCount = target?.let { CaptionTimelineCache.cueCount(CaptionTimelineCache.mediaKeyFor(it)) } ?: 0
+            val seekable = target != null && (target !is FullscreenPlaybackTarget.Live || _uiState.value.settings.liveTimeshiftEnabled)
+            Triple(hits, highlights, cueCount to seekable)
+        },
+        onJumpToCaptionPosition = { posMs, label -> requestSeekTo(posMs, label) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -3461,6 +3487,213 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private fun getRecentCaptionsForHarness(seconds: Int): Pair<Boolean, String> =
         _uiState.value.aiCcEnabled to CaptionTranscriptBuffer.recentText(seconds)
 
+    fun loadLiveXRay(positionMs: Long = -1L) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingXRay = true) }
+            val result = runCatching {
+                loadLiveXRayForApi(positionMs)
+            }.getOrElse { err ->
+                XRayContextResult(
+                    title = "X-Ray",
+                    subtitle = "",
+                    summary = "Could not load context right now: ${err.message}",
+                    source = "Error"
+                )
+            }
+            _uiState.update { it.copy(activeXRay = result, isLoadingXRay = false) }
+        }
+    }
+
+    suspend fun loadLiveXRayForApi(positionMs: Long = -1L): XRayContextResult {
+        val state = _uiState.value
+        val target = state.fullscreenPlayback ?: return XRayContextResult(
+            title = "Nothing Playing",
+            subtitle = "",
+            summary = "Start a channel, movie, or show to inspect live X-Ray context.",
+            source = "Idle"
+        )
+        val (title, subtitle, desc, cast, director) = when (target) {
+            is FullscreenPlaybackTarget.Live -> listOf(
+                target.channel.currentProgram?.title ?: target.channel.name,
+                target.channel.name,
+                target.channel.currentProgram?.description.orEmpty(),
+                "",
+                ""
+            )
+            is FullscreenPlaybackTarget.CatchUp -> listOf(
+                target.program.title,
+                "${target.channel.name} · Catch-Up",
+                target.program.description.orEmpty(),
+                "",
+                ""
+            )
+            is FullscreenPlaybackTarget.Movie -> listOf(
+                target.movie.name,
+                listOfNotNull(target.movie.releaseDate, target.movie.genre).joinToString(" · ").ifBlank { "Movie" },
+                target.movie.plot.orEmpty(),
+                target.movie.cast.orEmpty(),
+                target.movie.director.orEmpty()
+            )
+            is FullscreenPlaybackTarget.Episode -> listOf(
+                "${target.series.name} · S${target.episode.seasonNumber}E${target.episode.episodeNumber}",
+                target.episode.title,
+                target.episode.plot.orEmpty().ifBlank { target.series.plot.orEmpty() },
+                target.series.cast.orEmpty(),
+                ""
+            )
+        }
+        val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
+        val captions = if (target !is FullscreenPlaybackTarget.Live) {
+            CaptionTimelineCache.recentTextBefore(mediaKey, positionMs, 90_000L)
+                .ifBlank { if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(60) else "" }
+        } else {
+            if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(60) else ""
+        }
+        val matched = SportsEpgEnricher.resolvePlayingGame(target, state.sportsGames, state.sportsByChannelId, captions)
+        val sportsLine = matched?.game?.let { g ->
+            "${g.league}: ${SportsEpgEnricher.formatScoreText(g)} (${g.statusDetail})" +
+                (if (g.situationText.isNotBlank()) " · ${g.situationText}" else "")
+        }.orEmpty()
+        val effectiveModel = state.settings.assistantVisionModel.trim().ifBlank { state.settings.assistantChatModel }
+        val shouldGrabFrame = !effectiveModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) &&
+            effectiveModel.isNotBlank() &&
+            (state.settings.assistantApiKey.isNotBlank() ||
+                state.settings.assistantBaseUrl.contains("127.") ||
+                state.settings.assistantBaseUrl.contains("localhost") ||
+                state.settings.assistantBaseUrl.contains("192.168.") ||
+                state.settings.assistantBaseUrl.contains("10.") ||
+                state.settings.assistantBaseUrl.contains("100.") ||
+                state.settings.assistantBaseUrl.contains(".ts.net"))
+        val frameDataUrl = if (shouldGrabFrame) {
+            VideoFrameGrabber.captureFrameJpegDataUrl(640, 360, 72) {
+                rootTools.captureScreenPng()
+            }
+        } else null
+        return aiIntelligenceService.buildLiveXRay(
+            title = title,
+            subtitle = subtitle,
+            description = desc,
+            cast = cast,
+            director = director,
+            recentCaptions = captions,
+            sportsLine = sportsLine,
+            frameDataUrl = frameDataUrl,
+            settings = state.settings,
+            localLlmRunner = { msgs, tools -> localLlm.completeWithLocalServer(assistantClient, msgs, tools) }
+        )
+    }
+
+    fun openCuratorOverlay(mood: String = "") {
+        cancelLivePreview()
+        _uiState.update {
+            it.copy(
+                isCuratorOverlayOpen = true,
+                isSettingsOpen = false,
+                isWifiOverlayOpen = false,
+                isTailscaleOverlayOpen = false,
+                isCustomizeRowsOpen = false,
+                isAssistantOverlayOpen = false,
+                curatorMood = mood
+            )
+        }
+        refreshCurator(mood = mood, force = false)
+    }
+
+    fun closeCuratorOverlay() {
+        _uiState.update { it.copy(isCuratorOverlayOpen = false) }
+    }
+
+    fun refreshCurator(mood: String = "", force: Boolean = false) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingCurator = true, curatorMood = mood) }
+            val result = curateTonightForApi(mood = mood, force = force)
+            _uiState.update { it.copy(curatorResult = result, isLoadingCurator = false) }
+        }
+    }
+
+    suspend fun curateTonightForApi(mood: String = "", force: Boolean = false): CuratorResult {
+        val cleanMood = mood.trim()
+        val cacheKey = cleanMood.lowercase()
+        val now = System.currentTimeMillis()
+        if (!force) {
+            curatorCache[cacheKey]?.let { cached ->
+                if (now - cached.generatedAtMs <= 15 * 60_000L) {
+                    return cached
+                }
+            }
+        }
+        val state = _uiState.value
+        val result = aiIntelligenceService.curateTonight(
+            channels = state.liveChannels,
+            favoriteIds = state.settings.favoriteChannelIds,
+            sportsGames = state.sportsGames,
+            sportsByChannelId = state.sportsByChannelId,
+            watchHistory = state.watchHistory,
+            movies = state.vodMovies,
+            series = state.vodSeries,
+            moodPrompt = cleanMood,
+            settings = state.settings,
+            localLlmRunner = { msgs, tools -> localLlm.completeWithLocalServer(assistantClient, msgs, tools) }
+        )
+        curatorCache[cacheKey] = result
+        return result
+    }
+
+    fun playCuratorPick(pick: CuratorPick) {
+        closeCuratorOverlay()
+        playCuratorPickById(pick.kind, pick.targetId)
+    }
+
+    private fun playCuratorPickById(kind: String, targetId: String): Boolean {
+        val state = _uiState.value
+        return when (kind.uppercase()) {
+            "LIVE" -> {
+                val ch = state.liveChannels.firstOrNull { it.streamId == targetId } ?: return false
+                playLiveChannel(ch)
+                true
+            }
+            "MOVIE" -> {
+                val m = state.vodMovies.firstOrNull { it.streamId == targetId } ?: return false
+                playMovie(m)
+                true
+            }
+            "SERIES" -> {
+                val s = state.vodSeries.firstOrNull { it.seriesId == targetId } ?: return false
+                openSeriesDetails(s)
+                true
+            }
+            else -> false
+        }
+    }
+
+    fun searchActiveCaptions(query: String): Pair<List<CaptionSearchHit>, List<TimelineHighlight>> {
+        val target = _uiState.value.fullscreenPlayback ?: return emptyList<CaptionSearchHit>() to emptyList()
+        val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
+        val hits = if (query.isBlank()) {
+            CaptionTimelineCache.recentCues(mediaKey, limit = 12)
+                .reversed()
+                .map { CaptionSearchHit(it.startMs, it.endMs, it.text, 1) }
+        } else {
+            CaptionTimelineCache.searchCues(mediaKey, query, limit = 12)
+        }
+        val highlights = HighlightTimelineCache.highlightsFor(mediaKey)
+        return hits to highlights
+    }
+
+    fun requestSeekTo(positionMs: Long, label: String? = null): Boolean {
+        val state = _uiState.value
+        val target = state.fullscreenPlayback ?: return false
+        if (target is FullscreenPlaybackTarget.Live && !state.settings.liveTimeshiftEnabled) return false
+        _uiState.update {
+            it.copy(
+                pendingSeekPositionMs = positionMs.coerceAtLeast(0L),
+                pendingSeekLabel = label,
+                pendingSeekNonce = it.pendingSeekNonce + 1
+            )
+        }
+        return true
+    }
+
     fun openAssistantOverlay() {
         cancelLivePreview()
         _uiState.update {
@@ -3594,7 +3827,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private suspend fun handleAssistantTextInternal(
         text: String,
         speakOnTv: Boolean,
-        returnAudio: Boolean
+        returnAudio: Boolean,
+        includeScreen: Boolean = false
     ): AssistantReply {
         assistantSpeakJob?.cancel()
         assistantSpeakJob = null
@@ -3608,7 +3842,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 )
             )
         }
-        val reply = assistantHarness.handleTextTurn(text, synthesizeTts = returnAudio)
+        val reply = assistantHarness.handleTextTurn(text, synthesizeTts = returnAudio, includeScreen = includeScreen)
         applyAssistantReply(reply, speakOnTv = speakOnTv)
         return reply
     }
@@ -3887,6 +4121,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val clean = pin.trim().take(16)
             settingsRepository.updateWebSettingsPin(clean)
             showTemporaryBanner(if (clean.isBlank()) "Web Settings PIN cleared" else "Web Settings PIN saved")
+        }
+    }
+
+    fun setAssistantVisionModel(model: String) {
+        viewModelScope.launch {
+            val clean = model.trim()
+            settingsRepository.updateAssistantVisionModel(clean)
+            showTemporaryBanner(if (clean.isBlank()) "Vision model cleared (using chat model)" else "Vision model saved")
         }
     }
 

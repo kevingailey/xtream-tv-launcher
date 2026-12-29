@@ -64,6 +64,9 @@ class TsSegmenter(
     private val currentBuffer = ByteArrayOutputStream(256 * 1024)
     private var currentSegStartMs = 0L
     private var currentSegHasData = false
+    private var currentSegHasKeyHeader = false
+    private var streamSeenKeyHeader = false
+    private var streamFirstPacketMs = 0L
     private var scratchBuf = ByteArray(32 * 1024 + TS_PACKET_SIZE * 2)
     private var residualLen = 0
 
@@ -160,6 +163,9 @@ class TsSegmenter(
         totalDiskBytes = 0L
         currentBuffer.reset()
         currentSegHasData = false
+        currentSegHasKeyHeader = false
+        streamSeenKeyHeader = false
+        streamFirstPacketMs = 0L
         residualLen = 0
         runCatching { sessionDir.deleteRecursively() }
     }
@@ -172,24 +178,32 @@ class TsSegmenter(
     ) {
         val b1 = data[offset + 1].toInt() and 0xFF
         val b2 = data[offset + 2].toInt() and 0xFF
-        val pusi = (b1 and 0x40) != 0
         val pid = ((b1 and 0x1F) shl 8) or b2
-        val afc = (data[offset + 3].toInt() ushr 4) and 0x03
-        val hasRai = if (afc == 2 || afc == 3) {
-            val adaptLen = data[offset + 4].toInt() and 0xFF
-            adaptLen >= 1 && (data[offset + 5].toInt() and 0x40) != 0
-        } else false
 
         if (pid == 0x0000) {
             patPacket = data.copyOfRange(offset, offset + TS_PACKET_SIZE)
             parsePmtPidFromPat(data, offset)?.let { pmtPid = it }
+            return
         } else if (pmtPid >= 0 && pid == pmtPid) {
             pmtPacket = data.copyOfRange(offset, offset + TS_PACKET_SIZE)
+            return
+        }
+
+        val hasKeyHeader = packetHasVideoKeyHeader(data, offset)
+        if (!streamSeenKeyHeader) {
+            if (streamFirstPacketMs == 0L) streamFirstPacketMs = nowMs
+            if (hasKeyHeader) {
+                streamSeenKeyHeader = true
+            } else if (nowMs - streamFirstPacketMs < KEY_HEADER_WAIT_FALLBACK_MS) {
+                // Skip pre-keyframe packets so seg_0.ts starts with PAT + PMT + SPS/IDR
+                return
+            }
         }
 
         if (!currentSegHasData) {
             currentSegStartMs = nowMs
             currentSegHasData = true
+            currentSegHasKeyHeader = false
             // Prepend latest PAT/PMT so every segment is independently decodable on seek/rewind
             patPacket?.let { currentBuffer.write(it) }
             pmtPacket?.let { currentBuffer.write(it) }
@@ -197,20 +211,53 @@ class TsSegmenter(
 
         val elapsed = nowMs - currentSegStartMs
         val isFirstSeg = segments.isEmpty() && pendingWrites.isEmpty()
-        val cutBoundary = hasRai || pusi
-        val shouldCutForSize = isFirstSeg && currentBuffer.size() >= FIRST_SEG_MIN_BYTES && elapsed >= 800L
-        val shouldCutNormal = !isFirstSeg && ((hasRai && elapsed >= segmentTargetMs) || (pusi && elapsed >= segmentMaxMs - 800L) || elapsed >= segmentMaxMs)
-        val shouldCutFirst = isFirstSeg && ((cutBoundary && elapsed >= firstSegmentTargetMs) || elapsed >= segmentMaxMs)
+        val shouldCutFirst = isFirstSeg && (
+            (currentSegHasKeyHeader && hasKeyHeader && elapsed >= firstSegmentTargetMs) ||
+                (currentSegHasKeyHeader && elapsed >= 4_500L) ||
+                elapsed >= segmentMaxMs
+            )
+        val shouldCutNormal = !isFirstSeg && (
+            (hasKeyHeader && elapsed >= segmentTargetMs) ||
+                elapsed >= segmentMaxMs
+            )
 
-        if (currentBuffer.size() > 0 && (shouldCutForSize || shouldCutFirst || shouldCutNormal)) {
+        if (currentBuffer.size() > 0 && (shouldCutFirst || shouldCutNormal)) {
             pendingWrites.add(detachSegmentLocked(elapsed.coerceAtLeast(1_000L)))
             currentSegStartMs = nowMs
             currentSegHasData = true
+            currentSegHasKeyHeader = false
             patPacket?.let { currentBuffer.write(it) }
             pmtPacket?.let { currentBuffer.write(it) }
         }
 
         currentBuffer.write(data, offset, TS_PACKET_SIZE)
+        if (hasKeyHeader) {
+            currentSegHasKeyHeader = true
+        }
+    }
+
+    private fun packetHasVideoKeyHeader(data: ByteArray, offset: Int): Boolean {
+        val afc = (data[offset + 3].toInt() ushr 4) and 0x03
+        if (afc != 1 && afc != 3) return false
+        var pos = offset + 4
+        if (afc == 3) {
+            val adaptLen = data[pos].toInt() and 0xFF
+            pos += 1 + adaptLen
+        }
+        val end = offset + TS_PACKET_SIZE - 4
+        while (pos <= end) {
+            if (data[pos].toInt() == 0 && data[pos + 1].toInt() == 0 && data[pos + 2].toInt() == 1) {
+                val nal = data[pos + 3].toInt() and 0xFF
+                val h264Type = nal and 0x1F
+                if (h264Type == 7 || h264Type == 5) return true // H.264 SPS or IDR
+                val hevcType = (nal ushr 1) and 0x3F
+                if (hevcType == 32 || hevcType == 33) return true // HEVC VPS or SPS
+                pos += 3
+            } else {
+                pos++
+            }
+        }
+        return false
     }
 
     private fun detachSegmentLocked(durationMs: Long): PendingSegment {
@@ -282,7 +329,7 @@ class TsSegmenter(
         const val TS_PACKET_SIZE = 188
         const val TS_SYNC_BYTE: Byte = 0x47
         const val DEFAULT_MAX_DISK_BYTES = 256L * 1024L * 1024L
-        const val FIRST_SEG_MIN_BYTES = 256 * 1024
+        const val KEY_HEADER_WAIT_FALLBACK_MS = 5_000L
     }
 }
 

@@ -71,6 +71,7 @@ enum class SettingKey(
     ASSISTANT_TTS_MODEL("assistantTtsModel", "Text-to-Speech (TTS) Model", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
     ASSISTANT_TTS_VOICE("assistantTtsVoice", "TTS Voice", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
     ASSISTANT_LOCAL_MODEL_URL("assistantLocalModelUrl", "On-Device LLM GGUF URL", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
+    ASSISTANT_VISION_MODEL("assistantVisionModel", "Vision Model (Optional · X-Ray & Screen)", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
     PRIVATE_DNS_HOST("privateDnsHost", "Private DNS / Ad Blocker", "Root Power Tools", SettingInputType.TEXT),
     SWAPPINESS_PROFILE("swappinessProfile", "Memory Swappiness Profile", "Root Power Tools", SettingInputType.SINGLE_SELECT),
     BUTTON_REMAP_ENABLED("buttonRemapEnabled", "Remap Fire TV Remote Buttons", "Root Power Tools", SettingInputType.TOGGLE),
@@ -144,6 +145,7 @@ data class SettingsPatch(
     val assistantTtsModel: String? = null,
     val assistantTtsVoice: String? = null,
     val assistantLocalModelUrl: String? = null,
+    val assistantVisionModel: String? = null,
     val privateDnsHost: String? = null,
     val swappinessProfile: SwappinessProfile? = null,
     val buttonRemapEnabled: Boolean? = null,
@@ -303,6 +305,7 @@ object SettingsSchema {
         put(SettingKey.ASSISTANT_TTS_MODEL.jsonKey, settings.assistantTtsModel)
         put(SettingKey.ASSISTANT_TTS_VOICE.jsonKey, settings.assistantTtsVoice)
         put(SettingKey.ASSISTANT_LOCAL_MODEL_URL.jsonKey, settings.assistantLocalModelUrl)
+        put(SettingKey.ASSISTANT_VISION_MODEL.jsonKey, settings.assistantVisionModel)
         put(SettingKey.PRIVATE_DNS_HOST.jsonKey, settings.privateDnsHost)
         put(SettingKey.SWAPPINESS_PROFILE.jsonKey, settings.swappinessProfile.name)
         put(SettingKey.BUTTON_REMAP_ENABLED.jsonKey, settings.buttonRemapEnabled)
@@ -420,6 +423,9 @@ object SettingsSchema {
         val assistantLocalModelUrl = body[SettingKey.ASSISTANT_LOCAL_MODEL_URL.jsonKey]?.let {
             requireString(SettingKey.ASSISTANT_LOCAL_MODEL_URL, it)
         }
+        val assistantVisionModel = body[SettingKey.ASSISTANT_VISION_MODEL.jsonKey]?.let {
+            requireString(SettingKey.ASSISTANT_VISION_MODEL, it)
+        }
         val privateDnsHost = body[SettingKey.PRIVATE_DNS_HOST.jsonKey]?.let { elem ->
             val raw = requireString(SettingKey.PRIVATE_DNS_HOST, elem)
             RootToolsParsers.validatePrivateDnsHost(raw)
@@ -532,6 +538,7 @@ object SettingsSchema {
             assistantTtsModel = assistantTtsModel,
             assistantTtsVoice = assistantTtsVoice,
             assistantLocalModelUrl = assistantLocalModelUrl,
+            assistantVisionModel = assistantVisionModel,
             privateDnsHost = privateDnsHost,
             swappinessProfile = swappinessProfile,
             buttonRemapEnabled = buttonRemapEnabled,
@@ -599,6 +606,7 @@ object SettingsSchema {
             assistantTtsModel = patch.assistantTtsModel?.trim() ?: current.assistantTtsModel,
             assistantTtsVoice = patch.assistantTtsVoice?.trim() ?: current.assistantTtsVoice,
             assistantLocalModelUrl = patch.assistantLocalModelUrl?.trim() ?: current.assistantLocalModelUrl,
+            assistantVisionModel = patch.assistantVisionModel?.trim() ?: current.assistantVisionModel,
             privateDnsHost = patch.privateDnsHost?.let { RootToolsParsers.validatePrivateDnsHost(it) ?: current.privateDnsHost }
                 ?: current.privateDnsHost,
             swappinessProfile = patch.swappinessProfile ?: current.swappinessProfile,
@@ -738,6 +746,7 @@ object SettingsUiManifest {
         SettingKey.ASSISTANT_TTS_MODEL to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_TTS_VOICE to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_LOCAL_MODEL_URL to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_VISION_MODEL to "SettingsOverlay.kt",
         SettingKey.PRIVATE_DNS_HOST to "SettingsOverlay.kt",
         SettingKey.SWAPPINESS_PROFILE to "SettingsOverlay.kt",
         SettingKey.BUTTON_REMAP_ENABLED to "SettingsOverlay.kt",

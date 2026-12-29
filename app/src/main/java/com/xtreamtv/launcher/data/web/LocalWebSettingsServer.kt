@@ -10,7 +10,11 @@ import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.assistant.VoiceFeedbackEntry
 import com.xtreamtv.launcher.data.update.OtaReleaseInfo
 import com.xtreamtv.launcher.data.update.OtaUpdateState
+import com.xtreamtv.launcher.data.captions.CaptionSearchHit
+import com.xtreamtv.launcher.data.captions.TimelineHighlight
 import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
+import com.xtreamtv.launcher.data.harness.CuratorPick
+import com.xtreamtv.launcher.data.harness.CuratorResult
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
 import com.xtreamtv.launcher.data.harness.CatchMeUpResult
@@ -21,6 +25,7 @@ import com.xtreamtv.launcher.data.harness.RoutineRunResult
 import com.xtreamtv.launcher.data.harness.RoutineStep
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.harness.TvRoutine
+import com.xtreamtv.launcher.data.harness.XRayContextResult
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import java.util.Base64
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
@@ -120,8 +125,9 @@ class LocalWebSettingsServer(
         filename: String,
         mimeType: String,
         speakOnTv: Boolean,
-        returnAudio: Boolean
-    ) -> AssistantReply = { _, _, _, _, _, _ ->
+        returnAudio: Boolean,
+        includeScreen: Boolean
+    ) -> AssistantReply = { _, _, _, _, _, _, _ ->
         AssistantReply(transcript = "", reply = "Assistant unavailable", error = "Assistant unavailable")
     },
     private val onAssistantListModels: suspend () -> Result<List<String>> = {
@@ -244,7 +250,14 @@ class LocalWebSettingsServer(
     private val onSleepTimer: suspend (action: String, minutes: Int?, whenShowEnds: Boolean) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Sleep timer unavailable"))
     },
-    private val onSleepTimerInfo: () -> Pair<Long?, String> = { null to "" }
+    private val onSleepTimerInfo: () -> Pair<Long?, String> = { null to "" },
+    private val onLoadLiveXRay: suspend () -> XRayContextResult? = { null },
+    private val onCurateTonight: suspend (mood: String, force: Boolean) -> CuratorResult? = { _, _ -> null },
+    private val onPlayCuratorPick: (kind: String, targetId: String) -> Boolean = { _, _ -> false },
+    private val onSearchCaptions: (query: String) -> Triple<List<CaptionSearchHit>, List<TimelineHighlight>, Pair<Int, Boolean>> = {
+        Triple(emptyList(), emptyList(), 0 to false)
+    },
+    private val onJumpToCaptionPosition: (positionMs: Long, label: String?) -> Boolean = { _, _ -> false }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
@@ -791,13 +804,15 @@ class LocalWebSettingsServer(
                         val mimeType = parsedObj.stringOrNull("mimeType")?.ifBlank { "audio/wav" } ?: "audio/wav"
                         val speakOnTv = (parsedObj["speakOnTv"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
                         val returnAudio = (parsedObj["returnAudio"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+                        val includeScreen = (parsedObj["includeScreen"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
                         val reply = onAssistantAsk(
                             text.ifBlank { null },
                             audioBytes,
                             filename,
                             mimeType,
                             speakOnTv,
-                            returnAudio
+                            returnAudio,
+                            includeScreen
                         )
                         val body = buildJsonObject {
                             put("ok", reply.error == null)
@@ -906,6 +921,127 @@ class LocalWebSettingsServer(
                             writeJson(output, 200, "OK", body)
                         }.onFailure { err ->
                             writeError(output, 500, "Internal Server Error", err.message ?: "Local LLM test failed")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/ai/xray" -> {
+                        val res = onLoadLiveXRay()
+                        if (res == null) {
+                            writeError(output, 503, "Service Unavailable", "X-Ray unavailable")
+                        } else {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("title", res.title)
+                                put("subtitle", res.subtitle)
+                                put("summary", res.summary)
+                                put("source", res.source)
+                                put("usedLlm", res.usedLlm)
+                                put("generatedAtMs", res.generatedAtMs)
+                                put("hasFrame", res.hasFrame)
+                                res.thumbnailDataUrl?.let { put("thumbnailDataUrl", it) }
+                                put("entities", buildJsonArray {
+                                    res.entities.forEach { e ->
+                                        add(buildJsonObject {
+                                            put("name", e.name)
+                                            put("detail", e.detail)
+                                        })
+                                    }
+                                })
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/ai/curate" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val mood = parsedObj?.stringOrNull("mood").orEmpty()
+                        val force = parsedObj?.get("force")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toBooleanStrictOrNull() }.getOrNull()
+                        } ?: false
+                        val res = onCurateTonight(mood, force)
+                        if (res == null) {
+                            writeError(output, 503, "Service Unavailable", "Curator unavailable")
+                        } else {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("headline", res.headline)
+                                put("mood", res.mood)
+                                put("source", res.source)
+                                put("usedLlm", res.usedLlm)
+                                put("generatedAtMs", res.generatedAtMs)
+                                put("picks", buildJsonArray {
+                                    res.picks.forEach { p ->
+                                        add(buildJsonObject {
+                                            put("title", p.title)
+                                            put("subtitle", p.subtitle)
+                                            put("reason", p.reason)
+                                            put("kind", p.kind)
+                                            put("targetId", p.targetId)
+                                            put("badge", p.badge)
+                                        })
+                                    }
+                                })
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/ai/curate/play" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val kind = parsedObj?.stringOrNull("kind").orEmpty()
+                        val targetId = parsedObj?.stringOrNull("targetId").orEmpty()
+                        if (kind.isBlank() || targetId.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Missing kind or targetId")
+                        } else if (onPlayCuratorPick(kind, targetId)) {
+                            writeJson(output, 200, "OK", """{"ok":true}""")
+                        } else {
+                            writeError(output, 404, "Not Found", "Item not found: $kind/$targetId")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/captions/search" -> {
+                        val q = parseQueryParams(request.path)["q"].orEmpty()
+                        val (hits, highlights, meta) = onSearchCaptions(q)
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("query", q)
+                            put("cueCount", meta.first)
+                            put("seekable", meta.second)
+                            put("hits", buildJsonArray {
+                                hits.forEach { h ->
+                                    add(buildJsonObject {
+                                        put("startMs", h.startMs)
+                                        put("endMs", h.endMs)
+                                        put("text", h.text)
+                                        put("score", h.score)
+                                    })
+                                }
+                            })
+                            put("highlights", buildJsonArray {
+                                highlights.forEach { hl ->
+                                    add(buildJsonObject {
+                                        put("timestampMs", hl.timestampMs)
+                                        put("label", hl.label)
+                                        put("kind", hl.kind.name)
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/captions/jump" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val posMs = parsedObj?.get("positionMs")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toLongOrNull() }.getOrNull()
+                        }
+                        val label = parsedObj?.stringOrNull("label")
+                        if (posMs == null || posMs < 0L) {
+                            writeError(output, 400, "Bad Request", "Missing valid positionMs")
+                        } else if (onJumpToCaptionPosition(posMs, label)) {
+                            writeJson(output, 200, "OK", """{"ok":true,"positionMs":$posMs}""")
+                        } else {
+                            writeError(output, 409, "Conflict", "No active seekable player")
                         }
                     }
 

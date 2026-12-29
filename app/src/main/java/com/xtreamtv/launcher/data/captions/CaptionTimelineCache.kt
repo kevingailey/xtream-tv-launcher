@@ -1,12 +1,22 @@
 package com.xtreamtv.launcher.data.captions
 
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 
+@Serializable
 data class TimedCaptionCue(
     val startMs: Long,
     val endMs: Long,
     val text: String
+)
+
+@Serializable
+data class CaptionSearchHit(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
+    val score: Int
 )
 
 /**
@@ -125,6 +135,58 @@ object CaptionTimelineCache {
         streams[mediaKey]?.cues?.size ?: 0
     }
 
+    fun recentCues(mediaKey: String, limit: Int = 25): List<TimedCaptionCue> {
+        if (mediaKey.isBlank() || limit <= 0) return emptyList()
+        return synchronized(lock) {
+            streams[mediaKey]?.cues?.takeLast(limit).orEmpty()
+        }
+    }
+
+    fun searchCues(mediaKey: String, query: String, limit: Int = 12): List<CaptionSearchHit> {
+        if (mediaKey.isBlank() || limit <= 0) return emptyList()
+        val cleanQuery = query.trim().lowercase()
+        if (cleanQuery.isEmpty()) return emptyList()
+
+        val rawTokens = cleanQuery.split(nonWordRegex).filter { it.isNotBlank() }
+        val tokens = if (rawTokens.size > 1) {
+            rawTokens.filter { it.length > 1 && it !in stopWords }.ifEmpty { rawTokens }
+        } else {
+            rawTokens
+        }
+        if (tokens.isEmpty()) return emptyList()
+
+        val scored = synchronized(lock) {
+            val cues = streams[mediaKey]?.cues ?: return@synchronized emptyList()
+            val hits = mutableListOf<CaptionSearchHit>()
+            for (cue in cues) {
+                val lower = cue.text.lowercase()
+                var score = 0
+                if (lower.contains(cleanQuery)) score += 10
+                for (tok in tokens) {
+                    if (lower.contains(tok)) score += 3
+                }
+                if (score > 0) {
+                    hits.add(CaptionSearchHit(cue.startMs, cue.endMs, cue.text, score))
+                }
+            }
+            hits
+        }
+
+        val sorted = scored.sortedWith(
+            compareByDescending<CaptionSearchHit> { it.score }
+                .thenByDescending { it.startMs }
+        )
+        val deduped = mutableListOf<CaptionSearchHit>()
+        for (hit in sorted) {
+            val tooClose = deduped.any { abs(it.startMs - hit.startMs) <= 4_000L }
+            if (!tooClose) {
+                deduped.add(hit)
+                if (deduped.size >= limit) break
+            }
+        }
+        return deduped
+    }
+
     fun recentTextBefore(
         mediaKey: String,
         positionMs: Long,
@@ -178,6 +240,12 @@ object CaptionTimelineCache {
     }
 
     private val whitespaceRegex = Regex("""\s+""")
+    private val nonWordRegex = Regex("""[^a-z0-9']+""")
+    private val stopWords = setOf(
+        "the", "and", "for", "that", "this", "with", "from", "are", "was", "were",
+        "have", "has", "had", "not", "but", "what", "about", "when", "where", "they",
+        "them", "there", "then", "into", "over", "just", "like", "you", "your", "our"
+    )
 
     private fun wrapLines(text: String, maxCharsPerLine: Int, maxLines: Int): List<String> {
         val words = text.trim().split(whitespaceRegex).filter { it.isNotEmpty() }

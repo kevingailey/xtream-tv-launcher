@@ -102,6 +102,7 @@ fun LauncherHomeScreen(
     onHistoryClick: (WatchHistoryItem) -> Unit,
     onAppFocused: (TvAppInfo) -> Unit,
     onAppClick: (TvAppInfo) -> Unit,
+    onOpenCurator: () -> Unit = {},
     onOpenAssistant: () -> Unit = {},
     onOpenWifi: () -> Unit,
     onOpenTailscale: () -> Unit,
@@ -127,6 +128,7 @@ fun LauncherHomeScreen(
         !state.isTailscaleOverlayOpen &&
         !state.isWifiOverlayOpen &&
         !state.isAssistantOverlayOpen &&
+        !state.isCuratorOverlayOpen &&
         state.captivePortalUrl == null
 
     LaunchedEffect(state.liveChannels.isNotEmpty()) {
@@ -163,6 +165,7 @@ fun LauncherHomeScreen(
             brandIcon = state.settings.sidebarIcon,
             onSelectSection = onSelectSection,
             hasActiveReminders = state.showReminders.isNotEmpty(),
+            onOpenCurator = onOpenCurator,
             onOpenAssistant = onOpenAssistant,
             onOpenWifi = onOpenWifi,
             onOpenTailscale = onOpenTailscale,

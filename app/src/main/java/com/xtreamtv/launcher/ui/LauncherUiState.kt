@@ -6,9 +6,11 @@ import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.harness.CatchMeUpResult
 import com.xtreamtv.launcher.data.harness.ChannelSportsBadge
 import com.xtreamtv.launcher.data.harness.CrunchTimeAlert
+import com.xtreamtv.launcher.data.harness.CuratorResult
 import com.xtreamtv.launcher.data.harness.GameStatsSummary
 import com.xtreamtv.launcher.data.harness.LiveSportsChannelEntry
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
+import com.xtreamtv.launcher.data.harness.XRayContextResult
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
@@ -114,6 +116,15 @@ data class LauncherUiState(
     val hasPreviousChannel: Boolean = false,
     val activeCatchMeUp: CatchMeUpResult? = null,
     val isLoadingCatchMeUp: Boolean = false,
+    val activeXRay: XRayContextResult? = null,
+    val isLoadingXRay: Boolean = false,
+    val isCuratorOverlayOpen: Boolean = false,
+    val curatorResult: CuratorResult? = null,
+    val isLoadingCurator: Boolean = false,
+    val curatorMood: String = "",
+    val pendingSeekPositionMs: Long = -1L,
+    val pendingSeekLabel: String? = null,
+    val pendingSeekNonce: Int = 0,
     val pinnedScoreGameIds: List<String> = emptyList(),
     val pinnedScoreGames: List<LiveSportsGame> = emptyList(),
     val embeddedTailscaleState: EmbeddedTailscaleState = EmbeddedTailscaleState(),

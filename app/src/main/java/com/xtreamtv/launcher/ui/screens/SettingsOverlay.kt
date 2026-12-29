@@ -113,6 +113,7 @@ fun SettingsOverlay(
     onTestLocalTts: () -> Unit = {},
     onTestSystemTts: () -> Unit = {},
     onSaveAssistantLocalModelUrl: (String) -> Unit = {},
+    onSaveAssistantVisionModel: (String) -> Unit = {},
     onDownloadLocalLlm: () -> Unit = {},
     onDeleteLocalLlm: () -> Unit = {},
     onStopLocalLlm: () -> Unit = {},
@@ -168,6 +169,7 @@ fun SettingsOverlay(
     var asstTtsModelInput by remember(state.settings.assistantTtsModel) { mutableStateOf(state.settings.assistantTtsModel) }
     var asstTtsVoiceInput by remember(state.settings.assistantTtsVoice) { mutableStateOf(state.settings.assistantTtsVoice) }
     var asstLocalModelUrlInput by remember(state.settings.assistantLocalModelUrl) { mutableStateOf(state.settings.assistantLocalModelUrl) }
+    var asstVisionModelInput by remember(state.settings.assistantVisionModel) { mutableStateOf(state.settings.assistantVisionModel) }
     var asstCustomPromptInput by remember(state.settings.assistantCustomPrompt) { mutableStateOf(state.settings.assistantCustomPrompt) }
     var tsExitNodeInput by remember(state.settings.tailscaleExitNode) { mutableStateOf(state.settings.tailscaleExitNode) }
     var dnsHostInput by remember(state.settings.privateDnsHost) { mutableStateOf(state.settings.privateDnsHost) }
@@ -821,6 +823,15 @@ fun SettingsOverlay(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = asstVisionModelInput,
+                    onValueChange = { asstVisionModelInput = it },
+                    singleLine = true,
+                    label = { Text("Vision Model (optional · blank = use Conversation Model)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(10.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingsBtn("Save Assistant", primary = true) {
@@ -832,6 +843,7 @@ fun SettingsOverlay(
                             asstTtsModelInput,
                             asstTtsVoiceInput
                         )
+                        onSaveAssistantVisionModel(asstVisionModelInput)
                     }
                     SettingsBtn(
                         if (state.assistantState.isLoadingModels) "Fetching…" else "Fetch Models",

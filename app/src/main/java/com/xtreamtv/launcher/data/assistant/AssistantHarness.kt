@@ -68,6 +68,7 @@ class AssistantHarness(
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
     private val onLocalStt: (suspend (audioBytes: ByteArray, mimeType: String) -> Result<String>)? = null,
     private val onLocalChatCompletion: (suspend (messages: JsonArray, tools: JsonArray) -> Result<ChatCompletionChoice>)? = null,
+    private val onCaptureScreenFrame: (suspend () -> String?)? = null,
     private val onRecordFeedback: ((userText: String, reply: String, toolCalls: List<RecordedToolCall>, source: String, contextLine: String) -> Unit)? = null,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
 ) {
@@ -130,7 +131,8 @@ class AssistantHarness(
 
     suspend fun handleTextTurn(
         userText: String,
-        synthesizeTts: Boolean = true
+        synthesizeTts: Boolean = true,
+        includeScreen: Boolean = false
     ): AssistantReply {
         val cleanInput = userText.trim()
         if (cleanInput.isBlank()) {
@@ -141,11 +143,17 @@ class AssistantHarness(
         val baseUrl = settings.assistantBaseUrl
         val apiKey = settings.assistantApiKey
         val chatModel = settings.assistantChatModel
-        val useLocalLlm = chatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
+        val wantsVision = includeScreen || com.xtreamtv.launcher.data.player.VideoFrameGrabber.isVisualIntentQuery(cleanInput)
+        val effectiveChatModel = if (wantsVision && settings.assistantVisionModel.isNotBlank()) {
+            settings.assistantVisionModel.trim()
+        } else {
+            chatModel
+        }
+        val useLocalLlm = effectiveChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
         val nowMs = nowMsProvider()
         val nowPlaying = nowPlayingProvider()
 
-        if (enableLocalFastPath) {
+        if (enableLocalFastPath && !wantsVision) {
             val fastMatch = LocalVoiceIntentRouter.match(
                 rawInput = cleanInput,
                 channels = channelsProvider(),
@@ -214,20 +222,25 @@ class AssistantHarness(
                 )
             }
         }
+        val attachedFrameUrl = if (wantsVision && !useLocalLlm) {
+            runCatching { onCaptureScreenFrame?.invoke() }.getOrNull()
+        } else {
+            null
+        }
+        val userMessageIdx = conversation.size
         conversation.add(
-            buildJsonObject {
-                put("role", "user")
-                put("content", cleanInput)
-            }
+            OpenAiAssistantClient.buildUserMessage(cleanInput, attachedFrameUrl, detail = "low")
         )
 
         val tools = cachedToolsSchema
         val actions = mutableListOf<AssistantActionResult>()
         val recordedCalls = mutableListOf<RecordedToolCall>()
         var finalReply: String? = null
+        var activeModel = effectiveChatModel
+        var triedVisionFallback = false
 
         for (round in 0 until MAX_TOOL_ROUNDS) {
-            val result = if (useLocalLlm) {
+            var result = if (useLocalLlm) {
                 val localHandler = onLocalChatCompletion
                 if (localHandler == null) {
                     Result.failure(
@@ -240,10 +253,26 @@ class AssistantHarness(
                 client.chatCompletion(
                     baseUrl = baseUrl,
                     apiKey = apiKey,
-                    model = chatModel,
+                    model = activeModel,
                     messages = JsonArray(conversation),
                     tools = tools
                 )
+            }
+            if (!useLocalLlm && round == 0 && !triedVisionFallback && attachedFrameUrl != null &&
+                OpenAiAssistantClient.isUnsupportedVisionError(result.exceptionOrNull())
+            ) {
+                triedVisionFallback = true
+                conversation[userMessageIdx] = OpenAiAssistantClient.buildUserMessage(cleanInput)
+                activeModel = chatModel
+                if (!activeModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)) {
+                    result = client.chatCompletion(
+                        baseUrl = baseUrl,
+                        apiKey = apiKey,
+                        model = activeModel,
+                        messages = JsonArray(conversation),
+                        tools = tools
+                    )
+                }
             }
             val choice = result.getOrElse { err ->
                 val prefix = if (useLocalLlm) "On-device LLM error" else "Sorry, I couldn't reach the assistant API"

@@ -708,6 +708,9 @@ object WebSettingsHtml {
         <label class="list-meta" style="display:flex;align-items:center;gap:6px;cursor:pointer">
           <input type="checkbox" id="asstPlayHere"> Play reply here
         </label>
+        <label class="list-meta" style="display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="asstIncludeScreen"> 📷 Screen
+        </label>
         <button type="button" class="small" id="btnAsstGotoModels" style="margin-left:auto">Configure Models</button>
       </div>
       <div class="btn-row" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;align-items:center">
@@ -773,6 +776,30 @@ object WebSettingsHtml {
         </div>
         <button type="button" class="danger small" id="btnRemoteStop" data-remote-action="stop" style="display:none">■ Stop</button>
       </div>
+    </section>
+
+    <section class="card">
+      <h2>AI Smart Tools</h2>
+      <p class="hint">Zero-idle tools: X-Ray what's on screen, ask what to watch, or jump straight to a quote.</p>
+      <div class="ctrl-grid" style="grid-template-columns:1fr 1fr;margin-bottom:10px">
+        <button type="button" class="small" id="btnAiXRay">✦ Live X-Ray</button>
+        <button type="button" class="small" id="btnAiCurate">✦ What to Watch?</button>
+      </div>
+      <div id="aiCuratorMoodRow" class="pills" style="margin-bottom:8px">
+        <button type="button" class="pill active" data-curate-mood="">Surprise Me</button>
+        <button type="button" class="pill" data-curate-mood="Live Sports">Sports</button>
+        <button type="button" class="pill" data-curate-mood="Relaxing">Relaxing</button>
+        <button type="button" class="pill" data-curate-mood="Action">Action</button>
+        <button type="button" class="pill" data-curate-mood="Quick Watch">Quick</button>
+      </div>
+      <div id="aiToolOutput" class="list-meta" style="white-space:pre-wrap"></div>
+      <img id="aiXRayThumb" alt="Analyzed video frame" style="display:none;width:100%;max-width:320px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);margin-top:8px">
+      <div id="aiCuratorList" style="display:flex;flex-direction:column;gap:6px;margin-top:8px"></div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <input type="text" id="captionSearchInput" placeholder="Jump to quote or topic…" style="flex:1">
+        <button type="button" class="small" id="btnCaptionSearch">Find</button>
+      </div>
+      <div id="captionSearchResults" style="display:flex;flex-direction:column;gap:6px;margin-top:8px"></div>
     </section>
 
     <section class="card">
@@ -1352,6 +1379,10 @@ object WebSettingsHtml {
         <input id="f-assistantTtsVoice" data-setting-key="assistantTtsVoice" type="text" placeholder="alloy" autocomplete="off">
       </div>
     </div>
+    <div class="field">
+      <label class="lbl" for="f-assistantVisionModel">Vision Model (optional · blank = use Conversation Model)</label>
+      <input id="f-assistantVisionModel" data-setting-key="assistantVisionModel" type="text" placeholder="e.g. gemini-2.5-flash" autocomplete="off">
+    </div>
     <div class="btn-row">
       <button type="button" class="primary small" id="btnSaveAssistant">Save Assistant</button>
       <button type="button" class="small" id="btnFetchAsstModels">Fetch Models</button>
@@ -1584,7 +1615,7 @@ window.__INITIAL_STATE__ = $safeState;
     "hiddenRowIds", "favoriteChannelIds", "demoMode",
     "autoStartTailscale", "bootToLastChannel", "travelWifiPriority",
     "assistantBaseUrl", "assistantApiKey", "assistantChatModel",
-    "assistantSttModel", "assistantTtsModel", "assistantTtsVoice", "assistantLocalModelUrl",
+    "assistantSttModel", "assistantTtsModel", "assistantTtsVoice", "assistantLocalModelUrl", "assistantVisionModel",
     "privateDnsHost", "swappinessProfile", "buttonRemapEnabled",
     "remapAlexaAction", "remapLiveTvAction",
     "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action",
@@ -1917,6 +1948,7 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-assistantTtsModel").value = draft.assistantTtsModel || "";
     document.getElementById("f-assistantTtsVoice").value = draft.assistantTtsVoice || "";
     document.getElementById("f-assistantLocalModelUrl").value = draft.assistantLocalModelUrl || "";
+    document.getElementById("f-assistantVisionModel").value = draft.assistantVisionModel || "";
     document.getElementById("f-assistantCustomPrompt").value = draft.assistantCustomPrompt || "";
     document.getElementById("f-privateDnsHost").value = draft.privateDnsHost || "";
     document.getElementById("f-buttonRemapEnabled").checked = Boolean(draft.buttonRemapEnabled);
@@ -2812,6 +2844,7 @@ window.__INITIAL_STATE__ = $safeState;
       assistantSttModel: document.getElementById("f-assistantSttModel").value,
       assistantTtsModel: document.getElementById("f-assistantTtsModel").value,
       assistantTtsVoice: document.getElementById("f-assistantTtsVoice").value,
+      assistantVisionModel: document.getElementById("f-assistantVisionModel").value,
       assistantLocalModelUrl: document.getElementById("f-assistantLocalModelUrl").value
     });
   };
@@ -3208,10 +3241,11 @@ window.__INITIAL_STATE__ = $safeState;
     try {
       const speakOnTv = document.getElementById("asstSpeakTv").checked;
       const returnAudio = document.getElementById("asstPlayHere").checked;
+      const includeScreen = Boolean(document.getElementById("asstIncludeScreen")?.checked);
       const res = await fetch("/api/assistant/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(Object.assign({}, payload, { speakOnTv, returnAudio }))
+        body: JSON.stringify(Object.assign({}, payload, { speakOnTv, returnAudio, includeScreen }))
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
@@ -4099,6 +4133,126 @@ window.__INITIAL_STATE__ = $safeState;
     if (mapped) {
       e.preventDefault();
       sendRemote(mapped);
+    }
+  });
+
+  function fmtMs(ms) {
+    const s = Math.max(0, Math.floor((ms || 0) / 1000));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m + ":" + String(r).padStart(2, "0");
+  }
+
+  let selectedCurateMood = "";
+  document.querySelectorAll("#aiCuratorMoodRow [data-curate-mood]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      selectedCurateMood = btn.getAttribute("data-curate-mood") || "";
+      document.querySelectorAll("#aiCuratorMoodRow [data-curate-mood]").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+    });
+  });
+
+  const btnXRay = document.getElementById("btnAiXRay");
+  if (btnXRay) btnXRay.addEventListener("click", async () => {
+    const out = document.getElementById("aiToolOutput");
+    const thumb = document.getElementById("aiXRayThumb");
+    if (thumb) thumb.style.display = "none";
+    out.textContent = "Inspecting current stream…";
+    try {
+      const res = await fetch("/api/ai/xray", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      let txt = data.title + " (" + data.source + ")\n" + data.summary;
+      if (data.entities && data.entities.length) {
+        txt += "\n\n" + data.entities.map(e => "• " + e.name + (e.detail ? " — " + e.detail : "")).join("\n");
+      }
+      out.textContent = txt;
+      if (thumb && data.thumbnailDataUrl) {
+        thumb.src = data.thumbnailDataUrl;
+        thumb.style.display = "block";
+      }
+    } catch (err) {
+      out.textContent = "Error: " + err.message;
+    }
+  });
+
+  const btnCurate = document.getElementById("btnAiCurate");
+  if (btnCurate) btnCurate.addEventListener("click", async () => {
+    const out = document.getElementById("aiToolOutput");
+    const list = document.getElementById("aiCuratorList");
+    out.textContent = "Picking best things to watch…";
+    list.innerHTML = "";
+    try {
+      const res = await fetch("/api/ai/curate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mood: selectedCurateMood, force: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      out.textContent = (data.headline || "Tonight's Picks") + " · " + (data.source || "");
+      (data.picks || []).forEach(p => {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "small";
+        row.style.textAlign = "left";
+        row.textContent = "[" + (p.badge || p.kind) + "] " + p.title + " — " + p.reason;
+        row.addEventListener("click", async () => {
+          await fetch("/api/ai/curate/play", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind: p.kind, targetId: p.targetId })
+          });
+          setToast("Playing " + p.title, "ok");
+        });
+        list.appendChild(row);
+      });
+    } catch (err) {
+      out.textContent = "Error: " + err.message;
+    }
+  });
+
+  const btnCapSearch = document.getElementById("btnCaptionSearch");
+  if (btnCapSearch) btnCapSearch.addEventListener("click", async () => {
+    const q = (document.getElementById("captionSearchInput").value || "").trim();
+    const box = document.getElementById("captionSearchResults");
+    box.innerHTML = "<div class='list-meta'>Searching captions…</div>";
+    try {
+      const res = await fetch("/api/captions/search?q=" + encodeURIComponent(q));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      box.innerHTML = "";
+      (data.highlights || []).slice(-6).reverse().forEach(hl => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "small";
+        b.style.textAlign = "left";
+        b.textContent = "✦ " + fmtMs(hl.timestampMs) + " — " + hl.label;
+        b.addEventListener("click", () => fetch("/api/captions/jump", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ positionMs: hl.timestampMs, label: hl.label })
+        }));
+        box.appendChild(b);
+      });
+      (data.hits || []).forEach(h => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "small";
+        b.style.textAlign = "left";
+        b.textContent = fmtMs(h.startMs) + " — " + h.text;
+        b.addEventListener("click", () => fetch("/api/captions/jump", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ positionMs: h.startMs, label: h.text })
+        }));
+        box.appendChild(b);
+      });
+      if (!box.children.length) {
+        box.innerHTML = "<div class='list-meta'>No matching captions or highlights yet (" + (data.cueCount || 0) + " cached).</div>";
+      }
+    } catch (err) {
+      box.innerHTML = "<div class='list-meta'>Error: " + err.message + "</div>";
     }
   });
 

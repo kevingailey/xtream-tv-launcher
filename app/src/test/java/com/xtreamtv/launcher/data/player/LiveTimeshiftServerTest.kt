@@ -34,7 +34,7 @@ class LiveTimeshiftServerTest {
 
             val pat = makePatPacket(programNum = 1, pmtPid = 0x100)
             val pmt = makePmtPacket(pmtPid = 0x100)
-            val video = makeDataPacket(pid = 0x101, pusi = true)
+            val video = makeH264KeyPacket(pid = 0x101)
 
             seg.feed(pat)
             seg.feed(pmt)
@@ -72,16 +72,70 @@ class LiveTimeshiftServerTest {
     }
 
     @Test
+    fun `TsSegmenter waits for H264 SPS before cutting seg_0 even after audio RAI and 256KB`() {
+        val dir = Files.createTempDirectory("ts_sps_test").toFile()
+        try {
+            var fakeNow = 0L
+            val seg = TsSegmenter(
+                sessionDir = dir,
+                maxDiskBytes = 10_000_000L,
+                firstSegmentTargetMs = 1_000L,
+                segmentTargetMs = 1_500L,
+                segmentMaxMs = 8_000L,
+                nowMsProvider = { fakeNow }
+            )
+            val pat = makePatPacket(1, 0x100)
+            val pmt = makePmtPacket(0x100)
+            val audioRai = makeAudioRaiPacket(pid = 0x102)
+            val nonSpsVideo = makeDataPacket(pid = 0x101, pusi = false)
+            val spsKey = makeH264KeyPacket(pid = 0x101)
+
+            seg.feed(pat)
+            seg.feed(pmt)
+            fakeNow = 500L
+            repeat(800) { seg.feed(audioRai) }
+            repeat(800) { seg.feed(nonSpsVideo) } // >300 KB pre-keyframe
+            fakeNow = 2_000L
+            repeat(200) { seg.feed(audioRai) }
+            assertEquals("Must not cut seg_0 before first SPS/IDR keyframe", 0, seg.segmentCount())
+
+            // Now deliver real H.264 SPS + IDR at t=2100ms, then second GOP SPS at t=3500ms
+            fakeNow = 2_100L
+            seg.feed(spsKey)
+            repeat(20) { seg.feed(nonSpsVideo) }
+            fakeNow = 3_500L
+            seg.feed(spsKey)
+            assertEquals(1, seg.segmentCount())
+
+            val seg0 = seg.segmentFile(0)!!.readBytes()
+            // Starts with PAT (0x47 0x40 0x00), then PMT, then H.264 SPS (00 00 01 67)
+            assertEquals(0x47.toByte(), seg0[0])
+            assertEquals(0x40.toByte(), seg0[1])
+            assertEquals(0x00.toByte(), seg0[2])
+            var foundSps = false
+            for (i in 0 until seg0.size - 4) {
+                if (seg0[i].toInt() == 0 && seg0[i + 1].toInt() == 0 && seg0[i + 2].toInt() == 1 && (seg0[i + 3].toInt() and 0x1F) == 7) {
+                    foundSps = true
+                    break
+                }
+            }
+            assertTrue("seg_0.ts must contain H.264 SPS header", foundSps)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `LiveTimeshiftServer serves loopback playlist and TS segment from upstream stream`() = runTest {
         val dir = Files.createTempDirectory("ts_srv_test").toFile()
         val upstream = MockWebServer()
         val buf = Buffer()
         val pat = makePatPacket(1, 0x100)
         val pmt = makePmtPacket(0x100)
-        val video = makeDataPacket(0x101, pusi = true)
+        val video = makeH264KeyPacket(0x101)
         buf.write(pat)
         buf.write(pmt)
-        repeat(1500) { buf.write(video) } // ~282 KB -> triggers fast first segment cut
+        repeat(20) { buf.write(video) }
 
         upstream.enqueue(
             MockResponse()
@@ -156,6 +210,31 @@ class LiveTimeshiftServerTest {
         p[1] = ((if (pusi) 0x40 else 0x00) or ((pid shr 8) and 0x1F)).toByte()
         p[2] = (pid and 0xFF).toByte()
         p[3] = 0x10
+        return p
+    }
+
+    private fun makeAudioRaiPacket(pid: Int): ByteArray {
+        val p = ByteArray(188) { 0x22 }
+        p[0] = 0x47
+        p[1] = (0x40 or ((pid shr 8) and 0x1F)).toByte()
+        p[2] = (pid and 0xFF).toByte()
+        p[3] = 0x30 // adaptation + payload
+        p[4] = 0x01 // adapt len 1
+        p[5] = 0x40 // RAI=1
+        return p
+    }
+
+    private fun makeH264KeyPacket(pid: Int): ByteArray {
+        val p = ByteArray(188) { 0x01 }
+        p[0] = 0x47
+        p[1] = (0x40 or ((pid shr 8) and 0x1F)).toByte()
+        p[2] = (pid and 0xFF).toByte()
+        p[3] = 0x10 // payload only
+        // Annex-B start code + H.264 SPS NAL (0x67)
+        p[10] = 0x00
+        p[11] = 0x00
+        p[12] = 0x01
+        p[13] = 0x67
         return p
     }
 }

@@ -251,6 +251,44 @@ class OpenAiAssistantClient(
     }
 
     companion object {
+        fun buildUserMessage(
+            text: String,
+            imageDataUrl: String? = null,
+            detail: String = "low"
+        ): JsonObject = buildJsonObject {
+            put("role", "user")
+            if (imageDataUrl.isNullOrBlank()) {
+                put("content", text)
+            } else {
+                put(
+                    "content",
+                    JsonArray(
+                        listOf(
+                            buildJsonObject {
+                                put("type", "text")
+                                put("text", text)
+                            },
+                            buildJsonObject {
+                                put("type", "image_url")
+                                put(
+                                    "image_url",
+                                    buildJsonObject {
+                                        put("url", imageDataUrl)
+                                        put("detail", detail)
+                                    }
+                                )
+                            }
+                        )
+                    )
+                )
+            }
+        }
+
+        fun isUnsupportedVisionError(err: Throwable?): Boolean {
+            val msg = err?.message.orEmpty()
+            return msg.contains("HTTP 400") || msg.contains("HTTP 415") || msg.contains("HTTP 422")
+        }
+
         fun isLoopbackHostUrl(url: String): Boolean {
             val host = runCatching { URI(url.trim()).host.orEmpty() }.getOrDefault("").lowercase()
                 .removePrefix("[").removeSuffix("]")

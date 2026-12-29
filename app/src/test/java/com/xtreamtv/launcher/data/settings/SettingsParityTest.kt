@@ -159,6 +159,7 @@ class SettingsParityTest {
             SettingKey.ASSISTANT_TTS_MODEL to (settingsOverlay.contains("state.settings.assistantTtsModel") && settingsOverlay.contains("onSaveAssistantSettings")),
             SettingKey.ASSISTANT_TTS_VOICE to (settingsOverlay.contains("state.settings.assistantTtsVoice") && settingsOverlay.contains("onSaveAssistantSettings")),
             SettingKey.ASSISTANT_LOCAL_MODEL_URL to (settingsOverlay.contains("state.settings.assistantLocalModelUrl") && settingsOverlay.contains("onSaveAssistantLocalModelUrl")),
+            SettingKey.ASSISTANT_VISION_MODEL to (settingsOverlay.contains("state.settings.assistantVisionModel") && settingsOverlay.contains("onSaveAssistantVisionModel")),
             SettingKey.PRIVATE_DNS_HOST to (settingsOverlay.contains("state.settings.privateDnsHost") && settingsOverlay.contains("onApplyPrivateDns")),
             SettingKey.SWAPPINESS_PROFILE to (settingsOverlay.contains("state.settings.swappinessProfile") && settingsOverlay.contains("SwappinessProfile.entries") && settingsOverlay.contains("onSelectSwappinessProfile")),
             SettingKey.BUTTON_REMAP_ENABLED to (settingsOverlay.contains("state.settings.buttonRemapEnabled") && settingsOverlay.contains("onToggleButtonRemapEnabled")),
@@ -293,6 +294,7 @@ class SettingsParityTest {
                 put(SettingKey.ASSISTANT_TTS_MODEL.jsonKey, "kokoro-tts")
                 put(SettingKey.ASSISTANT_TTS_VOICE.jsonKey, "nova")
                 put(SettingKey.ASSISTANT_LOCAL_MODEL_URL.jsonKey, "http://100.64.0.10:9000/lfm2-350m-xtream.gguf")
+                put(SettingKey.ASSISTANT_VISION_MODEL.jsonKey, "gemini-2.5-flash")
                 put(SettingKey.PRIVATE_DNS_HOST.jsonKey, "dns.adguard-dns.com")
                 put(SettingKey.SWAPPINESS_PROFILE.jsonKey, SwappinessProfile.AI_OPTIMIZED.name)
                 put(SettingKey.BUTTON_REMAP_ENABLED.jsonKey, true)
@@ -353,6 +355,7 @@ class SettingsParityTest {
                 assistantTtsModel = "kokoro-tts",
                 assistantTtsVoice = "nova",
                 assistantLocalModelUrl = "http://100.64.0.10:9000/lfm2-350m-xtream.gguf",
+                assistantVisionModel = "gemini-2.5-flash",
                 privateDnsHost = "dns.adguard-dns.com",
                 swappinessProfile = SwappinessProfile.AI_OPTIMIZED,
                 buttonRemapEnabled = true,
@@ -419,6 +422,7 @@ class SettingsParityTest {
             assertEquals(expected.assistantTtsModel, afterSettings.getValue("assistantTtsModel").jsonPrimitive.content)
             assertEquals(expected.assistantTtsVoice, afterSettings.getValue("assistantTtsVoice").jsonPrimitive.content)
             assertEquals(expected.assistantLocalModelUrl, afterSettings.getValue("assistantLocalModelUrl").jsonPrimitive.content)
+            assertEquals(expected.assistantVisionModel, afterSettings.getValue("assistantVisionModel").jsonPrimitive.content)
             assertEquals(expected.privateDnsHost, afterSettings.getValue("privateDnsHost").jsonPrimitive.content)
             assertEquals(expected.swappinessProfile.name, afterSettings.getValue("swappinessProfile").jsonPrimitive.content)
             assertEquals(expected.buttonRemapEnabled, afterSettings.getValue("buttonRemapEnabled").jsonPrimitive.boolean)

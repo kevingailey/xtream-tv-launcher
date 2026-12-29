@@ -102,11 +102,17 @@ import com.xtreamtv.launcher.data.captions.CaptionAudioTapProcessor
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.captions.CaptionTimelineCache
 import com.xtreamtv.launcher.data.captions.CaptionTranscriptBuffer
+import com.xtreamtv.launcher.data.captions.HighlightDetector
+import com.xtreamtv.launcher.data.captions.HighlightKind
+import com.xtreamtv.launcher.data.captions.HighlightTimelineCache
+import com.xtreamtv.launcher.data.captions.TimelineHighlight
+import com.xtreamtv.launcher.data.harness.XRayContextResult
 import com.xtreamtv.launcher.data.captions.CommercialDetector
 import com.xtreamtv.launcher.data.captions.CommercialSpan
 import com.xtreamtv.launcher.data.captions.CommercialTimelineCache
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.player.LiveTimeshiftServer
+import com.xtreamtv.launcher.data.player.VideoFrameGrabber
 import java.util.concurrent.atomic.AtomicLong
 import com.xtreamtv.launcher.data.captions.OnDeviceCaptionEngine
 import com.xtreamtv.launcher.data.harness.CatchMeUpResult
@@ -170,6 +176,12 @@ fun FullscreenPlayerOverlay(
     hasPreviousChannel: Boolean = false,
     activeCatchMeUp: CatchMeUpResult? = null,
     isLoadingCatchMeUp: Boolean = false,
+    activeXRay: XRayContextResult? = null,
+    isLoadingXRay: Boolean = false,
+    onLoadXRay: (Long) -> Unit = {},
+    pendingSeekPositionMs: Long = -1L,
+    pendingSeekLabel: String? = null,
+    pendingSeekNonce: Int = 0,
     onJumpToCrunchTimeAlert: (CrunchTimeAlert) -> Unit = {},
     onDismissCrunchTimeAlert: (String) -> Unit = {},
     onSwitchToSportsEntry: (LiveSportsChannelEntry) -> Unit = {},
@@ -197,6 +209,8 @@ fun FullscreenPlayerOverlay(
     val statsCloseFocus = remember { FocusRequester() }
     val gamesSwitcherFocus = remember { FocusRequester() }
     val recapCloseFocus = remember { FocusRequester() }
+    val xrayCloseFocus = remember { FocusRequester() }
+    val momentsCloseFocus = remember { FocusRequester() }
     val miniGuideCloseFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val modelManager = remember(context) { AiCaptionModelManager.forContext(context) }
@@ -250,12 +264,19 @@ fun FullscreenPlayerOverlay(
     var showStatsOverlay by remember(target) { mutableStateOf(false) }
     var showGamesSwitcher by remember(target) { mutableStateOf(false) }
     var showRecapOverlay by remember(target) { mutableStateOf(false) }
+    var showXRayOverlay by remember(target) { mutableStateOf(false) }
+    var showMomentsOverlay by remember(target) { mutableStateOf(false) }
     var showMiniGuide by remember(target) { mutableStateOf(false) }
     var miniGuideFilter by remember { mutableStateOf("all") }
     var toastAlertIdShown by remember { mutableStateOf<String?>(null) }
     var showCrunchToast by remember { mutableStateOf(false) }
     var captionProbeTick by remember(target) { mutableIntStateOf(0) }
-    val anySubOverlayOpen = showStatsOverlay || showGamesSwitcher || showRecapOverlay || showMiniGuide
+    val anySubOverlayOpen = showStatsOverlay || showGamesSwitcher || showRecapOverlay || showXRayOverlay || showMomentsOverlay || showMiniGuide
+    var highlights by remember(mediaKey) { mutableStateOf(HighlightTimelineCache.highlightsFor(mediaKey)) }
+    var lastHighlightCueWallMs by remember(mediaKey) { mutableLongStateOf(0L) }
+    var lastCommercialStateForHl by remember(mediaKey) { mutableStateOf(false) }
+    var lastMatchedScoreKey by remember(mediaKey) { mutableStateOf("") }
+    var lastHandledSeekNonce by remember(target) { mutableIntStateOf(pendingSeekNonce) }
 
     val commercialKeywords = remember(target) {
         when (target) {
@@ -312,6 +333,22 @@ fun FullscreenPlayerOverlay(
     val matchedGame: MatchedPlayingGame? = remember(target, sportsGames, sportsByChannelId, aiCcEnabled, captionProbeTick) {
         val recentText = if (aiCcEnabled) CaptionTranscriptBuffer.recentText(90) else ""
         SportsEpgEnricher.resolvePlayingGame(target, sportsGames, sportsByChannelId, recentText)
+    }
+
+    LaunchedEffect(matchedGame?.game?.awayScore, matchedGame?.game?.homeScore, isSeekableStream) {
+        val game = matchedGame?.game ?: return@LaunchedEffect
+        val curKey = "${game.awayScore}-${game.homeScore}"
+        if (isSeekableStream) {
+            HighlightDetector.detectScoreChange(lastMatchedScoreKey, game)?.let { scoreLabel ->
+                val pos = atomicPlaybackPosMs.get().coerceAtLeast(0L)
+                if (HighlightTimelineCache.record(mediaKey, pos, scoreLabel, HighlightKind.SPORTS_PLAY)) {
+                    highlights = HighlightTimelineCache.highlightsFor(mediaKey)
+                }
+            }
+        }
+        if (game.awayScore.isNotBlank() && game.homeScore.isNotBlank()) {
+            lastMatchedScoreKey = curKey
+        }
     }
 
     val matchedSummary: GameStatsSummary? = remember(matchedGame, activeGameStats) {
@@ -447,9 +484,28 @@ fun FullscreenPlayerOverlay(
                     commercialDetector.onAudioFrameRms(rms, frameDurationMs, mediaPosMs)
                 }
             } else null
-            engine.onSpeechCueForDetector = if (commercialDetectionEnabled) {
+            engine.onSpeechCueForDetector = if (commercialDetectionEnabled || isSeekableStream) {
                 { text, mediaPosMs ->
-                    commercialDetector.onCaptionText(text, mediaPosMs)
+                    if (commercialDetectionEnabled) {
+                        commercialDetector.onCaptionText(text, mediaPosMs)
+                    }
+                    if (isSeekableStream) {
+                        val nowWall = System.currentTimeMillis()
+                        val gapMs = if (lastHighlightCueWallMs > 0L) nowWall - lastHighlightCueWallMs else 0L
+                        lastHighlightCueWallMs = nowWall
+                        val curAd = commercialState.inCommercial
+                        HighlightDetector.detectFromCaption(
+                            text = text,
+                            wasInCommercial = lastCommercialStateForHl,
+                            nowInCommercial = curAd,
+                            silenceGapMs = gapMs
+                        )?.let { (kind, label) ->
+                            if (HighlightTimelineCache.record(mediaKey, mediaPosMs, label, kind)) {
+                                highlights = HighlightTimelineCache.highlightsFor(mediaKey)
+                            }
+                        }
+                        lastCommercialStateForHl = curAd
+                    }
                 }
             } else null
             captionEngine = engine
@@ -640,6 +696,13 @@ fun FullscreenPlayerOverlay(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (liveTimeshiftActive) {
+                    liveTimeshiftActive = false
+                    timeshiftServer.stop()
+                    ccNotice = "Timeshift fallback → direct stream"
+                    activeUrl = primaryUrl
+                    return
+                }
                 if (target is FullscreenPlaybackTarget.CatchUp &&
                     !triedFallback &&
                     !target.fallbackStreamUrl.isNullOrBlank()
@@ -711,6 +774,12 @@ fun FullscreenPlayerOverlay(
                 timeshiftServer.stop()
                 liveTimeshiftActive = false
             } else if (event == Lifecycle.Event.ON_RESUME) {
+                if (target is FullscreenPlaybackTarget.Live &&
+                    activeUrl?.startsWith("http://127.0.0.1:") == true &&
+                    !liveTimeshiftActive
+                ) {
+                    activeUrl = primaryUrl
+                }
                 exoPlayer.playWhenReady = true
                 if (aiCcEnabled) captionEpoch++
             }
@@ -754,11 +823,31 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    LaunchedEffect(showOsd, showStatsOverlay, showGamesSwitcher, showRecapOverlay, showMiniGuide, target, errorMessage) {
+    LaunchedEffect(pendingSeekNonce) {
+        if (pendingSeekNonce != lastHandledSeekNonce && pendingSeekPositionMs >= 0L && isSeekableStream) {
+            lastHandledSeekNonce = pendingSeekNonce
+            exoPlayer.seekTo(pendingSeekPositionMs)
+            atomicPlaybackPosMs.set(pendingSeekPositionMs)
+            positionMs = pendingSeekPositionMs
+            captionEngine?.resetStream()
+            ccNotice = pendingSeekLabel ?: "Jumped to ${formatDuration(pendingSeekPositionMs)}"
+            osdTick++
+        }
+    }
+
+    LaunchedEffect(showOsd, showStatsOverlay, showGamesSwitcher, showRecapOverlay, showXRayOverlay, showMomentsOverlay, showMiniGuide, target, errorMessage) {
         when {
             showMiniGuide -> {
                 delay(100L)
                 runCatching { miniGuideCloseFocus.requestFocus() }
+            }
+            showMomentsOverlay -> {
+                delay(100L)
+                runCatching { momentsCloseFocus.requestFocus() }
+            }
+            showXRayOverlay -> {
+                delay(100L)
+                runCatching { xrayCloseFocus.requestFocus() }
             }
             showRecapOverlay -> {
                 delay(100L)
@@ -835,6 +924,8 @@ fun FullscreenPlayerOverlay(
     BackHandler(enabled = anySubOverlayOpen) {
         when {
             showMiniGuide -> showMiniGuide = false
+            showMomentsOverlay -> showMomentsOverlay = false
+            showXRayOverlay -> showXRayOverlay = false
             showRecapOverlay -> showRecapOverlay = false
             showGamesSwitcher -> showGamesSwitcher = false
             showStatsOverlay -> showStatsOverlay = false
@@ -980,6 +1071,7 @@ fun FullscreenPlayerOverlay(
             },
             update = { view ->
                 if (view.player !== exoPlayer) view.player = exoPlayer
+                VideoFrameGrabber.attachSurface(view.videoSurfaceView as? android.view.SurfaceView)
                 view.subtitleView?.let { sub ->
                     sub.visibility = if (nativeCcEnabled) View.VISIBLE else View.GONE
                     sub.setApplyEmbeddedStyles(false)
@@ -1008,6 +1100,7 @@ fun FullscreenPlayerOverlay(
                 }
             },
             onRelease = { view ->
+                VideoFrameGrabber.detachSurface(view.videoSurfaceView as? android.view.SurfaceView)
                 view.player = null
             },
             modifier = Modifier.fillMaxSize()
@@ -1363,7 +1456,8 @@ fun FullscreenPlayerOverlay(
                                     durationMs = durationMs,
                                     spans = commercialState.spans,
                                     activeSpanStartMs = if (commercialState.inCommercial) commercialState.activeSpanStartMs else -1L,
-                                    currentPosMs = positionMs
+                                    currentPosMs = positionMs,
+                                    highlights = highlights
                                 )
                             } else if (frac > 0f) {
                                 Spacer(Modifier.height(8.dp))
@@ -1396,7 +1490,8 @@ fun FullscreenPlayerOverlay(
                                 durationMs = durationMs,
                                 spans = commercialState.spans,
                                 activeSpanStartMs = if (commercialState.inCommercial) commercialState.activeSpanStartMs else -1L,
-                                currentPosMs = positionMs
+                                currentPosMs = positionMs,
+                                highlights = highlights
                             )
                         }
 
@@ -1412,7 +1507,8 @@ fun FullscreenPlayerOverlay(
                                 durationMs = durationMs,
                                 spans = commercialState.spans,
                                 activeSpanStartMs = if (commercialState.inCommercial) commercialState.activeSpanStartMs else -1L,
-                                currentPosMs = positionMs
+                                currentPosMs = positionMs,
+                                highlights = highlights
                             )
                         }
 
@@ -1434,7 +1530,8 @@ fun FullscreenPlayerOverlay(
                                 durationMs = durationMs,
                                 spans = commercialState.spans,
                                 activeSpanStartMs = if (commercialState.inCommercial) commercialState.activeSpanStartMs else -1L,
-                                currentPosMs = positionMs
+                                currentPosMs = positionMs,
+                                highlights = highlights
                             )
                             Spacer(Modifier.height(8.dp))
                         }
@@ -1537,6 +1634,30 @@ fun FullscreenPlayerOverlay(
                             PlayerPillButton("Recap", accent = true) {
                                 showRecapOverlay = true
                                 onLoadCatchMeUp(positionMs)
+                            }
+                        }
+                        PlayerPillButton("X-Ray ✦", accent = true) {
+                            showXRayOverlay = true
+                            onLoadXRay(positionMs)
+                        }
+                        if (isSeekableStream) {
+                            val nextHl = HighlightTimelineCache.nextAfter(mediaKey, positionMs)
+                            if (nextHl != null) {
+                                PlayerPillButton("Next ✦") {
+                                    exoPlayer.seekTo(nextHl.timestampMs)
+                                    atomicPlaybackPosMs.set(nextHl.timestampMs)
+                                    positionMs = nextHl.timestampMs
+                                    captionEngine?.resetStream()
+                                    ccNotice = "${formatDuration(nextHl.timestampMs)} · ${nextHl.label}"
+                                    osdTick++
+                                }
+                            }
+                            val cueTotal = CaptionTimelineCache.cueCount(mediaKey)
+                            PlayerPillButton(
+                                label = if (highlights.isNotEmpty()) "Moments (${highlights.size})" else "Moments"
+                            ) {
+                                highlights = HighlightTimelineCache.highlightsFor(mediaKey)
+                                showMomentsOverlay = true
                             }
                         }
                         if (liveSportsSwitcherEntries.isNotEmpty()) {
@@ -2033,6 +2154,246 @@ fun FullscreenPlayerOverlay(
                 }
             }
         }
+
+        // #1 Live X-Ray Side Panel
+        AnimatedVisibility(
+            visible = showXRayOverlay,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxWidth(0.42f)
+                        .padding(28.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(TvColors.Surface.copy(alpha = 0.96f))
+                        .border(1.dp, TvColors.HairlineStrong, RoundedCornerShape(14.dp))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "X-RAY · ${activeXRay?.source?.uppercase() ?: "LIVE CONTEXT"}",
+                                color = TvColors.Accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.0.sp
+                            )
+                            Text(
+                                text = activeXRay?.title ?: "Inspecting current stream",
+                                color = TvColors.TextPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        PlayerPillButton(
+                            label = "Close",
+                            primary = true,
+                            modifier = Modifier.focusRequester(xrayCloseFocus)
+                        ) {
+                            showXRayOverlay = false
+                            osdTick++
+                            runCatching { rootFocusRequester.requestFocus() }
+                        }
+                    }
+                    if (isLoadingXRay && activeXRay == null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(color = TvColors.Accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            Text("Analyzing captions & guide info…", color = TvColors.TextSecondary, fontSize = 13.sp)
+                        }
+                    } else if (activeXRay != null) {
+                        Text(
+                            text = activeXRay.summary,
+                            color = TvColors.TextPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                        if (activeXRay.entities.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(TvColors.SurfaceElevated)
+                                    .border(1.dp, TvColors.Hairline, RoundedCornerShape(10.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                activeXRay.entities.forEach { entity ->
+                                    Column {
+                                        Text(entity.name, color = TvColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        if (entity.detail.isNotBlank()) {
+                                            Text(entity.detail, color = TvColors.TextMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        PlayerPillButton("Refresh X-Ray") {
+                            onLoadXRay(positionMs)
+                        }
+                    }
+                }
+            }
+        }
+
+        // #4 & #7 Highlights & Recent Quotes Drawer
+        AnimatedVisibility(
+            visible = showMomentsOverlay,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val recentQuotes = remember(showMomentsOverlay, mediaKey) {
+                if (showMomentsOverlay) CaptionTimelineCache.recentCues(mediaKey, limit = 14).reversed() else emptyList()
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxWidth(0.46f)
+                        .padding(24.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(TvColors.Surface.copy(alpha = 0.96f))
+                        .border(1.dp, TvColors.HairlineStrong, RoundedCornerShape(14.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Highlights & Quotes", color = TvColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PlayerPillButton("+ Bookmark") {
+                                HighlightTimelineCache.record(
+                                    mediaKey = mediaKey,
+                                    timestampMs = positionMs,
+                                    label = "Bookmark at ${formatDuration(positionMs)}",
+                                    kind = HighlightKind.MANUAL_BOOKMARK
+                                )
+                                highlights = HighlightTimelineCache.highlightsFor(mediaKey)
+                            }
+                            PlayerPillButton(
+                                label = "Close",
+                                primary = true,
+                                modifier = Modifier.focusRequester(momentsCloseFocus)
+                            ) {
+                                showMomentsOverlay = false
+                                osdTick++
+                                runCatching { rootFocusRequester.requestFocus() }
+                            }
+                        }
+                    }
+
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().height(380.dp)
+                    ) {
+                        if (highlights.isNotEmpty()) {
+                            item {
+                                Text("TIMELINE MARKERS", color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.9.sp)
+                            }
+                            items(highlights.reversed(), key = { "hl_${it.timestampMs}_${it.label}" }) { hl ->
+                                Surface(
+                                    onClick = {
+                                        exoPlayer.seekTo(hl.timestampMs)
+                                        atomicPlaybackPosMs.set(hl.timestampMs)
+                                        positionMs = hl.timestampMs
+                                        captionEngine?.resetStream()
+                                        showMomentsOverlay = false
+                                        osdTick++
+                                        runCatching { rootFocusRequester.requestFocus() }
+                                    },
+                                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+                                    colors = ClickableSurfaceDefaults.colors(
+                                        containerColor = TvColors.SurfaceElevated,
+                                        contentColor = TvColors.TextPrimary,
+                                        focusedContainerColor = TvColors.FocusRing,
+                                        focusedContentColor = TvColors.Background
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(formatDuration(hl.timestampMs), color = Color(0xFF38BDF8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(hl.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                        if (recentQuotes.isNotEmpty()) {
+                            item {
+                                Spacer(Modifier.height(6.dp))
+                                Text("RECENT CAPTIONS (PRESS OK TO JUMP)", color = TvColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.9.sp)
+                            }
+                            items(recentQuotes, key = { "q_${it.startMs}_${it.text.hashCode()}" }) { cue ->
+                                Surface(
+                                    onClick = {
+                                        exoPlayer.seekTo(cue.startMs)
+                                        atomicPlaybackPosMs.set(cue.startMs)
+                                        positionMs = cue.startMs
+                                        captionEngine?.resetStream()
+                                        showMomentsOverlay = false
+                                        osdTick++
+                                        runCatching { rootFocusRequester.requestFocus() }
+                                    },
+                                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+                                    colors = ClickableSurfaceDefaults.colors(
+                                        containerColor = TvColors.SurfaceElevated.copy(alpha = 0.7f),
+                                        contentColor = TvColors.TextPrimary,
+                                        focusedContainerColor = TvColors.FocusRing,
+                                        focusedContentColor = TvColors.Background
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    ) {
+                                        Text(formatDuration(cue.startMs), color = TvColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(cue.text, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                        if (highlights.isEmpty() && recentQuotes.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "No markers yet. Tap + Bookmark or turn on AI CC to detect plays, segment shifts, and searchable quotes.",
+                                    color = TvColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(vertical = 12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2502,9 +2863,11 @@ private fun SeekProgressBarWithCommercials(
     durationMs: Long,
     spans: List<CommercialSpan>,
     activeSpanStartMs: Long,
-    currentPosMs: Long
+    currentPosMs: Long,
+    highlights: List<TimelineHighlight> = emptyList()
 ) {
     val amber = Color(0xFFF59E0B)
+    val cyan = Color(0xFF38BDF8)
     val progressColor = TvColors.HuluGreen.copy(alpha = 0.90f)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Spacer(
@@ -2543,14 +2906,27 @@ private fun SeekProgressBarWithCommercials(
                                 size = Size(segW, size.height)
                             )
                         }
+                        val tickW = 2.5.dp.toPx()
+                        highlights.forEach { hl ->
+                            val x = (hl.timestampMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * size.width
+                            drawRect(
+                                color = cyan,
+                                topLeft = Offset((x - tickW / 2f).coerceAtLeast(0f), 0f),
+                                size = Size(tickW, size.height)
+                            )
+                        }
                     }
                 }
         )
-        if (spans.isNotEmpty() || activeSpanStartMs >= 0L) {
-            val count = spans.size + if (activeSpanStartMs >= 0L) 1 else 0
+        val adCount = spans.size + if (activeSpanStartMs >= 0L) 1 else 0
+        if (adCount > 0 || highlights.isNotEmpty()) {
+            val parts = buildList {
+                if (adCount > 0) add(if (adCount == 1) "1 ad break (amber)" else "$adCount ad breaks (amber)")
+                if (highlights.isNotEmpty()) add(if (highlights.size == 1) "1 highlight (cyan)" else "${highlights.size} highlights (cyan)")
+            }
             Text(
-                text = if (count == 1) "1 ad break marked (amber)" else "$count ad breaks marked (amber)",
-                color = amber,
+                text = parts.joinToString(" · "),
+                color = if (adCount > 0) amber else cyan,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold
             )

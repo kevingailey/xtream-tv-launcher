@@ -264,7 +264,7 @@ class VoiceAssistantTest {
                     reminders = reminderStore.listActive()
                 )
             },
-            onAssistantAsk = { text, audioBytes, _, _, _, returnAudio ->
+            onAssistantAsk = { text, audioBytes, _, _, _, returnAudio, _ ->
                 val heard = text ?: "audio:${audioBytes?.size ?: 0}"
                 AssistantReply(
                     transcript = heard,

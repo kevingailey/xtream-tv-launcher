@@ -64,6 +64,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val ASSISTANT_TTS_MODEL = stringPreferencesKey("assistant_tts_model")
         val ASSISTANT_TTS_VOICE = stringPreferencesKey("assistant_tts_voice")
         val ASSISTANT_LOCAL_MODEL_URL = stringPreferencesKey("assistant_local_model_url")
+        val ASSISTANT_VISION_MODEL = stringPreferencesKey("assistant_vision_model")
         val PRIVATE_DNS_HOST = stringPreferencesKey("private_dns_host")
         val SWAPPINESS_PROFILE = stringPreferencesKey("swappiness_profile")
         val BUTTON_REMAP_ENABLED = booleanPreferencesKey("button_remap_enabled")
@@ -146,6 +147,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             assistantTtsModel = prefs[Keys.ASSISTANT_TTS_MODEL] ?: "tts-1",
             assistantTtsVoice = prefs[Keys.ASSISTANT_TTS_VOICE] ?: "alloy",
             assistantLocalModelUrl = prefs[Keys.ASSISTANT_LOCAL_MODEL_URL] ?: LocalLlmPreset.LFM2_350M_Q4.url,
+            assistantVisionModel = prefs[Keys.ASSISTANT_VISION_MODEL].orEmpty(),
             privateDnsHost = prefs[Keys.PRIVATE_DNS_HOST].orEmpty(),
             swappinessProfile = enumOrDefault(prefs[Keys.SWAPPINESS_PROFILE], SwappinessProfile.DEFAULT),
             buttonRemapEnabled = prefs[Keys.BUTTON_REMAP_ENABLED] ?: false,
@@ -222,6 +224,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.assistantTtsModel != null) prefs[Keys.ASSISTANT_TTS_MODEL] = updated.assistantTtsModel
             if (patch.assistantTtsVoice != null) prefs[Keys.ASSISTANT_TTS_VOICE] = updated.assistantTtsVoice
             if (patch.assistantLocalModelUrl != null) prefs[Keys.ASSISTANT_LOCAL_MODEL_URL] = updated.assistantLocalModelUrl
+            if (patch.assistantVisionModel != null) prefs[Keys.ASSISTANT_VISION_MODEL] = updated.assistantVisionModel
             if (patch.privateDnsHost != null) prefs[Keys.PRIVATE_DNS_HOST] = updated.privateDnsHost
             if (patch.swappinessProfile != null) prefs[Keys.SWAPPINESS_PROFILE] = updated.swappinessProfile.name
             if (patch.buttonRemapEnabled != null) prefs[Keys.BUTTON_REMAP_ENABLED] = updated.buttonRemapEnabled
@@ -339,6 +342,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateWebSettingsPin(pin: String) {
         applyPatch(SettingsPatch(webSettingsPin = pin))
+    }
+
+    suspend fun updateAssistantVisionModel(model: String) {
+        applyPatch(SettingsPatch(assistantVisionModel = model))
     }
 
     suspend fun updateCaptionTextColor(color: CaptionTextColor) {

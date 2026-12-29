@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Favorite
@@ -97,6 +98,7 @@ fun HuluNavRail(
     brandIcon: SidebarBrandIcon = SidebarBrandIcon.LETTER,
     onSelectSection: (HomeNavSection) -> Unit,
     hasActiveReminders: Boolean = false,
+    onOpenCurator: () -> Unit = {},
     onOpenAssistant: () -> Unit = {},
     onOpenWifi: () -> Unit,
     onOpenTailscale: () -> Unit,
@@ -233,6 +235,13 @@ fun HuluNavRail(
                 selected = activeSection == HomeNavSection.APPS,
                 expanded = hasFocusWithin,
                 onClick = { onSelectSection(HomeNavSection.APPS) }
+            )
+            NavRailItem(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "For You",
+                selected = false,
+                expanded = hasFocusWithin,
+                onClick = onOpenCurator
             )
         }
 

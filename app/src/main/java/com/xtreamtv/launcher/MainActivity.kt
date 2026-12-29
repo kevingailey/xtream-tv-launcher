@@ -38,6 +38,7 @@ import com.xtreamtv.launcher.ui.screens.CustomizeRowsOverlay
 import com.xtreamtv.launcher.ui.screens.FullscreenPlayerOverlay
 import com.xtreamtv.launcher.ui.screens.LauncherHomeScreen
 import com.xtreamtv.launcher.ui.screens.MediaDetailsOverlay
+import com.xtreamtv.launcher.ui.screens.TonightCuratorOverlay
 import com.xtreamtv.launcher.ui.screens.SettingsOverlay
 import com.xtreamtv.launcher.ui.screens.TailscaleOverlay
 import com.xtreamtv.launcher.ui.screens.VoiceAssistantOverlay
@@ -134,6 +135,7 @@ class MainActivity : ComponentActivity() {
                         onHistoryClick = viewModel::resumeHistoryItem,
                         onAppFocused = viewModel::onAppFocused,
                         onAppClick = viewModel::launchApp,
+                        onOpenCurator = { viewModel.openCuratorOverlay() },
                         onOpenAssistant = viewModel::openAssistantOverlay,
                         onOpenWifi = viewModel::openWifiOverlay,
                         onOpenTailscale = viewModel::openTailscaleOverlay,
@@ -198,6 +200,12 @@ class MainActivity : ComponentActivity() {
                             hasPreviousChannel = uiState.hasPreviousChannel,
                             activeCatchMeUp = uiState.activeCatchMeUp,
                             isLoadingCatchMeUp = uiState.isLoadingCatchMeUp,
+                            activeXRay = uiState.activeXRay,
+                            isLoadingXRay = uiState.isLoadingXRay,
+                            onLoadXRay = { posMs -> viewModel.loadLiveXRay(positionMs = posMs) },
+                            pendingSeekPositionMs = uiState.pendingSeekPositionMs,
+                            pendingSeekLabel = uiState.pendingSeekLabel,
+                            pendingSeekNonce = uiState.pendingSeekNonce,
                             onJumpToCrunchTimeAlert = viewModel::jumpToCrunchTimeAlert,
                             onDismissCrunchTimeAlert = viewModel::dismissCrunchTimeAlert,
                             onSwitchToSportsEntry = viewModel::switchToSportsEntry,
@@ -217,6 +225,18 @@ class MainActivity : ComponentActivity() {
                             onPlayNextEpisode = { s, ep, list -> viewModel.playEpisode(s, ep, list, resumeOverrideMs = 0L) },
                             onProgressUpdate = viewModel::onPlaybackProgress,
                             onClose = viewModel::closeFullscreenPlayer
+                        )
+                    }
+
+                    if (uiState.isCuratorOverlayOpen) {
+                        TonightCuratorOverlay(
+                            result = uiState.curatorResult,
+                            isLoading = uiState.isLoadingCurator,
+                            selectedMood = uiState.curatorMood,
+                            onSelectMood = { mood -> viewModel.refreshCurator(mood = mood, force = false) },
+                            onRefresh = { viewModel.refreshCurator(mood = uiState.curatorMood, force = true) },
+                            onPlayPick = viewModel::playCuratorPick,
+                            onClose = viewModel::closeCuratorOverlay
                         )
                     }
 
@@ -306,6 +326,7 @@ class MainActivity : ComponentActivity() {
                             onTestLocalTts = viewModel::testLocalTts,
                             onTestSystemTts = viewModel::testSystemTts,
                             onSaveAssistantLocalModelUrl = viewModel::setAssistantLocalModelUrl,
+                            onSaveAssistantVisionModel = viewModel::setAssistantVisionModel,
                             onDownloadLocalLlm = { viewModel.downloadLocalLlmModel() },
                             onDeleteLocalLlm = viewModel::deleteLocalLlmModel,
                             onStopLocalLlm = viewModel::stopLocalLlmServer,

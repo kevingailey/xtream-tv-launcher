@@ -364,6 +364,7 @@ data class LauncherSettings(
     val assistantTtsModel: String = "tts-1",
     val assistantTtsVoice: String = "alloy",
     val assistantLocalModelUrl: String = LocalLlmPreset.LFM2_350M_Q4.url,
+    val assistantVisionModel: String = "",
     val privateDnsHost: String = "",
     val swappinessProfile: SwappinessProfile = SwappinessProfile.DEFAULT,
     val buttonRemapEnabled: Boolean = false,
