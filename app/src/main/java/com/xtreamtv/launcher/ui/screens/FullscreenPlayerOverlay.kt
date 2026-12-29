@@ -79,7 +79,9 @@ import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionAudioTapProcessor
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
+import com.xtreamtv.launcher.data.captions.CaptionTimelineCache
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
+import java.util.concurrent.atomic.AtomicLong
 import com.xtreamtv.launcher.data.captions.OnDeviceCaptionEngine
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.BufferProfile
@@ -143,10 +145,22 @@ fun FullscreenPlayerOverlay(
     var hasNativeCaptions by remember(target) { mutableStateOf(false) }
     var ccNotice by remember { mutableStateOf<String?>(null) }
     var captionEngine by remember { mutableStateOf<OnDeviceCaptionEngine?>(null) }
+    val mediaKey = remember(target) { CaptionTimelineCache.mediaKeyFor(target) }
+    val isSeekableStream = target !is FullscreenPlaybackTarget.Live
+    val atomicPlaybackPosMs = remember { AtomicLong(0L) }
+    var replayingCachedCc by remember(target) { mutableStateOf(false) }
+    var cachedCaptionLines by remember(target) { mutableStateOf<List<String>>(emptyList()) }
 
     val audioTap = remember {
         CaptionAudioTapProcessor { bytes, length, sampleRate, channelCount, isFloat ->
-            captionEngine?.submitPcmChunk(bytes, length, sampleRate, channelCount, isFloat)
+            captionEngine?.submitPcmChunk(
+                pcmBytes = bytes,
+                length = length,
+                sampleRate = sampleRate,
+                channelCount = channelCount,
+                isFloat = isFloat,
+                mediaPosMs = atomicPlaybackPosMs.get()
+            )
         }
     }
 
@@ -208,20 +222,34 @@ fun FullscreenPlayerOverlay(
     }
 
     // Lifecycle for on-device AI caption engine (kept warm in CaptionEnginePool across channel switches)
-    DisposableEffect(aiCcEnabled, aiCaptionModel, modelState) {
+    DisposableEffect(aiCcEnabled, aiCaptionModel, modelState, mediaKey, isSeekableStream) {
         val ready = modelState as? ModelDownloadState.Ready
         if (aiCcEnabled && ready != null) {
             val engine = CaptionEnginePool.acquire(ready.paths)
+            engine.onTimedCueCommitted = if (isSeekableStream) {
+                { startMs, endMs, text ->
+                    CaptionTimelineCache.recordSpeechCue(mediaKey, startMs, endMs, text)
+                }
+            } else null
+            engine.onSpanTranscribed = if (isSeekableStream) {
+                { startMs, endMs ->
+                    CaptionTimelineCache.markTranscribedSpan(mediaKey, startMs, endMs)
+                }
+            } else null
             captionEngine = engine
             audioTap.tapEnabled = true
             onDispose {
                 audioTap.tapEnabled = false
+                engine.onTimedCueCommitted = null
+                engine.onSpanTranscribed = null
                 if (captionEngine === engine) captionEngine = null
                 engine.resetStream()
             }
         } else {
             audioTap.tapEnabled = false
             captionEngine = null
+            replayingCachedCc = false
+            cachedCaptionLines = emptyList()
             onDispose {}
         }
     }
@@ -271,6 +299,27 @@ fun FullscreenPlayerOverlay(
             override fun onTracksChanged(tracks: Tracks) {
                 hasNativeCaptions = tracks.groups.any { group ->
                     group.type == C.TRACK_TYPE_TEXT && group.length > 0
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (isSeekableStream && (reason == Player.DISCONTINUITY_REASON_SEEK || newPosition.positionMs < oldPosition.positionMs)) {
+                    val targetPos = newPosition.positionMs.coerceAtLeast(0L)
+                    atomicPlaybackPosMs.set(targetPos)
+                    captionEngine?.resetStream()
+                    if (aiCcEnabled && CaptionTimelineCache.isPositionCached(mediaKey, targetPos)) {
+                        replayingCachedCc = true
+                        cachedCaptionLines = CaptionTimelineCache.linesAt(mediaKey, targetPos)
+                        audioTap.tapEnabled = false
+                    } else {
+                        replayingCachedCc = false
+                        cachedCaptionLines = emptyList()
+                        audioTap.tapEnabled = aiCcEnabled && modelState is ModelDownloadState.Ready
+                    }
                 }
             }
 
@@ -366,16 +415,42 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    LaunchedEffect(target, exoPlayer) {
+    LaunchedEffect(target, exoPlayer, aiCcEnabled, isSeekableStream, mediaKey, modelState) {
         var tick = 0
+        val readyModel = modelState is ModelDownloadState.Ready
         while (true) {
-            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            durationMs = exoPlayer.duration.coerceAtLeast(0L)
-            tick++
-            if (target !is FullscreenPlaybackTarget.Live && tick % 10 == 0 && positionMs > 0L) {
-                onProgressUpdate(target, positionMs, durationMs)
+            val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            atomicPlaybackPosMs.set(if (isSeekableStream) curPos else -1L)
+
+            if (aiCcEnabled && isSeekableStream) {
+                val cachedNow = CaptionTimelineCache.isPositionCached(mediaKey, curPos)
+                if (cachedNow) {
+                    if (!replayingCachedCc) {
+                        captionEngine?.resetStream()
+                    }
+                    replayingCachedCc = true
+                    cachedCaptionLines = CaptionTimelineCache.linesAt(mediaKey, curPos)
+                    audioTap.tapEnabled = false
+                } else {
+                    replayingCachedCc = false
+                    cachedCaptionLines = emptyList()
+                    audioTap.tapEnabled = readyModel
+                }
+            } else {
+                replayingCachedCc = false
+                cachedCaptionLines = emptyList()
+                audioTap.tapEnabled = aiCcEnabled && readyModel
             }
-            delay(1_000L)
+
+            if (tick % 5 == 0) {
+                positionMs = curPos
+                durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            }
+            if (isSeekableStream && tick > 0 && tick % 50 == 0 && curPos > 0L) {
+                onProgressUpdate(target, curPos, exoPlayer.duration.coerceAtLeast(0L))
+            }
+            tick++
+            delay(200L)
         }
     }
 
@@ -526,6 +601,7 @@ fun FullscreenPlayerOverlay(
             else -> null
         }
         val captionBottomPad = if (showOsd && errorMessage == null) 210.dp else 44.dp
+        val displayedAiLines = if (replayingCachedCc) cachedCaptionLines else aiCaptionLines
         if (activeOverlayBanner != null) {
             Box(
                 modifier = Modifier
@@ -544,7 +620,7 @@ fun FullscreenPlayerOverlay(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-        } else if (aiCcEnabled && aiCaptionLines.isNotEmpty()) {
+        } else if (aiCcEnabled && displayedAiLines.isNotEmpty()) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -554,7 +630,7 @@ fun FullscreenPlayerOverlay(
                     .background(Color.Black.copy(alpha = 0.78f))
                     .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
-                aiCaptionLines.forEach { line ->
+                displayedAiLines.forEach { line ->
                     Text(
                         text = line,
                         color = Color.White,

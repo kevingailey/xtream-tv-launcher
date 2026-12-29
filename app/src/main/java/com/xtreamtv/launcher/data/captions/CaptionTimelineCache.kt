@@ -1,0 +1,155 @@
+package com.xtreamtv.launcher.data.captions
+
+import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
+import kotlin.math.abs
+
+data class TimedCaptionCue(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
+
+/**
+ * Bounded LRU timeline cache storing timestamped AI CC cues and transcribed spans per seekable
+ * stream (movies, series episodes, catch-up replays). When the user rewinds into a previously
+ * transcribed span, cached captions replay in sync with playback position and live ASR pauses.
+ */
+object CaptionTimelineCache {
+    const val MAX_STREAMS: Int = 6
+    const val MAX_CUES_PER_STREAM: Int = 1_200
+    const val SPAN_MERGE_GAP_MS: Long = 2_000L
+    const val FRONTIER_MARGIN_MS: Long = 500L
+
+    private class StreamTimeline {
+        val cues = mutableListOf<TimedCaptionCue>()
+        val coveredSpans = mutableListOf<LongRange>()
+    }
+
+    private val lock = Any()
+    private val streams = object : LinkedHashMap<String, StreamTimeline>(MAX_STREAMS + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StreamTimeline>?): Boolean {
+            return size > MAX_STREAMS
+        }
+    }
+
+    fun mediaKeyFor(target: FullscreenPlaybackTarget): String = when (target) {
+        is FullscreenPlaybackTarget.Movie -> "movie_${target.movie.streamId}"
+        is FullscreenPlaybackTarget.Episode -> "episode_${target.episode.id}"
+        is FullscreenPlaybackTarget.CatchUp -> "catchup_${target.channel.streamId}_${target.program.id}"
+        is FullscreenPlaybackTarget.Live -> "live_${target.channel.streamId}"
+    }
+
+    fun recordSpeechCue(mediaKey: String, startMs: Long, endMs: Long, text: String) {
+        val clean = text.trim()
+        if (mediaKey.isBlank() || clean.isEmpty() || startMs < 0L) return
+        val safeEnd = maxOf(endMs, startMs + 900L)
+        val displayEnd = safeEnd + 350L
+        synchronized(lock) {
+            val tl = streams.getOrPut(mediaKey) { StreamTimeline() }
+            val duplicate = tl.cues.any { existing ->
+                existing.text.equals(clean, ignoreCase = true) && abs(existing.startMs - startMs) <= 1_500L
+            }
+            if (!duplicate) {
+                val insertIdx = tl.cues.binarySearchBy(startMs) { it.startMs }.let {
+                    if (it >= 0) it + 1 else -it - 1
+                }
+                tl.cues.add(insertIdx, TimedCaptionCue(startMs = startMs, endMs = displayEnd, text = clean))
+                while (tl.cues.size > MAX_CUES_PER_STREAM) {
+                    tl.cues.removeAt(0)
+                }
+            }
+            mergeSpanLocked(tl.coveredSpans, startMs, safeEnd)
+        }
+    }
+
+    fun markTranscribedSpan(mediaKey: String, startMs: Long, endMs: Long) {
+        if (mediaKey.isBlank() || startMs < 0L || endMs <= startMs) return
+        synchronized(lock) {
+            val tl = streams.getOrPut(mediaKey) { StreamTimeline() }
+            mergeSpanLocked(tl.coveredSpans, startMs, endMs)
+        }
+    }
+
+    fun isPositionCached(mediaKey: String, positionMs: Long): Boolean {
+        if (mediaKey.isBlank() || positionMs < 0L) return false
+        return synchronized(lock) {
+            val tl = streams[mediaKey] ?: return@synchronized false
+            tl.coveredSpans.any { span ->
+                positionMs >= span.first && positionMs <= (span.last - FRONTIER_MARGIN_MS)
+            }
+        }
+    }
+
+    fun linesAt(
+        mediaKey: String,
+        positionMs: Long,
+        maxCharsPerLine: Int = 48,
+        maxLines: Int = 2
+    ): List<String> {
+        if (mediaKey.isBlank() || positionMs < 0L) return emptyList()
+        val text = synchronized(lock) {
+            val tl = streams[mediaKey] ?: return@synchronized ""
+            val active = tl.cues.filter { positionMs in it.startMs..it.endMs }
+            if (active.isEmpty()) return@synchronized ""
+            active.last().text
+        }
+        if (text.isBlank()) return emptyList()
+        return wrapLines(text, maxCharsPerLine = maxCharsPerLine, maxLines = maxLines)
+    }
+
+    fun cueCount(mediaKey: String): Int = synchronized(lock) {
+        streams[mediaKey]?.cues?.size ?: 0
+    }
+
+    fun clearStream(mediaKey: String) {
+        synchronized(lock) {
+            streams.remove(mediaKey)
+        }
+    }
+
+    fun clearAll() {
+        synchronized(lock) {
+            streams.clear()
+        }
+    }
+
+    private fun mergeSpanLocked(spans: MutableList<LongRange>, startMs: Long, endMs: Long) {
+        var newStart = startMs
+        var newEnd = endMs
+        val it = spans.iterator()
+        while (it.hasNext()) {
+            val existing = it.next()
+            val overlapsOrNear = newStart <= existing.last + SPAN_MERGE_GAP_MS &&
+                newEnd >= existing.first - SPAN_MERGE_GAP_MS
+            if (overlapsOrNear) {
+                newStart = minOf(newStart, existing.first)
+                newEnd = maxOf(newEnd, existing.last)
+                it.remove()
+            }
+        }
+        val insertIdx = spans.binarySearchBy(newStart) { it.first }.let {
+            if (it >= 0) it else -it - 1
+        }
+        spans.add(insertIdx, newStart..newEnd)
+    }
+
+    private fun wrapLines(text: String, maxCharsPerLine: Int, maxLines: Int): List<String> {
+        val words = text.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        val lines = mutableListOf<String>()
+        val current = StringBuilder()
+        for (word in words) {
+            if (current.isEmpty()) {
+                current.append(word)
+            } else if (current.length + 1 + word.length <= maxCharsPerLine) {
+                current.append(' ').append(word)
+            } else {
+                lines.add(current.toString())
+                current.setLength(0)
+                current.append(word)
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current.toString())
+        return if (lines.size <= maxLines) lines else lines.takeLast(maxLines)
+    }
+}

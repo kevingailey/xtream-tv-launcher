@@ -40,10 +40,18 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private val audioChannel = Channel<FloatArray>(
+    private class AudioChunk(val samples: FloatArray, val mediaPosMs: Long)
+
+    private val audioChannel = Channel<AudioChunk>(
         capacity = 32,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
+
+    @Volatile
+    var onTimedCueCommitted: ((startMs: Long, endMs: Long, text: String) -> Unit)? = null
+
+    @Volatile
+    var onSpanTranscribed: ((startMs: Long, endMs: Long) -> Unit)? = null
     private val formatter = RollingCaptionFormatter(maxCharsPerLine = 48, maxLines = 2)
     private val inferenceDispatcher = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "XtreamAiCC").apply { isDaemon = true }
@@ -90,7 +98,8 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         length: Int,
         sampleRate: Int,
         channelCount: Int,
-        isFloat: Boolean = false
+        isFloat: Boolean = false,
+        mediaPosMs: Long = -1L
     ) {
         if (released) return
         val mono16k = if (isFloat) {
@@ -99,7 +108,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
             PcmResampler.pcm16ToMono16k(pcmBytes, length, sampleRate, channelCount)
         }
         if (mono16k.isNotEmpty()) {
-            audioChannel.trySend(mono16k)
+            audioChannel.trySend(AudioChunk(mono16k, mediaPosMs))
         }
     }
 
@@ -203,8 +212,15 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         var lastSpeechMs = 0L
         var lastCaptionEmitMs = 0L
         var lastText = ""
+        var utteranceStartPosMs = -1L
+        var utteranceLastPosMs = -1L
+        var spanStartPosMs = -1L
+        var spanLastPosMs = -1L
+        var spanLastFlushPosMs = -1L
 
-        for (chunk in audioChannel) {
+        for (audioChunk in audioChannel) {
+            val chunk = audioChunk.samples
+            val chunkMediaPosMs = audioChunk.mediaPosMs
             if (released) break
             if (resetRequested) {
                 resetRequested = false
@@ -214,6 +230,28 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                 lastText = ""
                 lastSpeechMs = 0L
                 lastCaptionEmitMs = 0L
+                utteranceStartPosMs = -1L
+                utteranceLastPosMs = -1L
+                spanStartPosMs = -1L
+                spanLastPosMs = -1L
+                spanLastFlushPosMs = -1L
+            }
+
+            if (chunkMediaPosMs >= 0L) {
+                if (spanStartPosMs < 0L || chunkMediaPosMs < spanLastPosMs || chunkMediaPosMs - spanLastPosMs > 3_000L) {
+                    if (spanStartPosMs >= 0L && spanLastPosMs > spanStartPosMs) {
+                        onSpanTranscribed?.invoke(spanStartPosMs, spanLastPosMs)
+                    }
+                    spanStartPosMs = chunkMediaPosMs
+                    spanLastPosMs = chunkMediaPosMs
+                    spanLastFlushPosMs = chunkMediaPosMs
+                } else {
+                    spanLastPosMs = chunkMediaPosMs
+                    if (spanLastPosMs - spanLastFlushPosMs >= 2_000L) {
+                        onSpanTranscribed?.invoke(spanStartPosMs, spanLastPosMs)
+                        spanLastFlushPosMs = spanLastPosMs
+                    }
+                }
             }
 
             var idx = 0
@@ -238,6 +276,10 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                             localRecognizer.decode(localStream)
                         }
                         val text = localRecognizer.getResult(localStream).text.trim()
+                        if (text.isNotEmpty() && chunkMediaPosMs >= 0L) {
+                            if (utteranceStartPosMs < 0L) utteranceStartPosMs = chunkMediaPosMs
+                            utteranceLastPosMs = chunkMediaPosMs
+                        }
                         if (text.isNotEmpty() && text != lastText) {
                             lastText = text
                             formatter.updatePartial(text)
@@ -250,18 +292,36 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                                 Log.i(TAG, "Caption: $text")
                                 formatter.commitEndpoint(text)
                                 CaptionTranscriptBuffer.recordFinal(text)
+                                if (utteranceStartPosMs >= 0L) {
+                                    onTimedCueCommitted?.invoke(
+                                        utteranceStartPosMs,
+                                        maxOf(utteranceLastPosMs, utteranceStartPosMs + 900L),
+                                        text
+                                    )
+                                }
                                 _captionLines.value = formatter.currentDisplayLines()
                                 lastCaptionEmitMs = nowMs
                             }
                             lastText = ""
+                            utteranceStartPosMs = -1L
+                            utteranceLastPosMs = -1L
                             localRecognizer.reset(localStream)
                         }
                     } else if (lastText.isNotEmpty()) {
                         Log.i(TAG, "Caption: $lastText")
                         formatter.commitEndpoint(lastText)
                         CaptionTranscriptBuffer.recordFinal(lastText)
+                        if (utteranceStartPosMs >= 0L) {
+                            onTimedCueCommitted?.invoke(
+                                utteranceStartPosMs,
+                                maxOf(utteranceLastPosMs, utteranceStartPosMs + 900L),
+                                lastText
+                            )
+                        }
                         _captionLines.value = formatter.currentDisplayLines()
                         lastText = ""
+                        utteranceStartPosMs = -1L
+                        utteranceLastPosMs = -1L
                         lastCaptionEmitMs = nowMs
                         localRecognizer.reset(localStream)
                     } else if (lastCaptionEmitMs > 0L && (nowMs - lastCaptionEmitMs) >= STALE_CLEAR_MS) {
@@ -271,6 +331,9 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                     }
                 }
             }
+        }
+        if (spanStartPosMs >= 0L && spanLastPosMs > spanStartPosMs) {
+            onSpanTranscribed?.invoke(spanStartPosMs, spanLastPosMs)
         }
     }
 
