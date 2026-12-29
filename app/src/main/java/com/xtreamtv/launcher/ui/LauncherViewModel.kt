@@ -27,7 +27,12 @@ import com.xtreamtv.launcher.data.assistant.SYSTEM_MODEL_ID
 import com.xtreamtv.launcher.data.assistant.SystemSttRecognizer
 import com.xtreamtv.launcher.data.assistant.SystemTtsEngine
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
+import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
+import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
+import com.xtreamtv.launcher.data.harness.DeepLinkExecutor
+import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
+import com.xtreamtv.launcher.data.harness.HarnessShortcutStore
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.assistant.ShowReminderStore
 import com.xtreamtv.launcher.data.assistant.VoiceRecorder
@@ -112,6 +117,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val wifiManager = WifiNetworkManager(application)
     private val rootTools = RootToolsManager(application)
     private val buttonRemapper = RemoteButtonRemapper(rootTools)
+    private val shortcutStore = HarnessShortcutStore(File(application.filesDir, "harness_shortcuts.json"))
+    private val deepLinkExecutor = DeepLinkExecutor(application, appsRepository, rootTools)
     private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
     private val assistantClient = OpenAiAssistantClient()
     private val voiceRecorder = VoiceRecorder()
@@ -137,6 +144,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         },
         onToggleAiCc = { enabled -> setAiCcEnabled(enabled) },
         onTvPower = { action -> rootTools.hdmiCecPower(action) },
+        onListApps = { _uiState.value.installedApps },
+        onLaunchApp = { query -> launchExternalAppForHarness(query) },
+        onOpenDeepLink = { uri, pkg -> openDeepLinkForHarness(uri, pkg) },
+        onListShortcuts = { shortcutStore.listAll() },
+        onRunShortcut = { query, param -> runShortcutForHarness(query, if (param.isNotBlank()) mapOf("param" to param) else emptyMap()) },
         onLocalTts = { text ->
             if (localTts.refreshState() !is LocalTtsState.Ready) {
                 localTts.downloadModel().getOrElse { return@AssistantHarness Result.failure(it) }
@@ -198,7 +210,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onRootMaintenance = { action, value -> handleRootMaintenance(action, value) },
         onRootDns = { hostname -> applyPrivateDnsInternal(hostname) },
         onRootWifiCredentials = { rootTools.readSavedWifiCredentials() },
-        onRootMac = { action, mac -> handleRootMacAction(action, mac) }
+        onRootMac = { action, mac -> handleRootMacAction(action, mac) },
+        onListApps = { _uiState.value.installedApps },
+        onLaunchApp = { query -> launchExternalAppForHarness(query) },
+        onOpenDeepLink = { uri, pkg, action -> openDeepLinkForHarness(uri, pkg, action) },
+        onListShortcuts = { shortcutStore.listAll() },
+        onUpsertShortcut = { name, uriTemplate, pkg, desc, id ->
+            shortcutStore.upsertCustom(name, uriTemplate, pkg, desc, id)
+        },
+        onDeleteShortcut = { id -> shortcutStore.deleteCustom(id) },
+        onRunShortcut = { idOrName, params -> runShortcutForHarness(idOrName, params) },
+        onInspectAmazonBloat = { rootTools.inspectAmazonBloat() },
+        onAmazonBloatAction = { action -> handleAmazonBloatAction(action) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -220,6 +243,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var travelFallbackJob: Job? = null
     private var reminderTickerJob: Job? = null
     private var bootAutoTuneAttempted: Boolean = false
+    private var bootAmazonTrimAttempted: Boolean = false
     private var loadedFromCacheOnly: Boolean = false
     private var isForeground: Boolean = true
     private var networkCallbackRegistered: Boolean = false
@@ -769,6 +793,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                             rootTools.applyPrivateDns(settings.privateDnsHost)
                         }
                     }
+                    if (settings.trimAmazonAppsOnBoot && !bootAmazonTrimAttempted) {
+                        bootAmazonTrimAttempted = true
+                        viewModelScope.launch {
+                            delay(4_000L)
+                            rootTools.trimAmazonAppsNow()
+                        }
+                    }
                 }
         }
     }
@@ -946,6 +977,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         isForeground = foreground
         if (!foreground) {
             cancelLivePreview()
+            CaptionEnginePool.releaseAll()
+            localTts.releaseRuntime()
         } else {
             loadInstalledApps()
             refreshWifi(probePortal = false)
@@ -1857,6 +1890,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun closeFullscreenPlayer() {
         _uiState.update { it.copy(fullscreenPlayback = null) }
+        if (!_uiState.value.settings.preloadAiCaptionEngine) {
+            CaptionEnginePool.scheduleIdleRelease(60_000L)
+        }
         val focused = _uiState.value.focusedTarget
         if (focused is FocusedTarget.Channel) {
             scheduleLivePreview(focused.channel)
@@ -2246,7 +2282,93 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         return res
     }
 
+    fun setAssistantCustomPrompt(prompt: String) {
+        viewModelScope.launch {
+            settingsRepository.updateAssistantCustomPrompt(prompt)
+            showTemporaryBanner("Assistant instructions saved")
+        }
+    }
+
+    fun setTrimAmazonAppsOnBoot(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateTrimAmazonAppsOnBoot(enabled)
+            showTemporaryBanner(if (enabled) "Amazon boot trim enabled" else "Amazon boot trim disabled")
+        }
+    }
+
+    fun trimAmazonAppsNow() {
+        viewModelScope.launch {
+            rootTools.trimAmazonAppsNow().fold(
+                onSuccess = { msg -> showTemporaryBanner(msg) },
+                onFailure = { err -> showTemporaryBanner("Trim failed: ${err.message}") }
+            )
+            refreshSystemHealthInternal()
+        }
+    }
+
+    fun setAmazonBloatDisabled(disable: Boolean) {
+        viewModelScope.launch {
+            rootTools.setSafeAmazonBloatDisabled(disable).fold(
+                onSuccess = { msg -> showTemporaryBanner(msg) },
+                onFailure = { err -> showTemporaryBanner("Debloat failed: ${err.message}") }
+            )
+            refreshSystemHealthInternal()
+        }
+    }
+
+    private suspend fun handleAmazonBloatAction(action: String): Result<String> {
+        val result = when (action) {
+            "trim_now" -> rootTools.trimAmazonAppsNow()
+            "disable_bloat" -> rootTools.setSafeAmazonBloatDisabled(true)
+            "enable_bloat" -> rootTools.setSafeAmazonBloatDisabled(false)
+            else -> Result.failure(IllegalArgumentException("Unknown Amazon bloat action '$action'"))
+        }
+        refreshSystemHealthInternal()
+        return result
+    }
+
+    private fun prepareForExternalLaunch() {
+        cancelLivePreview()
+        CaptionEnginePool.releaseAll()
+        localTts.releaseRuntime()
+    }
+
+    private suspend fun launchExternalAppForHarness(query: String): DeepLinkLaunchResult {
+        prepareForExternalLaunch()
+        if (_uiState.value.installedApps.isEmpty()) {
+            val loaded = appsRepository.loadTvApps()
+            _uiState.update { it.copy(installedApps = loaded) }
+        }
+        return deepLinkExecutor.launchApp(query, _uiState.value.installedApps)
+    }
+
+    private suspend fun openDeepLinkForHarness(
+        uri: String,
+        packageName: String,
+        action: String = android.content.Intent.ACTION_VIEW
+    ): DeepLinkLaunchResult {
+        prepareForExternalLaunch()
+        if (_uiState.value.installedApps.isEmpty()) {
+            val loaded = appsRepository.loadTvApps()
+            _uiState.update { it.copy(installedApps = loaded) }
+        }
+        return deepLinkExecutor.openDeepLink(uri, packageName, action, _uiState.value.installedApps)
+    }
+
+    private suspend fun runShortcutForHarness(
+        idOrName: String,
+        params: Map<String, String>
+    ): DeepLinkLaunchResult {
+        val sc = shortcutStore.findMatching(idOrName)
+            ?: return DeepLinkLaunchResult(ok = false, message = "No shortcut matched '$idOrName'")
+        val rendered = BuiltInAppDirectory.renderUriTemplate(sc.uriTemplate, params).getOrElse { err ->
+            return DeepLinkLaunchResult(ok = false, message = err.message ?: "Missing shortcut parameter")
+        }
+        return openDeepLinkForHarness(rendered, sc.packageName, sc.action)
+    }
+
     fun openAssistantOverlay() {
+        cancelLivePreview()
         _uiState.update {
             it.copy(
                 isAssistantOverlayOpen = true,

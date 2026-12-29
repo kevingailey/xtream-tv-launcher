@@ -1,7 +1,10 @@
 package com.xtreamtv.launcher.data.assistant
 
+import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
+import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.LiveChannel
+import com.xtreamtv.launcher.data.model.TvAppInfo
 import com.xtreamtv.launcher.data.web.RemoteNowPlaying
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -28,6 +31,11 @@ class AssistantHarness(
     private val onTuneChannel: (LiveChannel) -> Unit,
     private val onToggleAiCc: ((Boolean) -> Unit)? = null,
     private val onTvPower: (suspend (action: String) -> Result<String>)? = null,
+    private val onListApps: (() -> List<TvAppInfo>)? = null,
+    private val onLaunchApp: (suspend (query: String) -> DeepLinkLaunchResult)? = null,
+    private val onOpenDeepLink: (suspend (uri: String, packageName: String) -> DeepLinkLaunchResult)? = null,
+    private val onListShortcuts: (() -> List<DeepLinkShortcut>)? = null,
+    private val onRunShortcut: (suspend (query: String, param: String) -> DeepLinkLaunchResult)? = null,
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
     private val onLocalStt: (suspend (audioBytes: ByteArray, mimeType: String) -> Result<String>)? = null,
@@ -449,6 +457,90 @@ class AssistantHarness(
                 }
             }
 
+            "list_apps" -> {
+                val apps = onListApps?.invoke().orEmpty()
+                val shortcuts = onListShortcuts?.invoke().orEmpty()
+                buildJsonObject {
+                    put("ok", true)
+                    put("apps", buildJsonArray {
+                        apps.take(40).forEach { app ->
+                            add(buildJsonObject {
+                                put("label", app.label)
+                                put("packageName", app.packageName)
+                            })
+                        }
+                    })
+                    put("shortcuts", buildJsonArray {
+                        shortcuts.take(40).forEach { sc ->
+                            add(buildJsonObject {
+                                put("id", sc.id)
+                                put("name", sc.name)
+                                put("uriTemplate", sc.uriTemplate)
+                                put("description", sc.description)
+                            })
+                        }
+                    })
+                }.toString() to null
+            }
+
+            "launch_app" -> {
+                val appQuery = args.str("app")
+                val handler = onLaunchApp
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "App launching unavailable")
+                    }.toString() to null
+                } else {
+                    val res = handler.invoke(appQuery)
+                    buildJsonObject {
+                        put("ok", res.ok)
+                        put("packageName", res.packageName)
+                        put("message", res.message)
+                    }.toString() to if (res.ok) res.message else null
+                }
+            }
+
+            "open_deep_link" -> {
+                val uri = args.str("uri")
+                val appPackage = args.str("app_package")
+                val handler = onOpenDeepLink
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Deep links unavailable")
+                    }.toString() to null
+                } else {
+                    val res = handler.invoke(uri, appPackage)
+                    buildJsonObject {
+                        put("ok", res.ok)
+                        put("resolvedUri", res.resolvedUri)
+                        put("packageName", res.packageName)
+                        put("message", res.message)
+                    }.toString() to if (res.ok) res.message else null
+                }
+            }
+
+            "run_shortcut" -> {
+                val shortcutQuery = args.str("shortcut")
+                val param = args.str("param")
+                val handler = onRunShortcut
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Shortcuts unavailable")
+                    }.toString() to null
+                } else {
+                    val res = handler.invoke(shortcutQuery, param)
+                    buildJsonObject {
+                        put("ok", res.ok)
+                        put("resolvedUri", res.resolvedUri)
+                        put("packageName", res.packageName)
+                        put("message", res.message)
+                    }.toString() to if (res.ok) res.message else null
+                }
+            }
+
             else -> buildJsonObject {
                 put("ok", false)
                 put("error", "Unknown tool '${call.name}'")
@@ -486,12 +578,20 @@ class AssistantHarness(
         } else {
             "Current screen: ${nowPlaying.screen}."
         }
+        val appNames = onListApps?.invoke().orEmpty().take(20).map { it.label }
+        val shortcutNames = onListShortcuts?.invoke().orEmpty().take(25).map { it.name }
+        val appsLine = if (appNames.isNotEmpty()) "Installed apps: ${appNames.joinToString(", ")}." else ""
+        val shortcutsLine = if (shortcutNames.isNotEmpty()) "Saved deep-link shortcuts: ${shortcutNames.joinToString(", ")}." else ""
+        val customNote = settingsProvider().assistantCustomPrompt.trim()
+        val customLine = if (customNote.isNotBlank()) "\nUser preferences: $customNote" else ""
         return """
             You are a concise, helpful living-room TV voice assistant inside an Android TV IPTV launcher.
             Current local date/time: $nowStr (epochMs=$nowMs).
             $playingLine
-            Use the provided tools to change channels, search the live TV guide for upcoming showtimes, set/list/cancel show reminders, toggle AI closed captions, or turn the TV on/off via HDMI-CEC.
-            Keep replies short (1-2 sentences) so they read and speak naturally on a TV.
+            $appsLine
+            $shortcutsLine
+            Use the provided tools to change channels, search the live TV guide for upcoming showtimes, set/list/cancel show reminders, toggle AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, or open specific app deep links.
+            Keep replies short (1-2 sentences) so they read and speak naturally on a TV.$customLine
         """.trimIndent()
     }
 
@@ -565,6 +665,38 @@ class AssistantHarness(
                 })
             },
             required = listOf("action")
+        ))
+        add(toolDef(
+            name = "list_apps",
+            description = "List installed TV apps and saved deep-link shortcuts.",
+            properties = buildJsonObject {},
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "launch_app",
+            description = "Launch an installed TV app by name or package ID (e.g. 'Netflix', 'Disney+', 'HBO Max', 'Prime Video', 'Paramount+', 'MLB', 'Channels DVR', 'Hulu', 'ESPN', 'Plex').",
+            properties = buildJsonObject {
+                put("app", propString("App name or Android package ID"))
+            },
+            required = listOf("app")
+        ))
+        add(toolDef(
+            name = "open_deep_link",
+            description = "Open a specific deep-link URI directly (e.g. netflix://..., channels://watch/channel/200, https://www.mlb.com/tv/g..., https://play.max.com/video/watch/...).",
+            properties = buildJsonObject {
+                put("uri", propString("Deep-link URI with scheme (https://, channels://, mlb://, plex://, etc.)"))
+                put("app_package", propString("Optional target app name or package ID"))
+            },
+            required = listOf("uri")
+        ))
+        add(toolDef(
+            name = "run_shortcut",
+            description = "Run a built-in or user-saved deep-link shortcut by name or ID, passing an optional parameter (channel number, content ID, or search query).",
+            properties = buildJsonObject {
+                put("shortcut", propString("Shortcut name or ID (e.g. 'Channels DVR Channel', 'Netflix Search', 'MLB.tv Game', 'Paramount+ Live TV')"))
+                put("param", propString("Optional single parameter for {id}, {channel}, or {query} placeholders"))
+            },
+            required = listOf("shortcut")
         ))
     }
 

@@ -13,9 +13,12 @@ import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -277,9 +280,13 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
 
 object CaptionEnginePool {
     private val lock = Any()
+    private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var idleReleaseJob: Job? = null
     private var cached: OnDeviceCaptionEngine? = null
 
     fun acquire(paths: AiCaptionModelPaths): OnDeviceCaptionEngine = synchronized(lock) {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
         val existing = cached
         if (existing != null && existing.model == paths.model && !existing.isReleased) {
             existing.resetStream()
@@ -293,6 +300,8 @@ object CaptionEnginePool {
     }
 
     fun preload(paths: AiCaptionModelPaths) = synchronized(lock) {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
         val existing = cached
         if (existing != null && existing.model == paths.model && !existing.isReleased) {
             return
@@ -302,15 +311,33 @@ object CaptionEnginePool {
         cached = OnDeviceCaptionEngine(paths)
     }
 
+    fun scheduleIdleRelease(delayMs: Long = 60_000L) = synchronized(lock) {
+        if (cached == null) return
+        idleReleaseJob?.cancel()
+        idleReleaseJob = idleScope.launch {
+            delay(delayMs)
+            releaseAll()
+        }
+    }
+
+    fun cancelIdleRelease() = synchronized(lock) {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
+    }
+
     fun releaseIfMatching(model: AiCaptionModel) = synchronized(lock) {
         val existing = cached
         if (existing != null && existing.model == model) {
+            idleReleaseJob?.cancel()
+            idleReleaseJob = null
             existing.release()
             cached = null
         }
     }
 
     fun releaseAll() = synchronized(lock) {
+        idleReleaseJob?.cancel()
+        idleReleaseJob = null
         cached?.release()
         cached = null
     }

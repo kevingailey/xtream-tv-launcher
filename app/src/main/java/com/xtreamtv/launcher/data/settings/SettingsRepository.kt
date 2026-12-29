@@ -64,6 +64,8 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val REMAP_APP2_ACTION = stringPreferencesKey("remap_app2_action")
         val REMAP_APP3_ACTION = stringPreferencesKey("remap_app3_action")
         val REMAP_APP4_ACTION = stringPreferencesKey("remap_app4_action")
+        val ASSISTANT_CUSTOM_PROMPT = stringPreferencesKey("assistant_custom_prompt")
+        val TRIM_AMAZON_APPS_ON_BOOT = booleanPreferencesKey("trim_amazon_apps_on_boot")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map(::mapPrefsToSettings)
@@ -121,7 +123,9 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             remapApp1Action = enumOrDefault(prefs[Keys.REMAP_APP1_ACTION], RemapButtonAction.NONE),
             remapApp2Action = enumOrDefault(prefs[Keys.REMAP_APP2_ACTION], RemapButtonAction.NONE),
             remapApp3Action = enumOrDefault(prefs[Keys.REMAP_APP3_ACTION], RemapButtonAction.NONE),
-            remapApp4Action = enumOrDefault(prefs[Keys.REMAP_APP4_ACTION], RemapButtonAction.NONE)
+            remapApp4Action = enumOrDefault(prefs[Keys.REMAP_APP4_ACTION], RemapButtonAction.NONE),
+            assistantCustomPrompt = prefs[Keys.ASSISTANT_CUSTOM_PROMPT].orEmpty(),
+            trimAmazonAppsOnBoot = prefs[Keys.TRIM_AMAZON_APPS_ON_BOOT] ?: false
         )
     }
 
@@ -179,6 +183,8 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.remapApp2Action != null) prefs[Keys.REMAP_APP2_ACTION] = updated.remapApp2Action.name
             if (patch.remapApp3Action != null) prefs[Keys.REMAP_APP3_ACTION] = updated.remapApp3Action.name
             if (patch.remapApp4Action != null) prefs[Keys.REMAP_APP4_ACTION] = updated.remapApp4Action.name
+            if (patch.assistantCustomPrompt != null) prefs[Keys.ASSISTANT_CUSTOM_PROMPT] = updated.assistantCustomPrompt
+            if (patch.trimAmazonAppsOnBoot != null) prefs[Keys.TRIM_AMAZON_APPS_ON_BOOT] = updated.trimAmazonAppsOnBoot
         }
         return result
     }
@@ -217,6 +223,14 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateButtonRemapEnabled(enabled: Boolean) {
         applyPatch(SettingsPatch(buttonRemapEnabled = enabled))
+    }
+
+    suspend fun updateAssistantCustomPrompt(prompt: String) {
+        applyPatch(SettingsPatch(assistantCustomPrompt = prompt))
+    }
+
+    suspend fun updateTrimAmazonAppsOnBoot(enabled: Boolean) {
+        applyPatch(SettingsPatch(trimAmazonAppsOnBoot = enabled))
     }
 
     suspend fun updateRemapAction(button: FireTvRemoteButton, action: RemapButtonAction) {

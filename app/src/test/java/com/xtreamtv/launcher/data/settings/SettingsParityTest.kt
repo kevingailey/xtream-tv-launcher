@@ -158,7 +158,9 @@ class SettingsParityTest {
             SettingKey.REMAP_APP1_ACTION to (settingsOverlay.contains("state.settings.remapApp1Action") && settingsOverlay.contains("onSelectRemapAction")),
             SettingKey.REMAP_APP2_ACTION to (settingsOverlay.contains("state.settings.remapApp2Action") && settingsOverlay.contains("onSelectRemapAction")),
             SettingKey.REMAP_APP3_ACTION to (settingsOverlay.contains("state.settings.remapApp3Action") && settingsOverlay.contains("onSelectRemapAction")),
-            SettingKey.REMAP_APP4_ACTION to (settingsOverlay.contains("state.settings.remapApp4Action") && settingsOverlay.contains("onSelectRemapAction"))
+            SettingKey.REMAP_APP4_ACTION to (settingsOverlay.contains("state.settings.remapApp4Action") && settingsOverlay.contains("onSelectRemapAction")),
+            SettingKey.ASSISTANT_CUSTOM_PROMPT to (settingsOverlay.contains("state.settings.assistantCustomPrompt") && settingsOverlay.contains("onSaveAssistantCustomPrompt")),
+            SettingKey.TRIM_AMAZON_APPS_ON_BOOT to (settingsOverlay.contains("state.settings.trimAmazonAppsOnBoot") && settingsOverlay.contains("onToggleTrimAmazonAppsOnBoot"))
         )
 
         checks.forEach { (key, present) ->
@@ -274,6 +276,8 @@ class SettingsParityTest {
                 put(SettingKey.REMAP_APP2_ACTION.jsonKey, RemapButtonAction.WIFI.name)
                 put(SettingKey.REMAP_APP3_ACTION.jsonKey, RemapButtonAction.SETTINGS.name)
                 put(SettingKey.REMAP_APP4_ACTION.jsonKey, RemapButtonAction.TV_POWER_SLEEP.name)
+                put(SettingKey.ASSISTANT_CUSTOM_PROMPT.jsonKey, "Prefer MLB or ESPN for live sports.")
+                put(SettingKey.TRIM_AMAZON_APPS_ON_BOOT.jsonKey, true)
             }
 
             val postResp = httpPostJson("$base/api/settings", payload.toString())
@@ -314,7 +318,9 @@ class SettingsParityTest {
                 remapApp1Action = RemapButtonAction.HOME,
                 remapApp2Action = RemapButtonAction.WIFI,
                 remapApp3Action = RemapButtonAction.SETTINGS,
-                remapApp4Action = RemapButtonAction.TV_POWER_SLEEP
+                remapApp4Action = RemapButtonAction.TV_POWER_SLEEP,
+                assistantCustomPrompt = "Prefer MLB or ESPN for live sports.",
+                trimAmazonAppsOnBoot = true
             )
             assertEquals(expected, store.readCurrent())
 
@@ -357,6 +363,8 @@ class SettingsParityTest {
             assertEquals(expected.remapApp2Action.name, afterSettings.getValue("remapApp2Action").jsonPrimitive.content)
             assertEquals(expected.remapApp3Action.name, afterSettings.getValue("remapApp3Action").jsonPrimitive.content)
             assertEquals(expected.remapApp4Action.name, afterSettings.getValue("remapApp4Action").jsonPrimitive.content)
+            assertEquals(expected.assistantCustomPrompt, afterSettings.getValue("assistantCustomPrompt").jsonPrimitive.content)
+            assertEquals(expected.trimAmazonAppsOnBoot, afterSettings.getValue("trimAmazonAppsOnBoot").jsonPrimitive.boolean)
 
             // 5. Invalid enum value returns 400 and does NOT mutate store
             val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""")

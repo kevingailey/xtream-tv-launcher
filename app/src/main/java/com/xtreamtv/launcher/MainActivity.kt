@@ -58,13 +58,13 @@ class MainActivity : ComponentActivity() {
                 .respectCacheHeaders(false)
                 .memoryCache {
                     MemoryCache.Builder(applicationContext)
-                        .maxSizePercent(0.18)
+                        .maxSizePercent(0.10)
                         .build()
                 }
                 .diskCache {
                     DiskCache.Builder()
                         .directory(cacheDir.resolve("image_cache"))
-                        .maxSizeBytes(64L * 1024L * 1024L)
+                        .maxSizeBytes(32L * 1024L * 1024L)
                         .build()
                 }
                 .build()
@@ -291,6 +291,11 @@ class MainActivity : ComponentActivity() {
                             onKillBackgroundApps = viewModel::killBackgroundApps,
                             onHdmiCecPower = viewModel::hdmiCecPower,
                             onRefreshSystemHealth = viewModel::refreshSystemHealth,
+                            onSaveAssistantCustomPrompt = viewModel::setAssistantCustomPrompt,
+                            onToggleTrimAmazonAppsOnBoot = viewModel::setTrimAmazonAppsOnBoot,
+                            onTrimAmazonNow = viewModel::trimAmazonAppsNow,
+                            onDisableAmazonBloat = { viewModel.setAmazonBloatDisabled(true) },
+                            onEnableAmazonBloat = { viewModel.setAmazonBloatDisabled(false) },
                             onClose = viewModel::closeSettings
                         )
                     }

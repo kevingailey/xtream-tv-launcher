@@ -73,7 +73,9 @@ enum class SettingKey(
     REMAP_APP1_ACTION("remapApp1Action", "App 1 (Prime Video) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
     REMAP_APP2_ACTION("remapApp2Action", "App 2 (Netflix) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
     REMAP_APP3_ACTION("remapApp3Action", "App 3 (Disney+) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
-    REMAP_APP4_ACTION("remapApp4Action", "App 4 (Hulu) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT)
+    REMAP_APP4_ACTION("remapApp4Action", "App 4 (Hulu) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
+    ASSISTANT_CUSTOM_PROMPT("assistantCustomPrompt", "Assistant Custom Instructions", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
+    TRIM_AMAZON_APPS_ON_BOOT("trimAmazonAppsOnBoot", "Trim Idle Amazon Apps on Boot", "Root Power Tools", SettingInputType.TOGGLE)
 }
 
 @Serializable
@@ -127,7 +129,9 @@ data class SettingsPatch(
     val remapApp1Action: RemapButtonAction? = null,
     val remapApp2Action: RemapButtonAction? = null,
     val remapApp3Action: RemapButtonAction? = null,
-    val remapApp4Action: RemapButtonAction? = null
+    val remapApp4Action: RemapButtonAction? = null,
+    val assistantCustomPrompt: String? = null,
+    val trimAmazonAppsOnBoot: Boolean? = null
 )
 
 object SettingsSchema {
@@ -240,6 +244,8 @@ object SettingsSchema {
         put(SettingKey.REMAP_APP2_ACTION.jsonKey, settings.remapApp2Action.name)
         put(SettingKey.REMAP_APP3_ACTION.jsonKey, settings.remapApp3Action.name)
         put(SettingKey.REMAP_APP4_ACTION.jsonKey, settings.remapApp4Action.name)
+        put(SettingKey.ASSISTANT_CUSTOM_PROMPT.jsonKey, settings.assistantCustomPrompt)
+        put(SettingKey.TRIM_AMAZON_APPS_ON_BOOT.jsonKey, settings.trimAmazonAppsOnBoot)
     }
 
     fun parsePatch(body: JsonObject): SettingsPatch {
@@ -356,6 +362,12 @@ object SettingsSchema {
         val remapApp4Action = body[SettingKey.REMAP_APP4_ACTION.jsonKey]?.let {
             requireEnum(SettingKey.REMAP_APP4_ACTION, it, RemapButtonAction.entries)
         }
+        val assistantCustomPrompt = body[SettingKey.ASSISTANT_CUSTOM_PROMPT.jsonKey]?.let {
+            requireString(SettingKey.ASSISTANT_CUSTOM_PROMPT, it)
+        }
+        val trimAmazonAppsOnBoot = body[SettingKey.TRIM_AMAZON_APPS_ON_BOOT.jsonKey]?.let {
+            requireBoolean(SettingKey.TRIM_AMAZON_APPS_ON_BOOT, it)
+        }
 
         return SettingsPatch(
             serverUrl = serverUrl,
@@ -392,7 +404,9 @@ object SettingsSchema {
             remapApp1Action = remapApp1Action,
             remapApp2Action = remapApp2Action,
             remapApp3Action = remapApp3Action,
-            remapApp4Action = remapApp4Action
+            remapApp4Action = remapApp4Action,
+            assistantCustomPrompt = assistantCustomPrompt,
+            trimAmazonAppsOnBoot = trimAmazonAppsOnBoot
         )
     }
 
@@ -441,7 +455,9 @@ object SettingsSchema {
             remapApp1Action = patch.remapApp1Action ?: current.remapApp1Action,
             remapApp2Action = patch.remapApp2Action ?: current.remapApp2Action,
             remapApp3Action = patch.remapApp3Action ?: current.remapApp3Action,
-            remapApp4Action = patch.remapApp4Action ?: current.remapApp4Action
+            remapApp4Action = patch.remapApp4Action ?: current.remapApp4Action,
+            assistantCustomPrompt = patch.assistantCustomPrompt?.trim()?.take(1000) ?: current.assistantCustomPrompt,
+            trimAmazonAppsOnBoot = patch.trimAmazonAppsOnBoot ?: current.trimAmazonAppsOnBoot
         )
     }
 
@@ -560,7 +576,9 @@ object SettingsUiManifest {
         SettingKey.REMAP_APP1_ACTION to "SettingsOverlay.kt",
         SettingKey.REMAP_APP2_ACTION to "SettingsOverlay.kt",
         SettingKey.REMAP_APP3_ACTION to "SettingsOverlay.kt",
-        SettingKey.REMAP_APP4_ACTION to "SettingsOverlay.kt"
+        SettingKey.REMAP_APP4_ACTION to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_CUSTOM_PROMPT to "SettingsOverlay.kt",
+        SettingKey.TRIM_AMAZON_APPS_ON_BOOT to "SettingsOverlay.kt"
     )
 
     val TV_UI_SETTING_KEYS: Set<SettingKey> = TV_UI_SURFACE_BY_KEY.keys

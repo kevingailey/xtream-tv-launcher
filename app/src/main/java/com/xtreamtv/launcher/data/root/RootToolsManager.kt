@@ -295,6 +295,107 @@ class RootToolsManager(private val context: Context) {
         }
     }
 
+    suspend fun inspectAmazonBloat(): Result<List<AmazonBloatApp>> = withContext(Dispatchers.IO) {
+        val script = buildString {
+            appendLine("echo '===INSTALLED==='")
+            appendLine("pm list packages 2>/dev/null")
+            appendLine("echo '===DISABLED==='")
+            appendLine("pm list packages -d 2>/dev/null")
+            appendLine("echo '===RUNNING==='")
+            appendLine("ps -A -o NAME 2>/dev/null")
+        }
+        val res = runSu(script, timeoutSec = 6L)
+            ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
+        if (res.exitCode != 0) {
+            return@withContext Result.failure(IllegalStateException("Failed to inspect Amazon packages"))
+        }
+        val sections = splitSections(res.output)
+        val installed = sections["INSTALLED"].orEmpty().lineSequence()
+            .map { it.trim().removePrefix("package:") }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val disabled = sections["DISABLED"].orEmpty().lineSequence()
+            .map { it.trim().removePrefix("package:") }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val running = sections["RUNNING"].orEmpty().lineSequence()
+            .map { it.trim().substringBefore(':') }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        val allSpecs = PERMANENT_DISABLE_SAFE_BLOAT.map { (pkg, label) ->
+            AmazonBloatApp(
+                packageName = pkg,
+                label = label,
+                permanentDisableSafe = true,
+                installed = pkg in installed,
+                enabled = pkg in installed && pkg !in disabled,
+                running = pkg in running
+            )
+        } + BOOT_FORCE_STOP_ONLY.map { (pkg, label) ->
+            AmazonBloatApp(
+                packageName = pkg,
+                label = label,
+                permanentDisableSafe = false,
+                installed = pkg in installed,
+                enabled = pkg in installed && pkg !in disabled,
+                running = pkg in running
+            )
+        }
+        Result.success(allSpecs)
+    }
+
+    suspend fun trimAmazonAppsNow(): Result<String> = withContext(Dispatchers.IO) {
+        val beforeAvailMb = RootToolsParsers.parseMemInfo(
+            runSu("head -n 8 /proc/meminfo", timeoutSec = 3L)?.output.orEmpty()
+        ).second
+        val targets = (PERMANENT_DISABLE_SAFE_BLOAT.map { it.first } + BOOT_FORCE_STOP_ONLY.map { it.first })
+            .distinct()
+            .joinToString(" ")
+        val cmd = "for p in $targets; do am force-stop \$p 2>/dev/null; done; am kill-all; true"
+        runSu(cmd, timeoutSec = 10L)
+            ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
+        val afterAvailMb = RootToolsParsers.parseMemInfo(
+            runSu("head -n 8 /proc/meminfo", timeoutSec = 3L)?.output.orEmpty()
+        ).second
+        val freed = (afterAvailMb - beforeAvailMb).coerceAtLeast(0)
+        Result.success("Trimmed Amazon apps · freed $freed MB (available: $afterAvailMb MB)")
+    }
+
+    suspend fun setSafeAmazonBloatDisabled(disable: Boolean): Result<String> = withContext(Dispatchers.IO) {
+        val beforeAvailMb = RootToolsParsers.parseMemInfo(
+            runSu("head -n 8 /proc/meminfo", timeoutSec = 3L)?.output.orEmpty()
+        ).second
+        val inspection = inspectAmazonBloat().getOrElse { return@withContext Result.failure(it) }
+        val targets = inspection.filter { it.permanentDisableSafe && it.installed }
+        if (targets.isEmpty()) {
+            return@withContext Result.success("No matching Amazon bloat packages found.")
+        }
+        val script = buildString {
+            targets.forEach { app ->
+                if (disable) {
+                    appendLine("pm disable-user --user 0 ${app.packageName} >/dev/null 2>&1 && echo OK:${app.packageName} || echo ERR:${app.packageName}")
+                    appendLine("am force-stop ${app.packageName} >/dev/null 2>&1 || true")
+                } else {
+                    appendLine("pm enable ${app.packageName} >/dev/null 2>&1 && echo OK:${app.packageName} || echo ERR:${app.packageName}")
+                }
+            }
+            appendLine("true")
+        }
+        val res = runSu(script, timeoutSec = 15L)
+            ?: return@withContext Result.failure(IllegalStateException("Root unavailable or timed out"))
+        val okCount = res.output.lineSequence().count { it.trim().startsWith("OK:") }
+        val afterAvailMb = RootToolsParsers.parseMemInfo(
+            runSu("head -n 8 /proc/meminfo", timeoutSec = 3L)?.output.orEmpty()
+        ).second
+        val freed = (afterAvailMb - beforeAvailMb).coerceAtLeast(0)
+        if (disable) {
+            Result.success("Disabled $okCount/${targets.size} safe Amazon bloat apps · freed $freed MB (available: $afterAvailMb MB)")
+        } else {
+            Result.success("Re-enabled $okCount/${targets.size} Amazon packages")
+        }
+    }
+
     suspend fun findInputDevicesText(): String = withContext(Dispatchers.IO) {
         runSu("cat /proc/bus/input/devices", timeoutSec = 3L)?.output.orEmpty()
     }
@@ -364,5 +465,32 @@ class RootToolsManager(private val context: Context) {
 
     companion object {
         val ALLOWED_ZRAM_SIZES_MB: Set<Int> = setOf(512, 768, 1024, 1280)
+
+        /**
+         * Fire OS bloat daemons safe to disable reversibly via `pm disable-user --user 0`.
+         * Explicitly excludes Prime Video (`com.amazon.firebat`), settings, IME, and core services.
+         */
+        val PERMANENT_DISABLE_SAFE_BLOAT: List<Pair<String, String>> = listOf(
+            "com.amazon.bueller.photos" to "Amazon Photos Screensaver",
+            "com.amazon.bueller.music" to "Amazon Music",
+            "com.amazon.shoptv.client" to "Amazon Live Shopping",
+            "com.amazon.shoptv.firetv.client" to "Amazon Fire TV Shopping",
+            "com.amazon.imdb.tv.android.app" to "Freevee / IMDb TV",
+            "com.amazon.kso.blackbird" to "Fire TV Home Ads / KSO",
+            "com.amazon.tv.livetv" to "Amazon Live TV Aggregator",
+            "com.amazon.adep" to "Amazon Ad Telemetry",
+            "com.amazon.ceviche" to "Amazon Ambient Promos",
+            "com.amazon.aca" to "Amazon Recommendations Overlay",
+            "com.amazon.tv.alexaalerts" to "Amazon Alexa Alerts",
+            "com.amazon.tv.alexanotifications" to "Amazon Alexa Notifications"
+        )
+
+        /**
+         * Force-stopped on boot/trim for RAM savings, but NEVER permanently disabled.
+         */
+        val BOOT_FORCE_STOP_ONLY: List<Pair<String, String>> = listOf(
+            "com.amazon.tv.launcher" to "Amazon Fire TV Home",
+            "com.amazon.venezia" to "Amazon Appstore"
+        )
     }
 }

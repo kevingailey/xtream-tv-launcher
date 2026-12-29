@@ -115,6 +115,11 @@ fun SettingsOverlay(
     onKillBackgroundApps: () -> Unit = {},
     onHdmiCecPower: (String) -> Unit = {},
     onRefreshSystemHealth: () -> Unit = {},
+    onSaveAssistantCustomPrompt: (String) -> Unit = {},
+    onToggleTrimAmazonAppsOnBoot: (Boolean) -> Unit = {},
+    onTrimAmazonNow: () -> Unit = {},
+    onDisableAmazonBloat: () -> Unit = {},
+    onEnableAmazonBloat: () -> Unit = {},
     onClose: () -> Unit
 ) {
     var serverInput by remember(state.settings.serverUrl) { mutableStateOf(state.settings.serverUrl) }
@@ -127,6 +132,7 @@ fun SettingsOverlay(
     var asstSttModelInput by remember(state.settings.assistantSttModel) { mutableStateOf(state.settings.assistantSttModel) }
     var asstTtsModelInput by remember(state.settings.assistantTtsModel) { mutableStateOf(state.settings.assistantTtsModel) }
     var asstTtsVoiceInput by remember(state.settings.assistantTtsVoice) { mutableStateOf(state.settings.assistantTtsVoice) }
+    var asstCustomPromptInput by remember(state.settings.assistantCustomPrompt) { mutableStateOf(state.settings.assistantCustomPrompt) }
     var dnsHostInput by remember(state.settings.privateDnsHost) { mutableStateOf(state.settings.privateDnsHost) }
     val initialFocus = remember { FocusRequester() }
 
@@ -709,6 +715,18 @@ fun SettingsOverlay(
                     Spacer(Modifier.height(6.dp))
                     Text(err, color = TvColors.ErrorRed, fontSize = 11.sp)
                 }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = asstCustomPromptInput,
+                    onValueChange = { asstCustomPromptInput = it },
+                    singleLine = false,
+                    maxLines = 3,
+                    label = { Text("Custom Instructions (e.g. 'When I say the game, check MLB or ESPN')", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                SettingsBtn("Save Instructions") { onSaveAssistantCustomPrompt(asstCustomPromptInput) }
             }
 
             SettingsCard("Root Power Tools (DNS, Memory & Button Remap)") {
@@ -793,6 +811,20 @@ fun SettingsOverlay(
                             onSelectRemapAction(btn, allActions[nextIdx])
                         }
                     }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Amazon Background Trim & Bloat (Root)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsPill("Trim on Boot: ON", state.settings.trimAmazonAppsOnBoot) { onToggleTrimAmazonAppsOnBoot(true) }
+                    SettingsPill("Trim on Boot: OFF", !state.settings.trimAmazonAppsOnBoot) { onToggleTrimAmazonAppsOnBoot(false) }
+                }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsBtn("Trim Amazon Now", onClick = onTrimAmazonNow)
+                    SettingsBtn("Disable Safe Bloat", onClick = onDisableAmazonBloat)
+                    SettingsBtn("Re-enable Bloat", onClick = onEnableAmazonBloat)
                 }
             }
         }

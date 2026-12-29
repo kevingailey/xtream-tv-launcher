@@ -74,3 +74,12 @@ data class CapturedRemoteKey(
     val button: FireTvRemoteButton?,
     val timestampMs: Long
 )
+
+data class AmazonBloatApp(
+    val packageName: String,
+    val label: String,
+    val permanentDisableSafe: Boolean,
+    val installed: Boolean = false,
+    val enabled: Boolean = false,
+    val running: Boolean = false
+)

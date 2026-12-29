@@ -4,16 +4,21 @@ import com.xtreamtv.launcher.data.assistant.AssistantReply
 import com.xtreamtv.launcher.data.assistant.AssistantUiState
 import com.xtreamtv.launcher.data.assistant.LocalTtsState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
+import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
+import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
+import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import java.util.Base64
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.HomeRowConfig
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.model.TvAppInfo
 import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
 import com.xtreamtv.launcher.data.network.WifiNetworkParser
 import com.xtreamtv.launcher.data.network.WifiSecurityType
 import com.xtreamtv.launcher.data.network.WifiUiState
+import com.xtreamtv.launcher.data.root.AmazonBloatApp
 import com.xtreamtv.launcher.data.root.RootToolsParsers
 import com.xtreamtv.launcher.data.root.SavedWifiCredential
 import com.xtreamtv.launcher.data.root.SystemHealthSnapshot
@@ -136,6 +141,27 @@ class LocalWebSettingsServer(
     },
     private val onRootMac: suspend (action: String, mac: String?) -> Result<String> = { _, _ ->
         Result.failure(UnsupportedOperationException("MAC spoofing unavailable"))
+    },
+    private val onListApps: () -> List<TvAppInfo> = { emptyList() },
+    private val onLaunchApp: suspend (query: String) -> DeepLinkLaunchResult = {
+        DeepLinkLaunchResult(ok = false, message = "App launching unavailable")
+    },
+    private val onOpenDeepLink: suspend (uri: String, packageName: String, action: String) -> DeepLinkLaunchResult = { _, _, _ ->
+        DeepLinkLaunchResult(ok = false, message = "Deep links unavailable")
+    },
+    private val onListShortcuts: () -> List<DeepLinkShortcut> = { BuiltInAppDirectory.defaultShortcuts() },
+    private val onUpsertShortcut: (name: String, uriTemplate: String, packageName: String, description: String, id: String?) -> Result<DeepLinkShortcut> = { _, _, _, _, _ ->
+        Result.failure(UnsupportedOperationException("Shortcut store unavailable"))
+    },
+    private val onDeleteShortcut: (id: String) -> Boolean = { false },
+    private val onRunShortcut: suspend (idOrName: String, params: Map<String, String>) -> DeepLinkLaunchResult = { _, _ ->
+        DeepLinkLaunchResult(ok = false, message = "Shortcut execution unavailable")
+    },
+    private val onInspectAmazonBloat: suspend () -> Result<List<AmazonBloatApp>> = {
+        Result.failure(UnsupportedOperationException("Amazon bloat inspection unavailable"))
+    },
+    private val onAmazonBloatAction: suspend (action: String) -> Result<String> = {
+        Result.failure(UnsupportedOperationException("Amazon bloat trim unavailable"))
     }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -779,6 +805,226 @@ class LocalWebSettingsServer(
                         }
                     }
 
+                    routeMethod == "GET" && path == "/api/apps" -> {
+                        val apps = onListApps()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("count", apps.size)
+                            put("apps", buildJsonArray {
+                                apps.forEach { app ->
+                                    add(buildJsonObject {
+                                        put("packageName", app.packageName)
+                                        put("label", app.label)
+                                        put("isLeanback", app.isLeanback)
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/apps/launch" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val query = parsedObj.stringOrNull("app")?.ifBlank { null }
+                            ?: parsedObj.stringOrNull("packageName").orEmpty().trim()
+                        if (query.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Provide 'app' or 'packageName'")
+                            return
+                        }
+                        val res = onLaunchApp(query)
+                        val body = deepLinkResultToJson(res).toString()
+                        writeJson(output, if (res.ok) 200 else 404, if (res.ok) "OK" else "Not Found", body)
+                    }
+
+                    request.method == "POST" && path == "/api/deeplink" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val rawUri = parsedObj.stringOrNull("uri").orEmpty()
+                        if (BuiltInAppDirectory.validateDeepLinkUri(rawUri) == null) {
+                            writeError(output, 400, "Bad Request", "Invalid or unsafe deep-link URI '$rawUri'")
+                            return
+                        }
+                        val pkg = parsedObj.stringOrNull("packageName").orEmpty().trim()
+                        val action = parsedObj.stringOrNull("action").orEmpty().trim().ifBlank { "android.intent.action.VIEW" }
+                        val res = onOpenDeepLink(rawUri, pkg, action)
+                        val body = deepLinkResultToJson(res).toString()
+                        writeJson(output, if (res.ok) 200 else 500, if (res.ok) "OK" else "Internal Server Error", body)
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/shortcuts" -> {
+                        val list = onListShortcuts()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("count", list.size)
+                            put("shortcuts", shortcutsToJsonArray(list))
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/harness/shortcuts" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val name = parsedObj.stringOrNull("name").orEmpty()
+                        val uriTemplate = parsedObj.stringOrNull("uriTemplate").orEmpty()
+                        val pkg = parsedObj.stringOrNull("packageName").orEmpty()
+                        val desc = parsedObj.stringOrNull("description").orEmpty()
+                        val id = parsedObj.stringOrNull("id")
+                        onUpsertShortcut(name, uriTemplate, pkg, desc, id).onSuccess { saved ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("shortcut", shortcutToJson(saved))
+                                put("shortcuts", shortcutsToJsonArray(onListShortcuts()))
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "Invalid shortcut")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/harness/shortcuts/delete" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val id = parsedObj.stringOrNull("id").orEmpty().trim()
+                        if (id.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Field 'id' is required")
+                            return
+                        }
+                        val removed = onDeleteShortcut(id)
+                        writeJson(output, if (removed) 200 else 404, if (removed) "OK" else "Not Found", buildJsonObject {
+                            put("ok", removed)
+                            put("shortcuts", shortcutsToJsonArray(onListShortcuts()))
+                        }.toString())
+                    }
+
+                    request.method == "POST" && path == "/api/harness/shortcuts/run" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val idOrName = parsedObj.stringOrNull("id")?.ifBlank { null }
+                            ?: parsedObj.stringOrNull("shortcut").orEmpty().trim()
+                        if (idOrName.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Provide 'id' or 'shortcut'")
+                            return
+                        }
+                        val paramsMap = mutableMapOf<String, String>()
+                        parsedObj.stringOrNull("param")?.takeIf { it.isNotBlank() }?.let { paramsMap["param"] = it }
+                        (parsedObj["params"] as? JsonObject)?.forEach { (k, v) ->
+                            (v as? JsonPrimitive)?.content?.let { paramsMap[k] = it }
+                        }
+                        val res = onRunShortcut(idOrName, paramsMap)
+                        writeJson(output, if (res.ok) 200 else 400, if (res.ok) "OK" else "Bad Request", deepLinkResultToJson(res).toString())
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/manifest" -> {
+                        val snap = snapshotProvider()
+                        val apps = onListApps()
+                        val shortcuts = onListShortcuts()
+                        val body = buildJsonObject {
+                            put("version", 2)
+                            put("tools", buildJsonArray {
+                                listOf(
+                                    "change_channel",
+                                    "search_guide",
+                                    "set_reminder",
+                                    "list_reminders",
+                                    "cancel_reminder",
+                                    "toggle_ai_cc",
+                                    "tv_power",
+                                    "list_apps",
+                                    "launch_app",
+                                    "open_deep_link",
+                                    "run_shortcut"
+                                ).forEach { add(JsonPrimitive(it)) }
+                            })
+                            put("endpoints", buildJsonArray {
+                                listOf(
+                                    "GET /api/harness/manifest",
+                                    "POST /api/assistant/ask",
+                                    "GET /api/apps",
+                                    "POST /api/apps/launch",
+                                    "POST /api/deeplink",
+                                    "GET /api/harness/shortcuts",
+                                    "POST /api/harness/shortcuts",
+                                    "POST /api/harness/shortcuts/run",
+                                    "POST /api/harness/shortcuts/delete",
+                                    "GET /api/channels",
+                                    "POST /api/channels/tune",
+                                    "GET /api/reminders",
+                                    "POST /api/reminders",
+                                    "GET /api/root/health",
+                                    "GET /api/root/amazon-bloat",
+                                    "POST /api/root/amazon-bloat"
+                                ).forEach { add(JsonPrimitive(it)) }
+                            })
+                            put("nowPlaying", nowPlayingToJson(snap.nowPlaying))
+                            put("apps", buildJsonArray {
+                                apps.forEach { app ->
+                                    add(buildJsonObject {
+                                        put("label", app.label)
+                                        put("packageName", app.packageName)
+                                    })
+                                }
+                            })
+                            put("shortcuts", shortcutsToJsonArray(shortcuts))
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/api/root/amazon-bloat" -> {
+                        onInspectAmazonBloat().onSuccess { apps ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("apps", amazonBloatToJsonArray(apps))
+                            }.toString(), headOnly = isHead)
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Failed to inspect Amazon apps")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/root/amazon-bloat" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase()
+                        if (action !in setOf("trim_now", "disable_bloat", "enable_bloat")) {
+                            writeError(output, 400, "Bad Request", "Invalid action '$action'")
+                            return
+                        }
+                        onAmazonBloatAction(action).onSuccess { msg ->
+                            val list = onInspectAmazonBloat().getOrDefault(emptyList())
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("action", action)
+                                put("message", msg)
+                                put("apps", amazonBloatToJsonArray(list))
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Amazon trim failed")
+                        }
+                    }
+
                     routeMethod == "GET" && path == "/api/backup" -> {
                         val current = settingsStore.readCurrent()
                         val body = buildJsonObject {
@@ -1006,6 +1252,41 @@ class LocalWebSettingsServer(
         put("leadMinutes", r.leadMinutes)
         put("triggerTimeMs", r.triggerTimeMs)
         put("fired", r.fired)
+    }
+
+    private fun deepLinkResultToJson(res: DeepLinkLaunchResult): JsonObject = buildJsonObject {
+        put("ok", res.ok)
+        put("resolvedUri", res.resolvedUri)
+        put("packageName", res.packageName)
+        put("usedRootFallback", res.usedRootFallback)
+        put("message", res.message)
+    }
+
+    private fun shortcutToJson(sc: DeepLinkShortcut): JsonObject = buildJsonObject {
+        put("id", sc.id)
+        put("name", sc.name)
+        put("description", sc.description)
+        put("uriTemplate", sc.uriTemplate)
+        put("packageName", sc.packageName)
+        put("action", sc.action)
+        put("builtIn", sc.builtIn)
+    }
+
+    private fun shortcutsToJsonArray(list: List<DeepLinkShortcut>) = buildJsonArray {
+        list.forEach { add(shortcutToJson(it)) }
+    }
+
+    private fun amazonBloatToJsonArray(list: List<AmazonBloatApp>) = buildJsonArray {
+        list.forEach { app ->
+            add(buildJsonObject {
+                put("packageName", app.packageName)
+                put("label", app.label)
+                put("permanentDisableSafe", app.permanentDisableSafe)
+                put("installed", app.installed)
+                put("enabled", app.enabled)
+                put("running", app.running)
+            })
+        }
     }
 
     private fun systemHealthToJson(h: SystemHealthSnapshot): JsonObject = buildJsonObject {

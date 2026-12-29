@@ -314,7 +314,9 @@ data class LauncherSettings(
     val remapApp1Action: RemapButtonAction = RemapButtonAction.NONE,
     val remapApp2Action: RemapButtonAction = RemapButtonAction.NONE,
     val remapApp3Action: RemapButtonAction = RemapButtonAction.NONE,
-    val remapApp4Action: RemapButtonAction = RemapButtonAction.NONE
+    val remapApp4Action: RemapButtonAction = RemapButtonAction.NONE,
+    val assistantCustomPrompt: String = "",
+    val trimAmazonAppsOnBoot: Boolean = false
 )
 
 data class TvAppInfo(

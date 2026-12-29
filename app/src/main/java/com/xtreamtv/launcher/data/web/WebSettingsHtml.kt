@@ -710,6 +710,31 @@ object WebSettingsHtml {
     </section>
 
     <section class="card">
+      <h2>Apps &amp; Deep-Link Shortcuts</h2>
+      <p class="hint">Launch installed apps, open deep-link streams directly, or add custom shortcuts your assistant can call.</p>
+      <div class="input-group" style="margin-bottom:8px">
+        <input type="text" id="dlUriInput" placeholder="Deep link (e.g. channels://watch/channel/200 or https://www.mlb.com/tv/g12345)">
+        <button type="button" class="primary small" id="btnDlOpen">Open</button>
+      </div>
+      <div id="dlMsg" style="margin-bottom:10px"></div>
+      <label class="lbl">Installed Apps</label>
+      <div class="pills" id="harnessAppsList" style="margin-bottom:12px"></div>
+      <label class="lbl">Deep-Link Shortcuts (Built-in &amp; Custom)</label>
+      <div id="harnessShortcutsList" style="margin-bottom:12px"></div>
+      <div class="field" style="border-top:1px solid var(--border);padding-top:12px">
+        <label class="lbl">Add Custom Shortcut</label>
+        <div class="row2" style="margin-bottom:8px">
+          <input type="text" id="scNameInput" placeholder="Name (e.g. Yankees Live)">
+          <input type="text" id="scPkgInput" placeholder="Optional package ID">
+        </div>
+        <div class="input-group">
+          <input type="text" id="scUriInput" placeholder="URI template (use {id}, {channel}, or {query})">
+          <button type="button" class="primary small" id="btnAddShortcut">Save</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>Show Reminders</h2>
       <p class="hint">Get an on-TV alert (and optional spoken reminder) right before a show starts.</p>
       <div id="asstRemindersList" style="margin-bottom:12px"></div>
@@ -1201,6 +1226,10 @@ object WebSettingsHtml {
       <button type="button" class="small danger" id="btnDeleteLocalTts">Delete Piper TTS</button>
       <span class="list-meta" id="localTtsStatus" style="align-self:center"></span>
     </div>
+    <div class="field" style="margin-top:10px">
+      <label class="lbl" for="f-assistantCustomPrompt">Custom Instructions</label>
+      <input id="f-assistantCustomPrompt" data-setting-key="assistantCustomPrompt" type="text" placeholder="e.g. When I say the game, check MLB or ESPN" autocomplete="off">
+    </div>
     <div id="asstModelChips" class="chips" style="margin-top:8px"></div>
     <div id="asstSettingsMsg"></div>
   </section>
@@ -1276,6 +1305,23 @@ object WebSettingsHtml {
         <select class="sel" style="width:100%" id="f-remapApp4Action" data-setting-key="remapApp4Action"></select>
       </div>
     </div>
+
+    <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:12px;margin-top:6px">
+      <div>
+        <div class="list-title">Trim Idle Amazon Apps on Boot</div>
+        <div class="list-meta">Force-stop background Amazon launchers/promos at startup for snappier navigation</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-trimAmazonAppsOnBoot" data-setting-key="trimAmazonAppsOnBoot">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="btn-row" style="margin-top:4px;margin-bottom:8px">
+      <button type="button" class="small" id="btnAmazonTrimNow">Trim Amazon Now</button>
+      <button type="button" class="small danger" id="btnAmazonDisableBloat">Disable Safe Bloat</button>
+      <button type="button" class="small" id="btnAmazonEnableBloat">Re-enable Bloat</button>
+    </div>
+    <div class="list-meta" id="amazonBloatSummary"></div>
   </section>
 
   <section class="card" id="card-backup">
@@ -1323,7 +1369,8 @@ window.__INITIAL_STATE__ = $safeState;
     "assistantSttModel", "assistantTtsModel", "assistantTtsVoice",
     "privateDnsHost", "swappinessProfile", "buttonRemapEnabled",
     "remapAlexaAction", "remapLiveTvAction",
-    "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action"
+    "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action",
+    "assistantCustomPrompt", "trimAmazonAppsOnBoot"
   ]);
 
   const TINT_GLOW = {
@@ -1641,8 +1688,10 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-assistantSttModel").value = draft.assistantSttModel || "";
     document.getElementById("f-assistantTtsModel").value = draft.assistantTtsModel || "";
     document.getElementById("f-assistantTtsVoice").value = draft.assistantTtsVoice || "";
+    document.getElementById("f-assistantCustomPrompt").value = draft.assistantCustomPrompt || "";
     document.getElementById("f-privateDnsHost").value = draft.privateDnsHost || "";
     document.getElementById("f-buttonRemapEnabled").checked = Boolean(draft.buttonRemapEnabled);
+    document.getElementById("f-trimAmazonAppsOnBoot").checked = Boolean(draft.trimAmazonAppsOnBoot);
     renderPills("f-tintColor", "tintColor");
     renderPills("f-sidebarIcon", "sidebarIcon");
     renderPills("f-streamFormat", "streamFormat");
@@ -1826,8 +1875,10 @@ window.__INITIAL_STATE__ = $safeState;
     draft.assistantSttModel = document.getElementById("f-assistantSttModel").value;
     draft.assistantTtsModel = document.getElementById("f-assistantTtsModel").value;
     draft.assistantTtsVoice = document.getElementById("f-assistantTtsVoice").value;
+    draft.assistantCustomPrompt = document.getElementById("f-assistantCustomPrompt").value;
     draft.privateDnsHost = document.getElementById("f-privateDnsHost").value;
     draft.buttonRemapEnabled = document.getElementById("f-buttonRemapEnabled").checked;
+    draft.trimAmazonAppsOnBoot = document.getElementById("f-trimAmazonAppsOnBoot").checked;
     ["remapAlexaAction", "remapLiveTvAction", "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action"].forEach(k => {
       const sel = document.getElementById("f-" + k);
       if (sel && sel.value) draft[k] = sel.value;
@@ -2373,6 +2424,7 @@ window.__INITIAL_STATE__ = $safeState;
     }
     if (activeTab === "settings") {
       refreshRootHealth();
+      refreshAmazonBloat();
     } else if (activeTab === "remote") {
       pollRemoteStatus();
       refreshAssistantPanel();
@@ -2385,6 +2437,7 @@ window.__INITIAL_STATE__ = $safeState;
       if (appState.diagnostics) renderDiagnostics(appState.diagnostics);
     } else if (activeTab === "assistant") {
       refreshAssistantPanel();
+      refreshHarnessPanel();
       statusPollTimer = setInterval(refreshAssistantPanel, 4000);
     }
   }
@@ -2957,6 +3010,172 @@ window.__INITIAL_STATE__ = $safeState;
   document.getElementById("f-buttonRemapEnabled").onchange = (e) => {
     draft.buttonRemapEnabled = e.target.checked;
     patchSettings({ buttonRemapEnabled: draft.buttonRemapEnabled }).then(() => setTimeout(refreshRootHealth, 400));
+  };
+  document.getElementById("f-trimAmazonAppsOnBoot").onchange = (e) => {
+    draft.trimAmazonAppsOnBoot = e.target.checked;
+    patchSettings({ trimAmazonAppsOnBoot: draft.trimAmazonAppsOnBoot });
+  };
+  async function refreshAmazonBloat() {
+    const el = document.getElementById("amazonBloatSummary");
+    if (!el) return;
+    try {
+      const res = await fetch("/api/root/amazon-bloat");
+      if (!res.ok) return;
+      const data = await res.json();
+      const apps = (data.apps || []).filter(a => a.installed);
+      const safeEnabled = apps.filter(a => a.permanentDisableSafe && a.enabled).length;
+      const safeDisabled = apps.filter(a => a.permanentDisableSafe && !a.enabled).length;
+      const running = apps.filter(a => a.running).length;
+      el.textContent = "Safe bloat: " + safeDisabled + " disabled, " + safeEnabled + " enabled · " + running + " tracked Amazon process(es) running";
+    } catch (_) {}
+  }
+  async function amazonBloatAction(action) {
+    try {
+      const res = await fetch("/api/root/amazon-bloat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      showRootMsg("rootHealthMsg", data.message || "Done", true);
+      refreshAmazonBloat();
+      refreshRootHealth();
+    } catch (err) {
+      showRootMsg("rootHealthMsg", err.message, false);
+    }
+  }
+  document.getElementById("btnAmazonTrimNow").onclick = () => amazonBloatAction("trim_now");
+  document.getElementById("btnAmazonDisableBloat").onclick = () => {
+    if (confirm("Disable safe Fire OS bloat apps (Photos screensaver, Music, Shopping, Freevee, Ads, Alexa Alerts)? Prime Video and Settings stay untouched.")) {
+      amazonBloatAction("disable_bloat");
+    }
+  };
+  document.getElementById("btnAmazonEnableBloat").onclick = () => amazonBloatAction("enable_bloat");
+
+  async function refreshHarnessPanel() {
+    const appsBox = document.getElementById("harnessAppsList");
+    const scBox = document.getElementById("harnessShortcutsList");
+    if (!appsBox || !scBox) return;
+    try {
+      const res = await fetch("/api/harness/manifest");
+      if (!res.ok) return;
+      const m = await res.json();
+      appsBox.innerHTML = "";
+      (m.apps || []).slice(0, 24).forEach(app => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "pill";
+        b.textContent = app.label;
+        b.onclick = async () => {
+          const r = await fetch("/api/apps/launch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ packageName: app.packageName })
+          });
+          const d = await r.json();
+          showRootMsg("dlMsg", d.message || (d.ok ? "Launched" : "Failed"), Boolean(d.ok));
+        };
+        appsBox.appendChild(b);
+      });
+      renderHarnessShortcuts(m.shortcuts || []);
+    } catch (_) {}
+  }
+
+  function renderHarnessShortcuts(list) {
+    const scBox = document.getElementById("harnessShortcutsList");
+    if (!scBox) return;
+    scBox.innerHTML = "";
+    list.forEach(sc => {
+      const row = document.createElement("div");
+      row.className = "list-item";
+      const left = document.createElement("div");
+      const t = document.createElement("div");
+      t.className = "list-title";
+      t.textContent = sc.name + (sc.builtIn ? " · Built-in" : "");
+      const meta = document.createElement("div");
+      meta.className = "list-meta";
+      meta.textContent = sc.uriTemplate;
+      left.appendChild(t);
+      left.appendChild(meta);
+      const right = document.createElement("div");
+      right.style.display = "flex";
+      right.style.gap = "6px";
+      right.style.alignItems = "center";
+      let paramInp = null;
+      if (sc.uriTemplate.includes("{")) {
+        paramInp = document.createElement("input");
+        paramInp.type = "text";
+        paramInp.placeholder = "param";
+        paramInp.style.width = "100px";
+        paramInp.style.padding = "5px 8px";
+        paramInp.style.fontSize = "12px";
+        right.appendChild(paramInp);
+      }
+      const runBtn = document.createElement("button");
+      runBtn.type = "button";
+      runBtn.className = "small primary";
+      runBtn.textContent = "Run";
+      runBtn.onclick = async () => {
+        const param = paramInp ? paramInp.value.trim() : "";
+        const r = await fetch("/api/harness/shortcuts/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: sc.id, param })
+        });
+        const d = await r.json();
+        showRootMsg("dlMsg", d.message || (d.ok ? "Opened" : "Failed"), Boolean(d.ok));
+      };
+      right.appendChild(runBtn);
+      if (!sc.builtIn) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "small danger";
+        delBtn.textContent = "×";
+        delBtn.onclick = async () => {
+          const r = await fetch("/api/harness/shortcuts/delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: sc.id })
+          });
+          const d = await r.json();
+          if (d.shortcuts) renderHarnessShortcuts(d.shortcuts);
+        };
+        right.appendChild(delBtn);
+      }
+      row.appendChild(left);
+      row.appendChild(right);
+      scBox.appendChild(row);
+    });
+  }
+
+  document.getElementById("btnDlOpen").onclick = async () => {
+    const uri = document.getElementById("dlUriInput").value.trim();
+    if (!uri) { showRootMsg("dlMsg", "Enter a deep-link URI first", false); return; }
+    const r = await fetch("/api/deeplink", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uri })
+    });
+    const d = await r.json();
+    showRootMsg("dlMsg", d.message || d.error || "Done", Boolean(d.ok));
+  };
+  document.getElementById("btnAddShortcut").onclick = async () => {
+    const name = document.getElementById("scNameInput").value.trim();
+    const uriTemplate = document.getElementById("scUriInput").value.trim();
+    const packageName = document.getElementById("scPkgInput").value.trim();
+    const r = await fetch("/api/harness/shortcuts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, uriTemplate, packageName })
+    });
+    const d = await r.json();
+    if (!r.ok) { showRootMsg("dlMsg", d.error || "Failed to save shortcut", false); return; }
+    document.getElementById("scNameInput").value = "";
+    document.getElementById("scUriInput").value = "";
+    document.getElementById("scPkgInput").value = "";
+    if (d.shortcuts) renderHarnessShortcuts(d.shortcuts);
+    showRootMsg("dlMsg", "Saved shortcut '" + name + "'", true);
   };
   document.getElementById("btnSettingsDnsApply").onclick = () => {
     applyRootDns(document.getElementById("f-privateDnsHost").value.trim(), "rootHealthMsg");
