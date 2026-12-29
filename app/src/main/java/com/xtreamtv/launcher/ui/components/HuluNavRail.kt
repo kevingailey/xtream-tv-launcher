@@ -3,6 +3,7 @@ package com.xtreamtv.launcher.ui.components
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,7 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -102,10 +106,11 @@ fun HuluNavRail(
 ) {
     var hasFocusWithin by remember { mutableStateOf(false) }
     val railWidth by animateDpAsState(
-        targetValue = if (hasFocusWithin) 186.dp else 74.dp,
+        targetValue = if (hasFocusWithin) 186.dp else 72.dp,
         animationSpec = tween(durationMillis = 160),
         label = "HuluNavRailWidth"
     )
+    val hairlineColor = TvColors.Hairline
 
     Column(
         verticalArrangement = Arrangement.SpaceBetween,
@@ -113,14 +118,23 @@ fun HuluNavRail(
         modifier = modifier
             .fillMaxHeight()
             .width(railWidth)
-            .background(TvColors.RailBackground.copy(alpha = 0.96f))
+            .background(TvColors.RailBackground)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawLine(
+                    color = hairlineColor,
+                    start = Offset(size.width - stroke / 2f, 0f),
+                    end = Offset(size.width - stroke / 2f, size.height),
+                    strokeWidth = stroke
+                )
+            }
             .onFocusChanged { state -> hasFocusWithin = state.hasFocus }
             .padding(vertical = 14.dp, horizontal = 10.dp)
     ) {
         // Brand badge
         Column(
             horizontalAlignment = if (hasFocusWithin) Alignment.Start else Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             val displayName = brandName.trim().ifBlank { "xtream" }
             val brandVector = brandIcon.toImageVector()
@@ -134,22 +148,30 @@ fun HuluNavRail(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(TvColors.HuluGreen)
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.16f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                        .background(TvColors.Accent)
                 ) {
                     if (brandVector != null) {
                         Icon(
                             imageVector = brandVector,
                             contentDescription = displayName,
                             tint = TvColors.OnAccent,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     } else {
                         Text(
                             text = displayName.first().uppercaseChar().toString(),
                             color = TvColors.OnAccent,
-                            fontSize = 18.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Black
                         )
                     }
@@ -158,10 +180,10 @@ fun HuluNavRail(
                     Spacer(Modifier.width(10.dp))
                     Text(
                         text = displayName,
-                        color = TvColors.HuluGreen,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.6.sp,
+                        color = TvColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -214,7 +236,14 @@ fun HuluNavRail(
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (hasFocusWithin) 8.dp else 10.dp, vertical = 6.dp)
+                    .height(1.dp)
+                    .background(TvColors.Hairline)
+            )
             NavRailItem(
                 icon = Icons.Rounded.Mic,
                 label = "Assistant",
@@ -274,53 +303,69 @@ private fun NavRailItem(
     statusDotColor: Color? = null,
     onClick: () -> Unit
 ) {
+    var isItemFocused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(9.dp)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) TvColors.HuluGreen.copy(alpha = 0.16f) else Color.Transparent,
-            contentColor = if (selected) TvColors.HuluGreen else TvColors.TextSecondary,
+            containerColor = if (selected) Color.White.copy(alpha = 0.08f) else Color.Transparent,
+            contentColor = if (selected) TvColors.TextPrimary else TvColors.TextSecondary,
             focusedContainerColor = TvColors.FocusRing,
             focusedContentColor = TvColors.Background
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp)
+            .height(36.dp)
+            .onFocusChanged { isItemFocused = it.isFocused }
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = if (expanded) 12.dp else 0.dp)
-        ) {
-            Box {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = TvLocalContentColor.current,
-                    modifier = Modifier.size(21.dp)
+        Box(modifier = Modifier.fillMaxHeight().fillMaxWidth()) {
+            if (selected && !isItemFocused) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(3.dp)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(TvColors.Accent)
                 )
-                if (statusDotColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusDotColor)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,
+                modifier = Modifier
+                    .align(if (expanded) Alignment.CenterStart else Alignment.Center)
+                    .fillMaxWidth()
+                    .padding(horizontal = if (expanded) 12.dp else 0.dp)
+            ) {
+                Box {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = TvLocalContentColor.current,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    if (statusDotColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                                .border(1.5.dp, if (isItemFocused) TvColors.FocusRing else TvColors.RailBackground, CircleShape)
+                        )
+                    }
+                }
+                if (expanded) {
+                    Spacer(Modifier.width(11.dp))
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
-            if (expanded) {
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = label,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }

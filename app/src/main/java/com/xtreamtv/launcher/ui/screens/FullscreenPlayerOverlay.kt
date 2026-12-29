@@ -31,7 +31,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
+import com.xtreamtv.launcher.ui.components.TvLivePill
+import com.xtreamtv.launcher.ui.components.TvSlimProgressBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1176,9 +1177,9 @@ fun FullscreenPlayerOverlay(
             activeCrunchTimeAlert?.let { alert ->
                 Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(TvColors.Background.copy(alpha = 0.90f))
-                        .border(1.dp, TvColors.HuluGreen, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0D0D11).copy(alpha = 0.90f))
+                        .border(1.dp, TvColors.HairlineStrong, RoundedCornerShape(10.dp))
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
@@ -1224,9 +1225,9 @@ fun FullscreenPlayerOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(TvColors.Background.copy(alpha = 0.88f))
-                    .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF0D0D11).copy(alpha = 0.90f))
+                    .border(1.dp, TvColors.HairlineStrong, RoundedCornerShape(8.dp))
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
                 Box(
@@ -1285,18 +1286,13 @@ fun FullscreenPlayerOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(TvColors.HuluGreen)
-                                )
+                                TvLivePill("LIVE")
                                 Text(
-                                    text = "LIVE · ${ch.name.uppercase()}",
-                                    color = TvColors.HuluGreen,
+                                    text = ch.name.uppercase(),
+                                    color = TvColors.TextSecondary,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 1.0.sp
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.2.sp
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
@@ -1305,6 +1301,7 @@ fun FullscreenPlayerOverlay(
                                 color = TvColors.TextPrimary,
                                 fontSize = 24.sp,
                                 fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1324,14 +1321,13 @@ fun FullscreenPlayerOverlay(
                                 )
                             } else if (frac > 0f) {
                                 Spacer(Modifier.height(8.dp))
-                                LinearProgressIndicator(
-                                    progress = { frac },
-                                    color = TvColors.HuluGreen,
-                                    trackColor = Color.White.copy(alpha = 0.18f),
+                                TvSlimProgressBar(
+                                    progress = frac,
+                                    fillColor = TvColors.Accent,
+                                    trackColor = Color.White.copy(alpha = 0.16f),
                                     modifier = Modifier
                                         .fillMaxWidth(0.45f)
                                         .height(3.dp)
-                                        .clip(RoundedCornerShape(2.dp))
                                 )
                             }
                         }

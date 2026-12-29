@@ -32,7 +32,7 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import com.xtreamtv.launcher.ui.components.TvSlimProgressBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -631,14 +631,13 @@ private fun GuideDetailHeader(
             }
 
             if (status == GuideCellStatus.LIVE && program != null) {
-                LinearProgressIndicator(
-                    progress = { program.progressFraction(nowMs) },
-                    color = TvColors.Accent,
-                    trackColor = TvColors.CardBorder,
+                TvSlimProgressBar(
+                    progress = program.progressFraction(nowMs),
+                    fillColor = TvColors.Accent,
+                    trackColor = TvColors.HairlineStrong,
                     modifier = Modifier
                         .fillMaxWidth(0.55f)
                         .height(3.dp)
-                        .clip(RoundedCornerShape(999.dp))
                 )
             }
         }
@@ -850,10 +849,11 @@ private fun GuideProgramCellCard(
             }
 
             if (isLive && cell.program != null) {
-                LinearProgressIndicator(
-                    progress = { cell.program.progressFraction(nowMs) },
-                    color = TvColors.Accent,
-                    trackColor = TvColors.CardBorder.copy(alpha = 0.6f),
+                TvSlimProgressBar(
+                    progress = cell.program.progressFraction(nowMs),
+                    fillColor = TvColors.Accent,
+                    trackColor = Color.White.copy(alpha = 0.16f),
+                    cornerRadiusDp = 0f,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()

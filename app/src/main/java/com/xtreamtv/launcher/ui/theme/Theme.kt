@@ -27,20 +27,23 @@ data class TintPalette(
 val LocalTintPalette = compositionLocalOf { TintPalette.from(AppTintColor.MAGENTA) }
 
 object TvColors {
-    val Background = Color(0xFF0B0C0F)
-    val Surface = Color(0xFF13161C)
-    val SurfaceElevated = Color(0xFF1C2029)
-    val CardBorder = Color(0xFF262C38)
-    val RailBackground = Color(0xFF090A0D)
+    val Background = Color(0xFF0A0A0C)
+    val Surface = Color(0xFF141418)
+    val SurfaceElevated = Color(0xFF1C1C22)
+    val CardBorder = Color(0xFF282832)
+    val RailBackground = Color(0xFF0D0D10)
+    val Hairline = Color(0x14FFFFFF)
+    val HairlineStrong = Color(0x26FFFFFF)
 
-    val FocusRing = Color(0xFFFFFFFF)
+    val FocusRing = Color(0xFFF5F5F7)
+    val LiveRed = Color(0xFFEF4444)
     val CatchUpBlue = Color(0xFF38BDF8)
     val WarningAmber = Color(0xFFFBBF24)
     val ErrorRed = Color(0xFFF87171)
 
-    val TextPrimary = Color(0xFFF8FAFC)
-    val TextSecondary = Color(0xFFB8C2D1)
-    val TextMuted = Color(0xFF7B8596)
+    val TextPrimary = Color(0xFFF5F5F7)
+    val TextSecondary = Color(0xFFA8A8B3)
+    val TextMuted = Color(0xFF6B6B76)
 
     val Accent: Color
         @Composable @ReadOnlyComposable get() = LocalTintPalette.current.accent

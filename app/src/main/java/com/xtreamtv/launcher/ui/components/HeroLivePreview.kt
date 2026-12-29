@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +30,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -65,10 +67,10 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
+import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.LocalContentColor as TvLocalContentColor
+import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -120,15 +122,21 @@ fun HeroBackdropLayer(
         else -> null
     }
 
+    val glowColor = TvColors.BackdropGlow
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(350.dp)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(TvColors.BackdropGlow, TvColors.Background)
+            .height(330.dp)
+            .background(TvColors.Background)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glowColor.copy(alpha = 0.85f), Color.Transparent),
+                        center = Offset(size.width * 0.78f, size.height * 0.2f),
+                        radius = size.width * 0.65f
+                    )
                 )
-            )
+            }
     ) {
         if (!heroImageUrl.isNullOrBlank()) {
             val ctx = LocalContext.current
@@ -312,8 +320,8 @@ fun HeroMetadataOverlay(
         verticalArrangement = Arrangement.Bottom,
         modifier = modifier
             .fillMaxWidth(0.68f)
-            .heightIn(min = 216.dp)
-            .padding(start = 28.dp, top = 16.dp, bottom = 10.dp)
+            .heightIn(min = 192.dp)
+            .padding(start = 28.dp, top = 14.dp, bottom = 6.dp)
     ) {
         when (focusedTarget) {
             is FocusedTarget.Channel -> {
@@ -327,49 +335,40 @@ fun HeroMetadataOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(TvColors.HuluGreen)
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(TvColors.OnAccent)
-                        )
-                        Text(
-                            text = "LIVE",
-                            color = TvColors.OnAccent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 0.8.sp
-                        )
-                    }
+                    TvLivePill("LIVE")
 
                     Text(
                         text = channel.name.uppercase(),
                         color = TvColors.TextSecondary,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.8.sp,
+                        letterSpacing = 1.2.sp,
                         maxLines = 1
                     )
 
                     if (channel.hasCatchUp) {
-                        Text(
-                            text = "↺ CATCH-UP${if (channel.catchUpDays > 0) " · ${channel.catchUpDays}D" else ""}",
-                            color = TvColors.HuluGreen,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(TvColors.HuluGreen.copy(alpha = 0.14f))
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(TvColors.Accent.copy(alpha = 0.14f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay,
+                                contentDescription = null,
+                                tint = TvColors.Accent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "CATCH-UP${if (channel.catchUpDays > 0) " · ${channel.catchUpDays}D" else ""}",
+                                color = TvColors.Accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp
+                            )
+                        }
                     }
 
                     if (isLiveVideoPlaying) {
@@ -387,9 +386,10 @@ fun HeroMetadataOverlay(
                 Text(
                     text = program?.title ?: channel.name,
                     color = TvColors.TextPrimary,
-                    fontSize = 28.sp,
-                    lineHeight = 32.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 32.sp,
+                    lineHeight = 36.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.6).sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -397,7 +397,9 @@ fun HeroMetadataOverlay(
                 val metaLine = if (program != null) {
                     buildString {
                         append("${program.elapsedMinutes(nowMs)}m elapsed · ${program.remainingMinutes(nowMs)}m left")
-                        channel.nextProgram?.let { append("  ·  Next: ${it.title}") }
+                        channel.nextProgram?.takeIf {
+                            !it.title.equals(program.title, ignoreCase = true)
+                        }?.let { append("  ·  Next: ${it.title}") }
                     }
                 } else {
                     "Live broadcast · Channel ${channel.number}"
@@ -413,14 +415,13 @@ fun HeroMetadataOverlay(
 
                 if (progress > 0f) {
                     Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        color = TvColors.HuluGreen,
-                        trackColor = Color.White.copy(alpha = 0.18f),
+                    TvSlimProgressBar(
+                        progress = progress,
+                        fillColor = TvColors.Accent,
+                        trackColor = Color.White.copy(alpha = 0.16f),
                         modifier = Modifier
-                            .width(240.dp)
+                            .width(220.dp)
                             .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
                     )
                 }
 
@@ -563,14 +564,13 @@ fun HeroMetadataOverlay(
                     Text(text = sub, color = TvColors.TextSecondary, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { item.progressFraction },
-                    color = TvColors.HuluGreen,
-                    trackColor = Color.White.copy(alpha = 0.18f),
+                TvSlimProgressBar(
+                    progress = item.progressFraction,
+                    fillColor = TvColors.Accent,
+                    trackColor = Color.White.copy(alpha = 0.16f),
                     modifier = Modifier
-                        .width(240.dp)
+                        .width(220.dp)
                         .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
                 )
             }
 
@@ -653,34 +653,49 @@ private fun HeroActionPill(
     accent: Boolean = false,
     onClick: () -> Unit
 ) {
-    Button(
+    Surface(
         onClick = onClick,
-        colors = ButtonDefaults.colors(
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+        colors = ClickableSurfaceDefaults.colors(
             containerColor = when {
                 primary -> TvColors.FocusRing
-                accent -> TvColors.HuluGreen.copy(alpha = 0.2f)
-                else -> TvColors.SurfaceElevated.copy(alpha = 0.9f)
+                accent -> TvColors.Accent.copy(alpha = 0.16f)
+                else -> Color.White.copy(alpha = 0.08f)
             },
             contentColor = when {
                 primary -> TvColors.Background
-                accent -> TvColors.HuluGreen
+                accent -> TvColors.Accent
                 else -> TvColors.TextPrimary
             },
-            focusedContainerColor = TvColors.HuluGreen,
-            focusedContentColor = TvColors.OnAccent
+            focusedContainerColor = if (primary) TvColors.Accent else TvColors.FocusRing,
+            focusedContentColor = if (primary) TvColors.OnAccent else TvColors.Background
         ),
-        border = ButtonDefaults.border(
-            border = if (accent) Border(BorderStroke(1.dp, TvColors.HuluGreen.copy(alpha = 0.6f))) else Border.None,
-            focusedBorder = Border(BorderStroke(2.dp, TvColors.FocusRing))
-        )
+        border = ClickableSurfaceDefaults.border(
+            border = when {
+                primary -> Border.None
+                accent -> Border(BorderStroke(1.dp, TvColors.Accent.copy(alpha = 0.45f)))
+                else -> Border(BorderStroke(1.dp, TvColors.HairlineStrong))
+            },
+            focusedBorder = Border(BorderStroke(1.5.dp, TvColors.FocusRing))
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        modifier = Modifier.height(36.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = TvLocalContentColor.current,
-            modifier = Modifier.size(16.dp)
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(text = label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 15.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = TvLocalContentColor.current,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(text = label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }

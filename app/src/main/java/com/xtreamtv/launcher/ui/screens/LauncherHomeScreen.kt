@@ -214,20 +214,20 @@ fun LauncherHomeScreen(
 
                         LazyColumn(
                             state = rowsListState,
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
-                            contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 32.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                            contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 6.dp, bottom = 32.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(items = visibleRows, key = { it.id }) { row ->
                                 Column(modifier = Modifier.focusGroup()) {
                                     Text(
                                         text = row.title,
-                                        color = TvColors.TextSecondary,
+                                        color = TvColors.TextPrimary.copy(alpha = 0.92f),
                                         fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.2.sp
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = (-0.2).sp
                                     )
-                                    Spacer(Modifier.height(9.dp))
+                                    Spacer(Modifier.height(8.dp))
 
                                     when (row.kind) {
                                         HomeRowKind.CONTINUE_WATCHING -> {
@@ -742,19 +742,28 @@ private fun AppsBrowserPane(
 private fun CategoryFilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) TvColors.HuluGreen else TvColors.SurfaceElevated,
-            contentColor = if (selected) TvColors.OnAccent else TvColors.TextSecondary,
+            containerColor = if (selected) TvColors.Accent.copy(alpha = 0.16f) else TvColors.Surface,
+            contentColor = if (selected) TvColors.Accent else TvColors.TextSecondary,
             focusedContainerColor = TvColors.FocusRing,
             focusedContentColor = TvColors.Background
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                BorderStroke(
+                    1.dp,
+                    if (selected) TvColors.Accent.copy(alpha = 0.45f) else TvColors.Hairline
+                )
+            ),
+            focusedBorder = Border(BorderStroke(1.5.dp, TvColors.FocusRing))
         )
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
         )
     }
 }
@@ -762,10 +771,10 @@ private fun CategoryFilterPill(label: String, selected: Boolean, onClick: () -> 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TopRightClock(connectionState: ConnectionState, modifier: Modifier = Modifier) {
-    var timeText by remember { mutableStateOf(formatCurrentTime()) }
+    var clockPair by remember { mutableStateOf(formatCurrentDateAndTime()) }
     LaunchedEffect(Unit) {
         while (true) {
-            timeText = formatCurrentTime()
+            clockPair = formatCurrentDateAndTime()
             delay(30_000L)
         }
     }
@@ -785,18 +794,29 @@ private fun TopRightClock(connectionState: ConnectionState, modifier: Modifier =
                 text = statusLabel,
                 color = if (connectionState is ConnectionState.Error) TvColors.ErrorRed else TvColors.WarningAmber,
                 fontSize = 10.sp,
-                fontWeight = FontWeight.Black,
+                fontWeight = FontWeight.Bold,
                 letterSpacing = 0.8.sp
             )
         }
         Text(
-            text = timeText,
-            color = TvColors.TextPrimary.copy(alpha = 0.88f),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Light
+            text = clockPair.first,
+            color = TvColors.TextMuted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = clockPair.second,
+            color = TvColors.TextPrimary.copy(alpha = 0.90f),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
         )
     }
 }
 
-private fun formatCurrentTime(): String =
-    SimpleDateFormat("h:mm", Locale.getDefault()).format(Date())
+private fun formatCurrentDateAndTime(): Pair<String, String> {
+    val now = Date()
+    val date = SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(now)
+    val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(now)
+    return date to time
+}

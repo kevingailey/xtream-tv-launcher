@@ -1080,12 +1080,18 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(TvColors.Background.copy(alpha = 0.6f))
-            .border(1.dp, TvColors.CardBorder, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(TvColors.Surface)
+            .border(1.dp, TvColors.Hairline, RoundedCornerShape(10.dp))
             .padding(16.dp)
     ) {
-        Text(title, color = TvColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            title,
+            color = TvColors.TextPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.2).sp
+        )
         Spacer(Modifier.height(10.dp))
         content()
     }
@@ -1096,14 +1102,19 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
 private fun SettingsBtn(label: String, primary: Boolean = false, onClick: () -> Unit) {
     Button(
         onClick = onClick,
+        shape = ButtonDefaults.shape(RoundedCornerShape(8.dp)),
         colors = ButtonDefaults.colors(
-            containerColor = if (primary) TvColors.HuluGreen else TvColors.SurfaceElevated,
+            containerColor = if (primary) TvColors.Accent else Color.White.copy(alpha = 0.08f),
             contentColor = if (primary) TvColors.OnAccent else TvColors.TextPrimary,
             focusedContainerColor = TvColors.FocusRing,
             focusedContentColor = TvColors.Background
+        ),
+        border = ButtonDefaults.border(
+            border = if (primary) Border.None else Border(BorderStroke(1.dp, TvColors.HairlineStrong)),
+            focusedBorder = Border(BorderStroke(1.5.dp, TvColors.FocusRing))
         )
     ) {
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -1112,23 +1123,23 @@ private fun SettingsBtn(label: String, primary: Boolean = false, onClick: () -> 
 private fun SettingsPill(label: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) TvColors.HuluGreen.copy(alpha = 0.2f) else TvColors.SurfaceElevated,
-            contentColor = if (selected) TvColors.HuluGreen else TvColors.TextSecondary,
+            containerColor = if (selected) TvColors.Accent.copy(alpha = 0.16f) else TvColors.SurfaceElevated,
+            contentColor = if (selected) TvColors.Accent else TvColors.TextSecondary,
             focusedContainerColor = TvColors.FocusRing,
             focusedContentColor = TvColors.Background
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(BorderStroke(1.dp, if (selected) TvColors.HuluGreen.copy(alpha = 0.6f) else TvColors.CardBorder)),
-            focusedBorder = Border(BorderStroke(2.dp, TvColors.FocusRing))
+            border = Border(BorderStroke(1.dp, if (selected) TvColors.Accent.copy(alpha = 0.45f) else TvColors.Hairline)),
+            focusedBorder = Border(BorderStroke(1.5.dp, TvColors.FocusRing))
         )
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
         )
     }
 }

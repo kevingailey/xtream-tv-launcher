@@ -61,60 +61,78 @@ fun SportsScoreTicker(
             val broadcastTag = game.broadcasts.firstOrNull().orEmpty()
             Surface(
                 onClick = { onGameClick(game) },
-                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
+                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(7.dp)),
                 colors = ClickableSurfaceDefaults.colors(
-                    containerColor = if (isLive) TvColors.Accent.copy(alpha = 0.16f) else TvColors.SurfaceElevated.copy(alpha = 0.85f),
+                    containerColor = if (isLive) Color(0xFF1A1418) else TvColors.Surface,
                     contentColor = TvColors.TextPrimary,
-                    focusedContainerColor = TvColors.FocusRing,
-                    focusedContentColor = TvColors.Background
+                    focusedContainerColor = TvColors.SurfaceElevated,
+                    focusedContentColor = TvColors.TextPrimary
                 ),
                 border = ClickableSurfaceDefaults.border(
                     border = Border(
                         BorderStroke(
                             1.dp,
-                            if (isLive) TvColors.Accent.copy(alpha = 0.5f) else TvColors.CardBorder
+                            if (isLive) TvColors.LiveRed.copy(alpha = 0.35f) else TvColors.Hairline
                         )
                     ),
-                    focusedBorder = Border(BorderStroke(2.dp, TvColors.FocusRing))
-                )
+                    focusedBorder = Border(BorderStroke(1.5.dp, TvColors.FocusRing))
+                ),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
-                    Box(
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (isLive) Color(0xFFEF4444) else TvColors.TextMuted)
-                    )
-                    Text(
-                        text = game.league,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
-                    )
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (isLive) TvColors.LiveRed.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        if (isLive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(TvColors.LiveRed)
+                            )
+                        }
+                        Text(
+                            text = game.league,
+                            color = if (isLive) Color(0xFFFF8A8A) else TvColors.TextSecondary,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp,
+                            maxLines = 1
+                        )
+                    }
                     Text(
                         text = scoreText,
+                        color = TvColors.TextPrimary,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
+                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (game.statusDetail.isNotBlank()) {
                         Text(
                             text = "· ${game.statusDetail}",
+                            color = TvColors.TextMuted,
                             fontSize = 10.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (broadcastTag.isNotBlank()) {
+                    if (broadcastTag.isNotBlank() && broadcastTag.length <= 12) {
                         Text(
                             text = "· $broadcastTag",
+                            color = TvColors.TextSecondary,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
