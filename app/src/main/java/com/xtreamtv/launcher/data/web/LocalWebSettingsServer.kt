@@ -561,6 +561,8 @@ class LocalWebSettingsServer(
         put("isPlaying", np.isPlaying)
         put("isLive", np.isLive)
         put("canRestart", np.canRestart)
+        put("aiCcEnabled", np.aiCcEnabled)
+        put("nativeCcEnabled", np.nativeCcEnabled)
     }
 
     private fun tailscaleToJson(ts: EmbeddedTailscaleState): JsonObject = buildJsonObject {

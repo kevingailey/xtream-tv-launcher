@@ -603,6 +603,10 @@ object WebSettingsHtml {
         <button type="button" data-remote-action="volume_down">🔉 Vol −</button>
         <button type="button" data-remote-action="volume_up">🔊 Vol +</button>
       </div>
+      <div class="ctrl-grid" style="grid-template-columns:repeat(2,1fr);margin-top:8px">
+        <button type="button" id="btnRemoteAiCc" data-remote-action="toggle_ai_cc">AI CC: OFF</button>
+        <button type="button" id="btnRemoteCc" data-remote-action="toggle_cc">CC: OFF</button>
+      </div>
     </section>
 
     <section class="card">
@@ -1501,10 +1505,22 @@ window.__INITIAL_STATE__ = $safeState;
     const titleEl = document.getElementById("npTitle");
     const subEl = document.getElementById("npSub");
     const stopBtn = document.getElementById("btnRemoteStop");
+    const aiCcBtn = document.getElementById("btnRemoteAiCc");
+    const ccBtn = document.getElementById("btnRemoteCc");
     if (screenEl) screenEl.textContent = (np.screen || "Home").toUpperCase() + (np.isPlaying ? " · PLAYING" : "");
     if (titleEl) titleEl.textContent = np.title || np.screen || "Ready";
     if (subEl) subEl.textContent = np.subtitle || (np.isPlaying ? "Use playback & channel buttons below" : "Tap any button below to control your TV");
     if (stopBtn) stopBtn.style.display = np.isPlaying ? "inline-flex" : "none";
+    if (aiCcBtn) {
+      const on = Boolean(np.aiCcEnabled);
+      aiCcBtn.textContent = on ? "AI CC: ON" : "AI CC: OFF";
+      aiCcBtn.className = on ? "primary" : "";
+    }
+    if (ccBtn) {
+      const on = Boolean(np.nativeCcEnabled);
+      ccBtn.textContent = on ? "CC: ON" : "CC: OFF";
+      ccBtn.className = on ? "primary" : "";
+    }
   }
 
   async function pollRemoteStatus() {

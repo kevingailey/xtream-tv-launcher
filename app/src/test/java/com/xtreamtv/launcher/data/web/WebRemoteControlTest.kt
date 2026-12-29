@@ -49,7 +49,9 @@ class WebRemoteControlTest {
             subtitle = "SportsCenter",
             isPlaying = true,
             isLive = true,
-            canRestart = true
+            canRestart = true,
+            aiCcEnabled = true,
+            nativeCcEnabled = false
         )
         val server = LocalWebSettingsServer(
             settingsStore = InMemorySettingsStore(),
@@ -68,6 +70,8 @@ class WebRemoteControlTest {
             assertEquals("Live TV Player", statusNp.getValue("screen").jsonPrimitive.content)
             assertEquals("ESPN HD", statusNp.getValue("title").jsonPrimitive.content)
             assertTrue(statusNp.getValue("isPlaying").jsonPrimitive.boolean)
+            assertTrue(statusNp.getValue("aiCcEnabled").jsonPrimitive.boolean)
+            assertEquals(false, statusNp.getValue("nativeCcEnabled").jsonPrimitive.boolean)
 
             // Every valid RemoteAction
             RemoteAction.entries.forEach { action ->

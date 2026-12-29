@@ -16,6 +16,8 @@ enum class RemoteAction(val apiName: String) {
     CHANNEL_UP("channel_up"),
     CHANNEL_DOWN("channel_down"),
     RESTART_SHOW("restart_show"),
+    TOGGLE_AI_CC("toggle_ai_cc"),
+    TOGGLE_CC("toggle_cc"),
     STOP("stop"),
 
     // TV volume controls
@@ -56,7 +58,9 @@ data class RemoteNowPlaying(
     val subtitle: String = "",
     val isPlaying: Boolean = false,
     val isLive: Boolean = false,
-    val canRestart: Boolean = false
+    val canRestart: Boolean = false,
+    val aiCcEnabled: Boolean = false,
+    val nativeCcEnabled: Boolean = false
 )
 
 data class WebChannelSummary(

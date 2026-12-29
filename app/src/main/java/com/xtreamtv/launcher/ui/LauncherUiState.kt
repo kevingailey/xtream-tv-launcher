@@ -69,6 +69,8 @@ data class LauncherUiState(
     val focusedTarget: FocusedTarget = FocusedTarget.None,
     val activePreviewChannel: LiveChannel? = null,
     val fullscreenPlayback: FullscreenPlaybackTarget? = null,
+    val aiCcEnabled: Boolean = false,
+    val nativeCcEnabled: Boolean = false,
     val detailsOverlay: ActiveDetailsOverlay? = null,
     val catchUpOverlay: CatchUpOverlayState? = null,
     val isSettingsOpen: Boolean = false,

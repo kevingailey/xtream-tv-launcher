@@ -99,6 +99,10 @@ fun FullscreenPlayerOverlay(
     target: FullscreenPlaybackTarget,
     bufferProfile: BufferProfile = BufferProfile.FAST_ZAP,
     aiCaptionModel: AiCaptionModel = AiCaptionModel.KROKO_65M,
+    aiCcEnabled: Boolean = false,
+    nativeCcEnabled: Boolean = false,
+    onSetAiCcEnabled: (Boolean) -> Unit = {},
+    onSetNativeCcEnabled: (Boolean) -> Unit = {},
     onToggleBufferProfile: () -> Unit = {},
     onTuneAdjacentChannel: (Int) -> Unit,
     onRestartCurrentShow: (LiveChannel) -> Unit,
@@ -137,8 +141,6 @@ fun FullscreenPlayerOverlay(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var hasNativeCaptions by remember(target) { mutableStateOf(false) }
-    var nativeCcEnabled by remember { mutableStateOf(false) }
-    var aiCcEnabled by remember { mutableStateOf(false) }
     var ccNotice by remember { mutableStateOf<String?>(null) }
     var captionEngine by remember { mutableStateOf<OnDeviceCaptionEngine?>(null) }
 
@@ -226,6 +228,12 @@ fun FullscreenPlayerOverlay(
 
     LaunchedEffect(target, exoPlayer) {
         captionEngine?.resetStream()
+    }
+
+    LaunchedEffect(aiCcEnabled, aiCaptionModel, modelState) {
+        if (aiCcEnabled && (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error)) {
+            modelManager.downloadModels(aiCaptionModel)
+        }
     }
 
     LaunchedEffect(nativeCcEnabled, exoPlayer) {
@@ -600,8 +608,7 @@ fun FullscreenPlayerOverlay(
                         if (!nativeCcEnabled && !hasNativeCaptions) {
                             ccNotice = "No embedded CC on this stream — try AI CC"
                         } else {
-                            nativeCcEnabled = !nativeCcEnabled
-                            if (nativeCcEnabled) aiCcEnabled = false
+                            onSetNativeCcEnabled(!nativeCcEnabled)
                         }
                         osdTick++
                     }
@@ -614,14 +621,7 @@ fun FullscreenPlayerOverlay(
                         } else "AI CC",
                         accent = aiCcEnabled
                     ) {
-                        val turningOn = !aiCcEnabled
-                        aiCcEnabled = turningOn
-                        if (turningOn) {
-                            nativeCcEnabled = false
-                            if (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error) {
-                                scope.launch { modelManager.downloadModels(aiCaptionModel) }
-                            }
-                        }
+                        onSetAiCcEnabled(!aiCcEnabled)
                         osdTick++
                     }
                     PlayerPillButton(
@@ -779,14 +779,7 @@ fun FullscreenPlayerOverlay(
                             accent = aiCcEnabled,
                             modifier = Modifier.focusRequester(firstOsdFocus)
                         ) {
-                            val turningOn = !aiCcEnabled
-                            aiCcEnabled = turningOn
-                            if (turningOn) {
-                                nativeCcEnabled = false
-                                if (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error) {
-                                    scope.launch { modelManager.downloadModels(aiCaptionModel) }
-                                }
-                            }
+                            onSetAiCcEnabled(!aiCcEnabled)
                             osdTick++
                         }
                         PlayerPillButton(
@@ -796,8 +789,7 @@ fun FullscreenPlayerOverlay(
                             if (!nativeCcEnabled && !hasNativeCaptions) {
                                 ccNotice = "No embedded CC on this stream — try AI CC"
                             } else {
-                                nativeCcEnabled = !nativeCcEnabled
-                                if (nativeCcEnabled) aiCcEnabled = false
+                                onSetNativeCcEnabled(!nativeCcEnabled)
                             }
                             osdTick++
                         }

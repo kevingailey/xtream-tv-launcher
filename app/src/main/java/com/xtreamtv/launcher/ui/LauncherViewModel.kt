@@ -353,7 +353,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     subtitle = playback.channel.currentProgram?.title ?: "Live Channel",
                     isPlaying = true,
                     isLive = true,
-                    canRestart = playback.channel.hasCatchUp
+                    canRestart = playback.channel.hasCatchUp,
+                    aiCcEnabled = state.aiCcEnabled,
+                    nativeCcEnabled = state.nativeCcEnabled
                 )
                 is FullscreenPlaybackTarget.CatchUp -> RemoteNowPlaying(
                     screen = "Catch-Up Replay",
@@ -361,7 +363,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     subtitle = playback.channel.name,
                     isPlaying = true,
                     isLive = false,
-                    canRestart = true
+                    canRestart = true,
+                    aiCcEnabled = state.aiCcEnabled,
+                    nativeCcEnabled = state.nativeCcEnabled
                 )
                 is FullscreenPlaybackTarget.Movie -> RemoteNowPlaying(
                     screen = "Movie Player",
@@ -369,7 +373,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     subtitle = playback.movie.releaseDate ?: "Movie",
                     isPlaying = true,
                     isLive = false,
-                    canRestart = false
+                    canRestart = false,
+                    aiCcEnabled = state.aiCcEnabled,
+                    nativeCcEnabled = state.nativeCcEnabled
                 )
                 is FullscreenPlaybackTarget.Episode -> RemoteNowPlaying(
                     screen = "Series Player",
@@ -377,7 +383,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     subtitle = "S${playback.episode.seasonNumber}E${playback.episode.episodeNumber} · ${playback.episode.title}",
                     isPlaying = true,
                     isLive = false,
-                    canRestart = false
+                    canRestart = false,
+                    aiCcEnabled = state.aiCcEnabled,
+                    nativeCcEnabled = state.nativeCcEnabled
                 )
             }
         }
@@ -411,11 +419,46 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             subtitle = subtitle,
             isPlaying = false,
             isLive = false,
-            canRestart = canRestart
+            canRestart = canRestart,
+            aiCcEnabled = state.aiCcEnabled,
+            nativeCcEnabled = state.nativeCcEnabled
         )
     }
 
+    fun setAiCcEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(aiCcEnabled = enabled, nativeCcEnabled = if (enabled) false else it.nativeCcEnabled) }
+    }
+
+    fun setNativeCcEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(nativeCcEnabled = enabled, aiCcEnabled = if (enabled) false else it.aiCcEnabled) }
+    }
+
+    fun toggleAiCc() {
+        _uiState.update {
+            val next = !it.aiCcEnabled
+            it.copy(aiCcEnabled = next, nativeCcEnabled = if (next) false else it.nativeCcEnabled)
+        }
+    }
+
+    fun toggleNativeCc() {
+        _uiState.update {
+            val next = !it.nativeCcEnabled
+            it.copy(nativeCcEnabled = next, aiCcEnabled = if (next) false else it.aiCcEnabled)
+        }
+    }
+
     fun handleRemoteCommand(command: RemoteCommand) {
+        when (command.action) {
+            RemoteAction.TOGGLE_AI_CC -> {
+                toggleAiCc()
+                return
+            }
+            RemoteAction.TOGGLE_CC -> {
+                toggleNativeCc()
+                return
+            }
+            else -> Unit
+        }
         viewModelScope.launch {
             val state = _uiState.value
             when (command.action) {
@@ -445,6 +488,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     _remoteUiEvents.tryEmit(RemoteUiEvent.KeyCode(code))
                 }
                 RemoteAction.STOP -> closeFullscreenPlayer()
+                RemoteAction.TOGGLE_AI_CC, RemoteAction.TOGGLE_CC -> Unit
                 RemoteAction.RESTART_SHOW -> {
                     val channel = (state.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
                         ?: (state.focusedTarget as? FocusedTarget.Channel)?.channel
