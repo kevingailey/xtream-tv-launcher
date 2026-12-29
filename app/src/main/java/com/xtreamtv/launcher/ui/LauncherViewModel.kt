@@ -1732,6 +1732,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepository.updateBufferProfile(profile) }
     }
 
+    fun setAiCaptionModel(model: com.xtreamtv.launcher.data.model.AiCaptionModel) {
+        viewModelScope.launch { settingsRepository.updateAiCaptionModel(model) }
+    }
+
     fun toggleBufferProfile() {
         val next = if (_uiState.value.settings.bufferProfile == BufferProfile.FAST_ZAP) {
             BufferProfile.TRAVEL_HIGH

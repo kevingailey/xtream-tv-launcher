@@ -216,6 +216,16 @@ enum class BufferProfile(
     TRAVEL_HIGH("Travel Mode (High Buffer)", 15_000, 45_000, 3_500, 6_000, 2_500L, 5)
 }
 
+enum class AiCaptionModel(
+    val label: String,
+    val approxSizeMb: Int,
+    val dirName: String,
+    val sherpaModelType: String
+) {
+    KROKO_65M("Better (Kroko 65M · ~68 MB)", 68, "kroko_en_65m", "zipformer2"),
+    ZIPFORMER_20M("Fast (Zipformer 20M · ~42 MB)", 42, "zipformer_en_20m", "")
+}
+
 enum class HomeRowKind {
     CONTINUE_WATCHING,
     FAVORITES,
@@ -256,6 +266,7 @@ data class LauncherSettings(
     val streamFormat: StreamFormat = StreamFormat.HLS,
     val catchUpFormat: StreamFormat = StreamFormat.MPEG_TS,
     val bufferProfile: BufferProfile = BufferProfile.FAST_ZAP,
+    val aiCaptionModel: AiCaptionModel = AiCaptionModel.KROKO_65M,
     val tintColor: AppTintColor = AppTintColor.MAGENTA,
     val previewDwellMs: Long = 700L,
     val mutePreview: Boolean = true,

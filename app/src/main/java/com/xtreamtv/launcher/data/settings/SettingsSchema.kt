@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.settings
 
+import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
@@ -40,6 +41,7 @@ enum class SettingKey(
     STREAM_FORMAT("streamFormat", "Live TV Stream Format", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     CATCH_UP_FORMAT("catchUpFormat", "Catch-Up / Restart Format", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     BUFFER_PROFILE("bufferProfile", "Stream Buffer Profile", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
+    AI_CAPTION_MODEL("aiCaptionModel", "AI Caption Model", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     TINT_COLOR("tintColor", "Tint Color", "Appearance & Tint Color", SettingInputType.COLOR_SELECT),
     PREVIEW_DWELL_MS("previewDwellMs", "Hero Preview Dwell Delay", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     MUTE_PREVIEW("mutePreview", "Mute Hero Preview", "Playback & Catch-Up", SettingInputType.TOGGLE),
@@ -75,6 +77,7 @@ data class SettingsPatch(
     val streamFormat: StreamFormat? = null,
     val catchUpFormat: StreamFormat? = null,
     val bufferProfile: BufferProfile? = null,
+    val aiCaptionModel: AiCaptionModel? = null,
     val tintColor: AppTintColor? = null,
     val previewDwellMs: Long? = null,
     val mutePreview: Boolean? = null,
@@ -109,6 +112,10 @@ object SettingsSchema {
                 SettingOption(value = it.name, label = it.label)
             }
 
+            SettingKey.AI_CAPTION_MODEL -> AiCaptionModel.entries.map {
+                SettingOption(value = it.name, label = it.label)
+            }
+
             SettingKey.TINT_COLOR -> AppTintColor.entries.map {
                 SettingOption(
                     value = it.name,
@@ -139,6 +146,7 @@ object SettingsSchema {
         put(SettingKey.STREAM_FORMAT.jsonKey, settings.streamFormat.name)
         put(SettingKey.CATCH_UP_FORMAT.jsonKey, settings.catchUpFormat.name)
         put(SettingKey.BUFFER_PROFILE.jsonKey, settings.bufferProfile.name)
+        put(SettingKey.AI_CAPTION_MODEL.jsonKey, settings.aiCaptionModel.name)
         put(SettingKey.TINT_COLOR.jsonKey, settings.tintColor.name)
         put(SettingKey.PREVIEW_DWELL_MS.jsonKey, settings.previewDwellMs)
         put(SettingKey.MUTE_PREVIEW.jsonKey, settings.mutePreview)
@@ -177,6 +185,9 @@ object SettingsSchema {
         }
         val bufferProfile = body[SettingKey.BUFFER_PROFILE.jsonKey]?.let {
             requireEnum(SettingKey.BUFFER_PROFILE, it, BufferProfile.entries)
+        }
+        val aiCaptionModel = body[SettingKey.AI_CAPTION_MODEL.jsonKey]?.let {
+            requireEnum(SettingKey.AI_CAPTION_MODEL, it, AiCaptionModel.entries)
         }
         val tintColor = body[SettingKey.TINT_COLOR.jsonKey]?.let {
             requireEnum(SettingKey.TINT_COLOR, it, AppTintColor.entries)
@@ -222,6 +233,7 @@ object SettingsSchema {
             streamFormat = streamFormat,
             catchUpFormat = catchUpFormat,
             bufferProfile = bufferProfile,
+            aiCaptionModel = aiCaptionModel,
             tintColor = tintColor,
             previewDwellMs = previewDwellMs,
             mutePreview = mutePreview,
@@ -250,6 +262,7 @@ object SettingsSchema {
             streamFormat = patch.streamFormat ?: current.streamFormat,
             catchUpFormat = patch.catchUpFormat ?: current.catchUpFormat,
             bufferProfile = patch.bufferProfile ?: current.bufferProfile,
+            aiCaptionModel = patch.aiCaptionModel ?: current.aiCaptionModel,
             tintColor = patch.tintColor ?: current.tintColor,
             previewDwellMs = patch.previewDwellMs ?: current.previewDwellMs,
             mutePreview = patch.mutePreview ?: current.mutePreview,
@@ -351,6 +364,7 @@ object SettingsUiManifest {
         SettingKey.STREAM_FORMAT to "SettingsOverlay.kt",
         SettingKey.CATCH_UP_FORMAT to "SettingsOverlay.kt",
         SettingKey.BUFFER_PROFILE to "SettingsOverlay.kt",
+        SettingKey.AI_CAPTION_MODEL to "SettingsOverlay.kt",
         SettingKey.TINT_COLOR to "SettingsOverlay.kt",
         SettingKey.PREVIEW_DWELL_MS to "SettingsOverlay.kt",
         SettingKey.MUTE_PREVIEW to "SettingsOverlay.kt",

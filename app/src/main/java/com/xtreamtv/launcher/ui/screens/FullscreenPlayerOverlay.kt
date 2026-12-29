@@ -79,6 +79,7 @@ import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionAudioTapProcessor
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.captions.OnDeviceCaptionEngine
+import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
@@ -95,6 +96,7 @@ import kotlinx.coroutines.launch
 fun FullscreenPlayerOverlay(
     target: FullscreenPlaybackTarget,
     bufferProfile: BufferProfile = BufferProfile.FAST_ZAP,
+    aiCaptionModel: AiCaptionModel = AiCaptionModel.KROKO_65M,
     onToggleBufferProfile: () -> Unit = {},
     onTuneAdjacentChannel: (Int) -> Unit,
     onRestartCurrentShow: (LiveChannel) -> Unit,
@@ -110,7 +112,9 @@ fun FullscreenPlayerOverlay(
     val firstOsdFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val modelManager = remember(context) { AiCaptionModelManager.forContext(context) }
-    val modelState by modelManager.state.collectAsState()
+    val modelState by remember(modelManager, aiCaptionModel) {
+        modelManager.stateFor(aiCaptionModel)
+    }.collectAsState()
 
     val primaryUrl = when (target) {
         is FullscreenPlaybackTarget.Live -> target.streamUrl
@@ -200,7 +204,7 @@ fun FullscreenPlayerOverlay(
     }
 
     // Lifecycle for on-device AI caption engine (allocated only when AI CC is ON + model Ready)
-    DisposableEffect(aiCcEnabled, modelState) {
+    DisposableEffect(aiCcEnabled, aiCaptionModel, modelState) {
         val ready = modelState as? ModelDownloadState.Ready
         if (aiCcEnabled && ready != null) {
             val engine = OnDeviceCaptionEngine(ready.paths)
@@ -563,7 +567,7 @@ fun FullscreenPlayerOverlay(
                         if (turningOn) {
                             nativeCcEnabled = false
                             if (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error) {
-                                scope.launch { modelManager.downloadModels() }
+                                scope.launch { modelManager.downloadModels(aiCaptionModel) }
                             }
                         }
                         osdTick++
@@ -646,7 +650,7 @@ fun FullscreenPlayerOverlay(
                         if (turningOn) {
                             nativeCcEnabled = false
                             if (modelState is ModelDownloadState.NotDownloaded || modelState is ModelDownloadState.Error) {
-                                scope.launch { modelManager.downloadModels() }
+                                scope.launch { modelManager.downloadModels(aiCaptionModel) }
                             }
                         }
                         osdTick++

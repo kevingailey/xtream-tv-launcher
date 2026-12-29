@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.captions
 
+import android.os.Process
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
@@ -10,9 +11,10 @@ import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
+import com.xtreamtv.launcher.data.model.AiCaptionModel
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -20,10 +22,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
 
 /**
- * Streaming on-device caption engine combining Silero VAD + sherpa-onnx Zipformer-20M INT8.
- * All native inference runs off the audio & UI threads via a bounded drop-oldest channel.
+ * Streaming on-device caption engine combining Silero VAD + sherpa-onnx streaming Zipformer models.
+ * All native inference runs on a dedicated background-priority thread off the audio & UI threads
+ * via a bounded drop-oldest channel.
  */
 class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
 
@@ -38,7 +42,10 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     private val formatter = RollingCaptionFormatter(maxCharsPerLine = 48, maxLines = 2)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val inferenceDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "XtreamAiCC").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + inferenceDispatcher)
 
     @Volatile
     private var released = false
@@ -52,6 +59,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
 
     init {
         scope.launch {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
             try {
                 initNative()
                 runInferenceLoop()
@@ -63,6 +71,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
             } finally {
                 releaseNative()
                 scope.cancel()
+                inferenceDispatcher.close()
             }
         }
     }
@@ -110,11 +119,13 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
 
     private fun initNative() {
         if (released) return
+        val initStartMs = System.currentTimeMillis()
+        val asrThreads = if (modelPaths.model == AiCaptionModel.ZIPFORMER_20M) 1 else 2
         _statusMessage.value = "Loading AI CC model…"
         val vadConfig = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = modelPaths.vad.absolutePath,
-                threshold = 0.45f,
+                threshold = 0.50f,
                 minSilenceDuration = 0.35f,
                 minSpeechDuration = 0.2f,
                 windowSize = VAD_WINDOW_SIZE,
@@ -143,9 +154,10 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                     joiner = modelPaths.joiner.absolutePath
                 ),
                 tokens = modelPaths.tokens.absolutePath,
-                numThreads = 2,
+                numThreads = asrThreads,
                 provider = "cpu",
-                debug = false
+                debug = false,
+                modelType = modelPaths.model.sherpaModelType
             ),
             enableEndpoint = true,
             decodingMethod = "greedy_search"
@@ -164,7 +176,8 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         recognizer = localRecognizer
         stream = localStream
         _statusMessage.value = null
-        Log.i(TAG, "OnDeviceCaptionEngine ready (Zipformer-20M INT8 + Silero VAD)")
+        val elapsedMs = System.currentTimeMillis() - initStartMs
+        Log.i(TAG, "OnDeviceCaptionEngine ready (${modelPaths.model.name}, threads=$asrThreads, init=${elapsedMs}ms)")
     }
 
     private suspend fun runInferenceLoop() {
@@ -247,7 +260,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
     companion object {
         private const val TAG = "XtreamAiCC"
         private const val VAD_WINDOW_SIZE = 512 // 32 ms @ 16 kHz
-        private const val SPEECH_HANGOVER_MS = 1_100L
+        private const val SPEECH_HANGOVER_MS = 850L
         private const val STALE_CLEAR_MS = 5_000L
     }
 }

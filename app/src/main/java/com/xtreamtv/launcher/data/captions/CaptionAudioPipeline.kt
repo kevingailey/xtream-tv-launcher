@@ -191,8 +191,9 @@ class RollingCaptionFormatter(
     private fun tokenize(raw: String): List<String> {
         val cleaned = raw.trim().replace(whitespaceRegex, " ")
         if (cleaned.isBlank()) return emptyList()
-        // Zipformer English models output uppercase tokens; normalize to readable sentence casing.
-        val normalized = if (cleaned == cleaned.uppercase(Locale.getDefault()) && cleaned.any { it.isLetter() }) {
+        // Zipformer-20M outputs ALL-CAPS tokens; normalize long all-caps segments while preserving
+        // short capitalized tokens like "I", "CNN", or "TV" from mixed-case models like Kroko.
+        val normalized = if (cleaned == cleaned.uppercase(Locale.getDefault()) && cleaned.count { it.isLetter() } >= 4) {
             cleaned.lowercase(Locale.getDefault())
         } else {
             cleaned

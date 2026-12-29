@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
                         FullscreenPlayerOverlay(
                             target = target,
                             bufferProfile = uiState.settings.bufferProfile,
+                            aiCaptionModel = uiState.settings.aiCaptionModel,
                             onToggleBufferProfile = viewModel::toggleBufferProfile,
                             onTuneAdjacentChannel = viewModel::tuneAdjacentChannel,
                             onRestartCurrentShow = viewModel::restartCurrentProgram,
@@ -226,7 +227,10 @@ class MainActivity : ComponentActivity() {
 
                     if (uiState.isSettingsOpen) {
                         val aiModelManager = remember { AiCaptionModelManager.forContext(applicationContext) }
-                        val aiModelState by aiModelManager.state.collectAsState()
+                        val selectedAiModel = uiState.settings.aiCaptionModel
+                        val aiModelState by remember(aiModelManager, selectedAiModel) {
+                            aiModelManager.stateFor(selectedAiModel)
+                        }.collectAsState()
                         val coroutineScope = rememberCoroutineScope()
                         SettingsOverlay(
                             state = uiState,
@@ -247,8 +251,9 @@ class MainActivity : ComponentActivity() {
                             onRunDiagnostics = viewModel::runConnectionDiagnostics,
                             onClearFavorites = viewModel::clearFavoriteChannels,
                             aiCaptionModelState = aiModelState,
-                            onDownloadAiCaptionModel = { coroutineScope.launch { aiModelManager.downloadModels() } },
-                            onDeleteAiCaptionModel = { coroutineScope.launch { aiModelManager.deleteModels() } },
+                            onSelectAiCaptionModel = viewModel::setAiCaptionModel,
+                            onDownloadAiCaptionModel = { coroutineScope.launch { aiModelManager.downloadModels(selectedAiModel) } },
+                            onDeleteAiCaptionModel = { coroutineScope.launch { aiModelManager.deleteModels(selectedAiModel) } },
                             onOpenTailscaleLogin = viewModel::openTailscaleOverlay,
                             onOpenCustomizeRows = viewModel::openCustomizeRows,
                             onOpenHomeLauncherSettings = viewModel::openHomeLauncherSettings,

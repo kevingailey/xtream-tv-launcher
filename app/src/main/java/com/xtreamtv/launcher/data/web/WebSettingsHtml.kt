@@ -776,6 +776,10 @@ object WebSettingsHtml {
       <div class="pills" id="f-bufferProfile" data-setting-key="bufferProfile"></div>
     </div>
     <div class="field">
+      <label class="lbl">AI Caption Model</label>
+      <div class="pills" id="f-aiCaptionModel" data-setting-key="aiCaptionModel"></div>
+    </div>
+    <div class="field">
       <label class="lbl">Hero Preview Dwell Delay</label>
       <div class="pills" id="f-previewDwellMs" data-setting-key="previewDwellMs"></div>
     </div>
@@ -910,7 +914,7 @@ window.__INITIAL_STATE__ = $safeState;
   let draft = deepClone(appState.settings || {});
   const HANDLED_KEYS = new Set([
     "serverUrl", "username", "password", "tintColor", "streamFormat",
-    "catchUpFormat", "bufferProfile", "previewDwellMs", "mutePreview", "rowOrder",
+    "catchUpFormat", "bufferProfile", "aiCaptionModel", "previewDwellMs", "mutePreview", "rowOrder",
     "hiddenRowIds", "favoriteChannelIds", "demoMode",
     "autoStartTailscale", "bootToLastChannel", "travelWifiPriority"
   ]);
@@ -1226,6 +1230,7 @@ window.__INITIAL_STATE__ = $safeState;
     renderPills("f-streamFormat", "streamFormat");
     renderPills("f-catchUpFormat", "catchUpFormat");
     renderPills("f-bufferProfile", "bufferProfile");
+    renderPills("f-aiCaptionModel", "aiCaptionModel");
     renderPills("f-previewDwellMs", "previewDwellMs", v => Number(v));
     renderRows();
     renderFavorites();

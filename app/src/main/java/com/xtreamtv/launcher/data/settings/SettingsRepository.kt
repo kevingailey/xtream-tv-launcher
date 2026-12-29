@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
@@ -29,6 +30,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val STREAM_FORMAT = stringPreferencesKey("stream_format")
         val CATCHUP_FORMAT = stringPreferencesKey("catchup_format")
         val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
+        val AI_CAPTION_MODEL = stringPreferencesKey("ai_caption_model")
         val TINT_COLOR = stringPreferencesKey("tint_color")
         val PREVIEW_DWELL_MS = longPreferencesKey("preview_dwell_ms")
         val MUTE_PREVIEW = booleanPreferencesKey("mute_preview")
@@ -69,6 +71,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             streamFormat = enumOrDefault(prefs[Keys.STREAM_FORMAT], StreamFormat.HLS),
             catchUpFormat = enumOrDefault(prefs[Keys.CATCHUP_FORMAT], StreamFormat.MPEG_TS),
             bufferProfile = enumOrDefault(prefs[Keys.BUFFER_PROFILE], BufferProfile.FAST_ZAP),
+            aiCaptionModel = enumOrDefault(prefs[Keys.AI_CAPTION_MODEL], AiCaptionModel.KROKO_65M),
             tintColor = enumOrDefault(prefs[Keys.TINT_COLOR], AppTintColor.MAGENTA),
             previewDwellMs = prefs[Keys.PREVIEW_DWELL_MS] ?: 700L,
             mutePreview = prefs[Keys.MUTE_PREVIEW] ?: true,
@@ -97,6 +100,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.streamFormat != null) prefs[Keys.STREAM_FORMAT] = updated.streamFormat.name
             if (patch.catchUpFormat != null) prefs[Keys.CATCHUP_FORMAT] = updated.catchUpFormat.name
             if (patch.bufferProfile != null) prefs[Keys.BUFFER_PROFILE] = updated.bufferProfile.name
+            if (patch.aiCaptionModel != null) prefs[Keys.AI_CAPTION_MODEL] = updated.aiCaptionModel.name
             if (patch.tintColor != null) prefs[Keys.TINT_COLOR] = updated.tintColor.name
             if (patch.previewDwellMs != null) prefs[Keys.PREVIEW_DWELL_MS] = updated.previewDwellMs
             if (patch.mutePreview != null) prefs[Keys.MUTE_PREVIEW] = updated.mutePreview
@@ -127,6 +131,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateBufferProfile(profile: BufferProfile) {
         applyPatch(SettingsPatch(bufferProfile = profile))
+    }
+
+    suspend fun updateAiCaptionModel(model: AiCaptionModel) {
+        applyPatch(SettingsPatch(aiCaptionModel = model))
     }
 
     suspend fun updateAutoStartTailscale(enabled: Boolean) {

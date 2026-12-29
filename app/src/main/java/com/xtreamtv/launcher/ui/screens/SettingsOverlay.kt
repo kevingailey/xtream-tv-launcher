@@ -47,6 +47,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
+import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.StreamFormat
@@ -76,6 +77,7 @@ fun SettingsOverlay(
     onRunDiagnostics: () -> Unit,
     onClearFavorites: () -> Unit,
     aiCaptionModelState: ModelDownloadState = ModelDownloadState.NotDownloaded,
+    onSelectAiCaptionModel: (AiCaptionModel) -> Unit = {},
     onDownloadAiCaptionModel: () -> Unit = {},
     onDeleteAiCaptionModel: () -> Unit = {},
     onOpenTailscaleLogin: () -> Unit,
@@ -244,12 +246,19 @@ fun SettingsOverlay(
                     SettingsPill("Preview Unmuted", !state.settings.mutePreview) { onToggleMutePreview(false) }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("On-Device AI Captions (Zipformer-20M INT8 + Silero VAD)", color = TvColors.TextMuted, fontSize = 12.sp)
+                val selectedAiModel = state.settings.aiCaptionModel
+                Text("AI Caption Model (On-Device + Silero VAD)", color = TvColors.TextMuted, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AiCaptionModel.entries.forEach { model ->
+                        SettingsPill(model.label, selectedAiModel == model) { onSelectAiCaptionModel(model) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (aiCaptionModelState) {
                         is ModelDownloadState.NotDownloaded -> {
-                            SettingsBtn("Download AI CC Model (~42 MB)", primary = false, onClick = onDownloadAiCaptionModel)
+                            SettingsBtn("Download AI CC Model (~${selectedAiModel.approxSizeMb} MB)", primary = false, onClick = onDownloadAiCaptionModel)
                         }
                         is ModelDownloadState.Downloading -> {
                             SettingsPill("Downloading AI CC… ${aiCaptionModelState.progressPercent}%", true) {}
