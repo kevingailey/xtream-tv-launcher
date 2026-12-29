@@ -1,6 +1,10 @@
 package com.xtreamtv.launcher.data.web
 
+import com.xtreamtv.launcher.data.assistant.AssistantReply
+import com.xtreamtv.launcher.data.assistant.AssistantUiState
+import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
+import java.util.Base64
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.HomeRowConfig
 import com.xtreamtv.launcher.data.model.LauncherSettings
@@ -49,7 +53,9 @@ data class WebSettingsSnapshot(
     val wifiState: WifiUiState = WifiUiState(),
     val diagnostics: ConnectionDiagnosticsReport? = null,
     val liveCategories: List<MediaCategory> = emptyList(),
-    val liveChannels: List<WebChannelSummary> = emptyList()
+    val liveChannels: List<WebChannelSummary> = emptyList(),
+    val assistantState: AssistantUiState = AssistantUiState(),
+    val reminders: List<ShowReminder> = emptyList()
 )
 
 class LocalWebSettingsServer(
@@ -76,7 +82,31 @@ class LocalWebSettingsServer(
     ) -> Result<String> = { _, _, _, _, _ -> Result.failure(UnsupportedOperationException("Wi-Fi control unavailable")) },
     private val onRunDiagnostics: suspend () -> ConnectionDiagnosticsReport = {
         ConnectionDiagnosticsReport(summary = "Diagnostics unavailable")
-    }
+    },
+    private val onAssistantAsk: suspend (
+        text: String?,
+        audioBytes: ByteArray?,
+        filename: String,
+        mimeType: String,
+        speakOnTv: Boolean,
+        returnAudio: Boolean
+    ) -> AssistantReply = { _, _, _, _, _, _ ->
+        AssistantReply(transcript = "", reply = "Assistant unavailable", error = "Assistant unavailable")
+    },
+    private val onAssistantListModels: suspend () -> Result<List<String>> = {
+        Result.failure(UnsupportedOperationException("Model listing unavailable"))
+    },
+    private val onAssistantClear: () -> Unit = {},
+    private val onReminderAdd: (
+        streamId: String,
+        channelName: String,
+        showTitle: String,
+        startTimeMs: Long,
+        leadMinutes: Int
+    ) -> ShowReminder = { sid, ch, title, startMs, lead ->
+        ShowReminder(id = "mem", streamId = sid, channelName = ch, showTitle = title, startTimeMs = startMs, leadMinutes = lead)
+    },
+    private val onReminderDelete: (id: String) -> Boolean = { false }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
@@ -403,6 +433,139 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", diagnosticsToJson(report).toString())
                     }
 
+                    routeMethod == "GET" && path == "/api/assistant/status" -> {
+                        val snap = snapshotProvider()
+                        val body = buildJsonObject {
+                            put("assistant", assistantStateToJson(snap.assistantState))
+                            put("reminders", remindersToJsonArray(snap.reminders))
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/api/assistant/models" -> {
+                        onAssistantListModels().onSuccess { models ->
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("models", buildJsonArray { models.forEach { add(JsonPrimitive(it)) } })
+                            }.toString()
+                            writeJson(output, 200, "OK", body, headOnly = isHead)
+                        }.onFailure { err ->
+                            writeError(output, 502, "Bad Gateway", err.message ?: "Failed to fetch models")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/ask" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val text = parsedObj.stringOrNull("text")?.trim().orEmpty()
+                        val audioB64 = parsedObj.stringOrNull("audioBase64")?.trim().orEmpty()
+                        if (text.isBlank() && audioB64.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Provide either 'text' or 'audioBase64'")
+                            return
+                        }
+                        val audioBytes = if (audioB64.isNotBlank()) {
+                            try {
+                                Base64.getDecoder().decode(audioB64)
+                            } catch (_: Exception) {
+                                writeError(output, 400, "Bad Request", "Invalid base64 in 'audioBase64'")
+                                return
+                            }
+                        } else null
+                        val filename = parsedObj.stringOrNull("filename")?.ifBlank { "voice.wav" } ?: "voice.wav"
+                        val mimeType = parsedObj.stringOrNull("mimeType")?.ifBlank { "audio/wav" } ?: "audio/wav"
+                        val speakOnTv = (parsedObj["speakOnTv"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+                        val returnAudio = (parsedObj["returnAudio"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+                        val reply = onAssistantAsk(
+                            text.ifBlank { null },
+                            audioBytes,
+                            filename,
+                            mimeType,
+                            speakOnTv,
+                            returnAudio
+                        )
+                        val body = buildJsonObject {
+                            put("ok", reply.error == null)
+                            put("transcript", reply.transcript)
+                            put("reply", reply.reply)
+                            reply.error?.let { put("error", it) }
+                            put("actions", buildJsonArray {
+                                reply.actions.forEach { a ->
+                                    add(buildJsonObject {
+                                        put("tool", a.tool)
+                                        put("summary", a.summary)
+                                    })
+                                }
+                            })
+                            if (returnAudio && reply.audioMp3 != null) {
+                                put("audioBase64", Base64.getEncoder().encodeToString(reply.audioMp3))
+                                put("audioMimeType", "audio/mpeg")
+                            }
+                            put("reminders", remindersToJsonArray(snapshotProvider().reminders))
+                        }.toString()
+                        writeJson(output, if (reply.error == null) 200 else 502, if (reply.error == null) "OK" else "Bad Gateway", body)
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/clear" -> {
+                        onAssistantClear()
+                        writeJson(output, 200, "OK", buildJsonObject { put("ok", true) }.toString())
+                    }
+
+                    routeMethod == "GET" && path == "/api/reminders" -> {
+                        val body = buildJsonObject {
+                            put("reminders", remindersToJsonArray(snapshotProvider().reminders))
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/reminders" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val showTitle = parsedObj.stringOrNull("showTitle")?.trim().orEmpty()
+                        val channelName = parsedObj.stringOrNull("channelName")?.trim().orEmpty()
+                        val streamId = parsedObj.stringOrNull("streamId")?.trim().orEmpty()
+                        val startTimeMs = (parsedObj["startTimeMs"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+                        val leadMinutes = (parsedObj["leadMinutes"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 2
+                        if (showTitle.isBlank() || startTimeMs <= 0L) {
+                            writeError(output, 400, "Bad Request", "'showTitle' and positive 'startTimeMs' are required")
+                            return
+                        }
+                        val created = onReminderAdd(streamId, channelName.ifBlank { streamId }, showTitle, startTimeMs, leadMinutes)
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("reminder", reminderToJson(created))
+                            put("reminders", remindersToJsonArray(snapshotProvider().reminders))
+                        }.toString()
+                        writeJson(output, 200, "OK", body)
+                    }
+
+                    request.method == "POST" && path == "/api/reminders/delete" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val id = parsedObj.stringOrNull("id")?.trim().orEmpty()
+                        if (id.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Field 'id' is required")
+                            return
+                        }
+                        val removed = onReminderDelete(id)
+                        val body = buildJsonObject {
+                            put("ok", removed)
+                            put("reminders", remindersToJsonArray(snapshotProvider().reminders))
+                        }.toString()
+                        writeJson(output, if (removed) 200 else 404, if (removed) "OK" else "Not Found", body)
+                    }
+
                     routeMethod == "GET" && path == "/api/backup" -> {
                         val current = settingsStore.readCurrent()
                         val body = buildJsonObject {
@@ -575,6 +738,39 @@ class LocalWebSettingsServer(
         put("errorMessage", ts.errorMessage ?: "")
     }
 
+    private fun assistantStateToJson(state: AssistantUiState): JsonObject = buildJsonObject {
+        put("phase", state.phase.name)
+        put("lastTranscript", state.lastTranscript)
+        put("lastReply", state.lastReply)
+        put("errorMessage", state.errorMessage ?: "")
+        put("isLoadingModels", state.isLoadingModels)
+        put("availableModels", buildJsonArray { state.availableModels.forEach { add(JsonPrimitive(it)) } })
+        put("history", buildJsonArray {
+            state.history.forEach { turn ->
+                add(buildJsonObject {
+                    put("role", turn.role)
+                    put("text", turn.text)
+                    put("timestampMs", turn.timestampMs)
+                })
+            }
+        })
+    }
+
+    private fun reminderToJson(r: ShowReminder): JsonObject = buildJsonObject {
+        put("id", r.id)
+        put("streamId", r.streamId)
+        put("channelName", r.channelName)
+        put("showTitle", r.showTitle)
+        put("startTimeMs", r.startTimeMs)
+        put("leadMinutes", r.leadMinutes)
+        put("triggerTimeMs", r.triggerTimeMs)
+        put("fired", r.fired)
+    }
+
+    private fun remindersToJsonArray(list: List<ShowReminder>) = buildJsonArray {
+        list.forEach { add(reminderToJson(it)) }
+    }
+
     private fun readHttpRequest(input: BufferedInputStream, output: OutputStream): HttpRequest? {
         val headerBytes = ByteArrayOutputStream()
         var matched = 0
@@ -687,7 +883,7 @@ class LocalWebSettingsServer(
 
     companion object {
         private const val MAX_HEADER_BYTES = 16 * 1024
-        private const val MAX_BODY_BYTES = 256 * 1024
+        private const val MAX_BODY_BYTES = 8 * 1024 * 1024
         private const val MAX_CHANNEL_RESULTS = 250
 
         fun resolveLocalUrls(port: Int, tailscaleIp: String? = null): List<String> {

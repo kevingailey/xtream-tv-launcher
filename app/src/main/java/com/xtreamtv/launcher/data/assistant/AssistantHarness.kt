@@ -1,0 +1,541 @@
+package com.xtreamtv.launcher.data.assistant
+
+import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.LiveChannel
+import com.xtreamtv.launcher.data.web.RemoteNowPlaying
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class AssistantHarness(
+    private val client: OpenAiAssistantClient,
+    private val reminderStore: ShowReminderStore,
+    private val settingsProvider: () -> LauncherSettings,
+    private val channelsProvider: () -> List<LiveChannel>,
+    private val hydrateChannels: suspend (List<LiveChannel>) -> List<LiveChannel>,
+    private val nowPlayingProvider: () -> RemoteNowPlaying,
+    private val onTuneChannel: (LiveChannel) -> Unit,
+    private val onToggleAiCc: ((Boolean) -> Unit)? = null,
+    private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val historyLock = Any()
+    private val history = ArrayDeque<AssistantTurn>()
+
+    fun currentHistory(): List<AssistantTurn> = synchronized(historyLock) { history.toList() }
+
+    fun clearHistory() = synchronized(historyLock) { history.clear() }
+
+    suspend fun handleAudioTurn(
+        audioBytes: ByteArray,
+        filename: String = "voice.wav",
+        mimeType: String = "audio/wav",
+        synthesizeTts: Boolean = true
+    ): AssistantReply {
+        val settings = settingsProvider()
+        val sttResult = client.transcribeAudio(
+            baseUrl = settings.assistantBaseUrl,
+            apiKey = settings.assistantApiKey,
+            model = settings.assistantSttModel,
+            audioBytes = audioBytes,
+            filename = filename,
+            mimeType = mimeType
+        )
+        val transcript = sttResult.getOrElse { err ->
+            return AssistantReply(
+                transcript = "",
+                reply = "Sorry, speech transcription failed: ${err.message}",
+                error = err.message
+            )
+        }
+        if (transcript.isBlank()) {
+            return AssistantReply(
+                transcript = "",
+                reply = "I didn't catch that. Try speaking again.",
+                error = "Empty transcript"
+            )
+        }
+        return handleTextTurn(transcript, synthesizeTts = synthesizeTts)
+    }
+
+    suspend fun handleTextTurn(
+        userText: String,
+        synthesizeTts: Boolean = true
+    ): AssistantReply {
+        val cleanInput = userText.trim()
+        if (cleanInput.isBlank()) {
+            return AssistantReply(transcript = "", reply = "Please ask a question or give a command.", error = "Blank input")
+        }
+
+        val settings = settingsProvider()
+        val baseUrl = settings.assistantBaseUrl
+        val apiKey = settings.assistantApiKey
+        val chatModel = settings.assistantChatModel
+        val nowMs = nowMsProvider()
+        val nowPlaying = nowPlayingProvider()
+
+        val conversation = mutableListOf<JsonObject>()
+        conversation.add(
+            buildJsonObject {
+                put("role", "system")
+                put("content", buildSystemPrompt(nowMs, nowPlaying))
+            }
+        )
+        synchronized(historyLock) {
+            history.takeLast(MAX_HISTORY_TURNS).forEach { turn ->
+                conversation.add(
+                    buildJsonObject {
+                        put("role", turn.role)
+                        put("content", turn.text)
+                    }
+                )
+            }
+        }
+        conversation.add(
+            buildJsonObject {
+                put("role", "user")
+                put("content", cleanInput)
+            }
+        )
+
+        val tools = buildToolsSchema()
+        val actions = mutableListOf<AssistantActionResult>()
+        var finalReply: String? = null
+
+        for (round in 0 until MAX_TOOL_ROUNDS) {
+            val result = client.chatCompletion(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                model = chatModel,
+                messages = JsonArray(conversation),
+                tools = tools
+            )
+            val choice = result.getOrElse { err ->
+                return AssistantReply(
+                    transcript = cleanInput,
+                    reply = "Sorry, I couldn't reach the assistant API: ${err.message}",
+                    actions = actions,
+                    error = err.message
+                )
+            }
+
+            if (choice.toolCalls.isEmpty()) {
+                finalReply = choice.content?.trim().orEmpty().ifBlank { "Done." }
+                break
+            }
+
+            conversation.add(choice.rawMessage)
+            for (tc in choice.toolCalls) {
+                val (toolOutput, actionSummary) = executeTool(tc)
+                if (actionSummary != null) {
+                    actions.add(AssistantActionResult(tool = tc.name, summary = actionSummary))
+                }
+                conversation.add(
+                    buildJsonObject {
+                        put("role", "tool")
+                        put("tool_call_id", tc.id)
+                        put("content", toolOutput)
+                    }
+                )
+            }
+        }
+
+        val replyText = finalReply ?: actions.lastOrNull()?.summary ?: "Done."
+
+        synchronized(historyLock) {
+            history.addLast(AssistantTurn("user", cleanInput, nowMs))
+            history.addLast(AssistantTurn("assistant", replyText, nowMsProvider()))
+            while (history.size > MAX_HISTORY_TURNS) {
+                history.removeFirst()
+            }
+        }
+
+        val audioMp3 = if (synthesizeTts && settings.assistantTtsModel.isNotBlank()) {
+            client.synthesizeSpeech(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                model = settings.assistantTtsModel,
+                voice = settings.assistantTtsVoice,
+                text = replyText
+            ).getOrNull()
+        } else {
+            null
+        }
+
+        return AssistantReply(
+            transcript = cleanInput,
+            reply = replyText,
+            actions = actions,
+            audioMp3 = audioMp3
+        )
+    }
+
+    private suspend fun executeTool(call: ChatToolCall): Pair<String, String?> {
+        val args = runCatching { json.parseToJsonElement(call.argumentsJson).jsonObject }
+            .getOrElse { buildJsonObject {} }
+        return when (call.name) {
+            "change_channel" -> {
+                val query = args.str("query")
+                val match = findBestChannel(channelsProvider(), query)
+                if (match == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "No channel found matching '$query'")
+                    }.toString() to null
+                } else {
+                    onTuneChannel(match)
+                    val summary = "Switched to ${match.name}"
+                    buildJsonObject {
+                        put("ok", true)
+                        put("streamId", match.streamId)
+                        put("number", match.number)
+                        put("channelName", match.name)
+                        put("currentProgram", match.currentProgram?.title ?: "")
+                    }.toString() to summary
+                }
+            }
+
+            "search_guide" -> {
+                val query = args.str("query")
+                val hoursAhead = (args.int("hours_ahead") ?: 24).coerceIn(1, 168)
+                val nowMs = nowMsProvider()
+                val horizonMs = nowMs + hoursAhead * 3_600_000L
+                val allChannels = channelsProvider()
+                val candidates = pickGuideCandidates(allChannels, query)
+                val needHydration = candidates.filter { it.guidePrograms.isEmpty() }.take(12)
+                val hydratedMap = if (needHydration.isNotEmpty()) {
+                    hydrateChannels(needHydration).associateBy { it.streamId }
+                } else {
+                    emptyMap()
+                }
+                val mergedChannels = allChannels.map { hydratedMap[it.streamId] ?: it }
+                val qLower = query.trim().lowercase()
+                val hits = mutableListOf<JsonObject>()
+                for (ch in mergedChannels) {
+                    val chMatch = qLower.isNotBlank() && (
+                        ch.name.lowercase().contains(qLower) || ch.number == qLower
+                    )
+                    val programs = if (ch.guidePrograms.isNotEmpty()) {
+                        ch.guidePrograms
+                    } else {
+                        listOfNotNull(ch.currentProgram, ch.nextProgram)
+                    }
+                    for (prog in programs) {
+                        if (prog.endTimeMs > 0L && prog.endTimeMs < nowMs) continue
+                        if (prog.startTimeMs > horizonMs) continue
+                        val progMatch = qLower.isBlank() ||
+                            prog.title.lowercase().contains(qLower) ||
+                            prog.description.lowercase().contains(qLower)
+                        if (chMatch || progMatch) {
+                            val minsUntil = ((prog.startTimeMs - nowMs) / 60_000L).coerceAtLeast(0L)
+                            hits.add(
+                                buildJsonObject {
+                                    put("streamId", ch.streamId)
+                                    put("channelName", ch.name)
+                                    put("channelNumber", ch.number)
+                                    put("title", prog.title)
+                                    put("description", prog.description.take(120))
+                                    put("startTimeMs", prog.startTimeMs)
+                                    put("startTimeLocal", formatLocalTime(prog.startTimeMs))
+                                    put("isLiveNow", prog.isLiveAt(nowMs))
+                                    put("minutesUntilStart", minsUntil)
+                                }
+                            )
+                        }
+                    }
+                }
+                val sorted = hits
+                    .sortedBy { it["startTimeMs"]?.jsonPrimitive?.longOrNull ?: Long.MAX_VALUE }
+                    .take(15)
+                buildJsonObject {
+                    put("ok", true)
+                    put("query", query)
+                    put("count", sorted.size)
+                    put("results", JsonArray(sorted))
+                }.toString() to if (sorted.isNotEmpty()) "Found ${sorted.size} guide results for '$query'" else null
+            }
+
+            "set_reminder" -> {
+                val channelQuery = args.str("channel_query")
+                var showTitle = args.str("show_title")
+                var startTimeMs = args.long("start_time_ms") ?: 0L
+                val leadMinutes = (args.int("lead_minutes") ?: 2).coerceIn(0, 60)
+                val nowMs = nowMsProvider()
+
+                var channel = if (channelQuery.isNotBlank()) findBestChannel(channelsProvider(), channelQuery) else null
+                if (startTimeMs <= 0L) {
+                    val searchTargets = if (channel != null) listOf(channel) else pickGuideCandidates(channelsProvider(), showTitle)
+                    val needHydration = searchTargets.filter { it.guidePrograms.isEmpty() }.take(8)
+                    val hydratedMap = if (needHydration.isNotEmpty()) {
+                        hydrateChannels(needHydration).associateBy { it.streamId }
+                    } else {
+                        emptyMap()
+                    }
+                    val resolvedList = searchTargets.map { hydratedMap[it.streamId] ?: it }
+                    val qLower = showTitle.trim().lowercase()
+                    var foundCh: LiveChannel? = null
+                    var foundStart = 0L
+                    var foundTitle = ""
+                    outer@ for (ch in resolvedList) {
+                        val progs = (if (ch.guidePrograms.isNotEmpty()) ch.guidePrograms else listOfNotNull(ch.currentProgram, ch.nextProgram))
+                            .sortedBy { it.startTimeMs }
+                        for (prog in progs) {
+                            if (prog.startTimeMs <= nowMs) continue
+                            if (qLower.isBlank() || prog.title.lowercase().contains(qLower) || prog.description.lowercase().contains(qLower)) {
+                                foundCh = ch
+                                foundStart = prog.startTimeMs
+                                foundTitle = prog.title
+                                break@outer
+                            }
+                        }
+                    }
+                    if (foundCh != null && foundStart > 0L) {
+                        channel = foundCh
+                        startTimeMs = foundStart
+                        showTitle = foundTitle
+                    }
+                }
+
+                if (startTimeMs <= 0L) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Could not find an upcoming start time for '$showTitle' on '$channelQuery'.")
+                    }.toString() to null
+                } else {
+                    val saved = reminderStore.addReminder(
+                        streamId = channel?.streamId ?: "",
+                        channelName = channel?.name ?: channelQuery.ifBlank { "Live TV" },
+                        showTitle = showTitle.ifBlank { "Upcoming Show" },
+                        startTimeMs = startTimeMs,
+                        leadMinutes = leadMinutes
+                    )
+                    val whenText = formatLocalTime(saved.startTimeMs)
+                    val summary = "Reminder set for ${saved.showTitle} on ${saved.channelName} ($whenText)"
+                    buildJsonObject {
+                        put("ok", true)
+                        put("id", saved.id)
+                        put("channelName", saved.channelName)
+                        put("showTitle", saved.showTitle)
+                        put("startTimeMs", saved.startTimeMs)
+                        put("startTimeLocal", whenText)
+                        put("leadMinutes", saved.leadMinutes)
+                    }.toString() to summary
+                }
+            }
+
+            "list_reminders" -> {
+                val active = reminderStore.listActive(nowMsProvider())
+                buildJsonObject {
+                    put("ok", true)
+                    put("count", active.size)
+                    put("reminders", buildJsonArray {
+                        active.forEach { r ->
+                            add(buildJsonObject {
+                                put("id", r.id)
+                                put("streamId", r.streamId)
+                                put("channelName", r.channelName)
+                                put("showTitle", r.showTitle)
+                                put("startTimeMs", r.startTimeMs)
+                                put("startTimeLocal", formatLocalTime(r.startTimeMs))
+                                put("leadMinutes", r.leadMinutes)
+                                put("fired", r.fired)
+                            })
+                        }
+                    })
+                }.toString() to null
+            }
+
+            "cancel_reminder" -> {
+                val id = args.str("reminder_id")
+                val title = args.str("show_title")
+                val removed = reminderStore.removeMatching(id = id, showTitle = title)
+                if (removed == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "No matching reminder found.")
+                    }.toString() to null
+                } else {
+                    val summary = "Cancelled reminder for ${removed.showTitle}"
+                    buildJsonObject {
+                        put("ok", true)
+                        put("id", removed.id)
+                        put("showTitle", removed.showTitle)
+                    }.toString() to summary
+                }
+            }
+
+            "toggle_ai_cc" -> {
+                val enabled = args["enabled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+                onToggleAiCc?.invoke(enabled)
+                val summary = if (enabled) "Turned AI captions on" else "Turned AI captions off"
+                buildJsonObject {
+                    put("ok", onToggleAiCc != null)
+                    put("aiCcEnabled", enabled)
+                }.toString() to if (onToggleAiCc != null) summary else null
+            }
+
+            else -> buildJsonObject {
+                put("ok", false)
+                put("error", "Unknown tool '${call.name}'")
+            }.toString() to null
+        }
+    }
+
+    private fun findBestChannel(channels: List<LiveChannel>, query: String): LiveChannel? {
+        val q = query.trim().lowercase()
+        if (q.isBlank() || channels.isEmpty()) return null
+        return channels.firstOrNull { it.number.equals(q, ignoreCase = true) }
+            ?: channels.firstOrNull { it.name.equals(q, ignoreCase = true) }
+            ?: channels.firstOrNull { it.name.lowercase().startsWith(q) }
+            ?: channels.firstOrNull { it.name.lowercase().contains(q) }
+            ?: channels.firstOrNull { it.currentProgram?.title?.lowercase()?.contains(q) == true }
+    }
+
+    private fun pickGuideCandidates(channels: List<LiveChannel>, query: String): List<LiveChannel> {
+        val q = query.trim().lowercase()
+        if (q.isBlank()) return channels.take(12)
+        val matched = channels.filter { ch ->
+            ch.name.lowercase().contains(q) ||
+                ch.number == q ||
+                ch.currentProgram?.title?.lowercase()?.contains(q) == true ||
+                ch.nextProgram?.title?.lowercase()?.contains(q) == true ||
+                ch.guidePrograms.any { it.title.lowercase().contains(q) }
+        }
+        return (matched + channels.filterNot { it in matched }).take(15)
+    }
+
+    private fun buildSystemPrompt(nowMs: Long, nowPlaying: RemoteNowPlaying): String {
+        val nowStr = SimpleDateFormat("EEE, MMM d, yyyy h:mm a", Locale.getDefault()).format(Date(nowMs))
+        val playingLine = if (nowPlaying.isPlaying) {
+            "Currently playing: ${nowPlaying.title} (${nowPlaying.subtitle})."
+        } else {
+            "Current screen: ${nowPlaying.screen}."
+        }
+        return """
+            You are a concise, helpful living-room TV voice assistant inside an Android TV IPTV launcher.
+            Current local date/time: $nowStr (epochMs=$nowMs).
+            $playingLine
+            Use the provided tools to change channels, search the live TV guide for upcoming showtimes, set/list/cancel show reminders, or toggle AI closed captions.
+            Keep replies short (1-2 sentences) so they read and speak naturally on a TV.
+        """.trimIndent()
+    }
+
+    private fun buildToolsSchema(): JsonArray = buildJsonArray {
+        add(toolDef(
+            name = "change_channel",
+            description = "Tune live TV to a channel by name or channel number.",
+            properties = buildJsonObject {
+                put("query", propString("Channel name or number, e.g. 'CNN', 'ESPN', or '200'"))
+            },
+            required = listOf("query")
+        ))
+        add(toolDef(
+            name = "search_guide",
+            description = "Search the TV guide for current and upcoming show times by show or channel name.",
+            properties = buildJsonObject {
+                put("query", propString("Show title, keyword, or channel name"))
+                put("hours_ahead", propInt("How many hours ahead to search (default 24, max 168)"))
+            },
+            required = listOf("query")
+        ))
+        add(toolDef(
+            name = "set_reminder",
+            description = "Schedule a TV reminder before an upcoming show starts. If start_time_ms is omitted or 0, look up the next matching airing from the guide.",
+            properties = buildJsonObject {
+                put("channel_query", propString("Channel name or number"))
+                put("show_title", propString("Show title to remind about"))
+                put("start_time_ms", propInt("Optional start timestamp in epoch milliseconds"))
+                put("lead_minutes", propInt("Minutes before start time to alert (default 2)"))
+            },
+            required = listOf("show_title")
+        ))
+        add(toolDef(
+            name = "list_reminders",
+            description = "List all scheduled upcoming TV show reminders.",
+            properties = buildJsonObject {},
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "cancel_reminder",
+            description = "Cancel a scheduled TV show reminder by ID or show title.",
+            properties = buildJsonObject {
+                put("reminder_id", propString("Reminder ID"))
+                put("show_title", propString("Show title keyword"))
+            },
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "toggle_ai_cc",
+            description = "Turn on-device AI closed captions on or off.",
+            properties = buildJsonObject {
+                put("enabled", buildJsonObject {
+                    put("type", "boolean")
+                    put("description", "true to enable AI captions, false to disable")
+                })
+            },
+            required = listOf("enabled")
+        ))
+    }
+
+    private fun toolDef(
+        name: String,
+        description: String,
+        properties: JsonObject,
+        required: List<String>
+    ): JsonObject = buildJsonObject {
+        put("type", "function")
+        put("function", buildJsonObject {
+            put("name", name)
+            put("description", description)
+            put("parameters", buildJsonObject {
+                put("type", "object")
+                put("properties", properties)
+                if (required.isNotEmpty()) {
+                    put("required", buildJsonArray {
+                        required.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                }
+            })
+        })
+    }
+
+    private fun propString(desc: String): JsonObject = buildJsonObject {
+        put("type", "string")
+        put("description", desc)
+    }
+
+    private fun propInt(desc: String): JsonObject = buildJsonObject {
+        put("type", "integer")
+        put("description", desc)
+    }
+
+    private fun JsonObject.str(key: String): String =
+        runCatching { this[key]?.jsonPrimitive?.contentOrNull }.getOrNull().orEmpty()
+
+    private fun JsonObject.int(key: String): Int? =
+        runCatching { this[key]?.jsonPrimitive?.intOrNull }.getOrNull()
+
+    private fun JsonObject.long(key: String): Long? =
+        runCatching { this[key]?.jsonPrimitive?.longOrNull }.getOrNull()
+
+    companion object {
+        private const val MAX_HISTORY_TURNS = 8
+        private const val MAX_TOOL_ROUNDS = 4
+
+        fun formatLocalTime(epochMs: Long): String {
+            if (epochMs <= 0L) return "Unknown time"
+            return SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(Date(epochMs))
+        }
+    }
+}

@@ -30,6 +30,7 @@ import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import kotlinx.coroutines.launch
 import com.xtreamtv.launcher.ui.LauncherViewModel
 import com.xtreamtv.launcher.ui.RemoteUiEvent
+import com.xtreamtv.launcher.ui.components.ReminderAlertBanner
 import com.xtreamtv.launcher.ui.screens.CaptivePortalOverlay
 import com.xtreamtv.launcher.ui.screens.CatchUpOverlay
 import com.xtreamtv.launcher.ui.screens.CustomizeRowsOverlay
@@ -38,6 +39,7 @@ import com.xtreamtv.launcher.ui.screens.LauncherHomeScreen
 import com.xtreamtv.launcher.ui.screens.MediaDetailsOverlay
 import com.xtreamtv.launcher.ui.screens.SettingsOverlay
 import com.xtreamtv.launcher.ui.screens.TailscaleOverlay
+import com.xtreamtv.launcher.ui.screens.VoiceAssistantOverlay
 import com.xtreamtv.launcher.ui.screens.WifiOverlay
 import com.xtreamtv.launcher.ui.theme.XtreamTvLauncherTheme
 
@@ -143,6 +145,7 @@ class MainActivity : ComponentActivity() {
                         onHistoryClick = viewModel::resumeHistoryItem,
                         onAppFocused = viewModel::onAppFocused,
                         onAppClick = viewModel::launchApp,
+                        onOpenAssistant = viewModel::openAssistantOverlay,
                         onOpenWifi = viewModel::openWifiOverlay,
                         onOpenTailscale = viewModel::openTailscaleOverlay,
                         onOpenCustomizeRows = viewModel::openCustomizeRows,
@@ -266,6 +269,8 @@ class MainActivity : ComponentActivity() {
                             onClearTravelWifiPriority = viewModel::clearTravelWifiPriority,
                             onRunDiagnostics = viewModel::runConnectionDiagnostics,
                             onClearFavorites = viewModel::clearFavoriteChannels,
+                            onSaveAssistantSettings = viewModel::saveAssistantSettings,
+                            onFetchAssistantModels = viewModel::fetchAssistantModels,
                             aiCaptionModelState = aiModelState,
                             onSelectAiCaptionModel = viewModel::setAiCaptionModel,
                             onTogglePreloadAiCaptionEngine = viewModel::setPreloadAiCaptionEngine,
@@ -277,9 +282,39 @@ class MainActivity : ComponentActivity() {
                             onClose = viewModel::closeSettings
                         )
                     }
+
+                    if (uiState.isAssistantOverlayOpen) {
+                        VoiceAssistantOverlay(
+                            assistantState = uiState.assistantState,
+                            reminders = uiState.showReminders,
+                            onToggleListening = viewModel::toggleVoiceListening,
+                            onAskText = { txt -> viewModel.askAssistantText(txt, speakOnTv = true) },
+                            onClearHistory = viewModel::clearAssistantHistory,
+                            onDeleteReminder = { id -> viewModel.deleteShowReminder(id) },
+                            onClose = viewModel::closeAssistantOverlay
+                        )
+                    }
+
+                    uiState.activeReminderAlert?.let { alert ->
+                        ReminderAlertBanner(
+                            reminder = alert,
+                            onTuneNow = { viewModel.tuneReminderChannel(alert) },
+                            onDismiss = viewModel::dismissReminderAlert
+                        )
+                    }
                 }
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            (event.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || event.keyCode == KeyEvent.KEYCODE_ASSIST)
+        ) {
+            viewModel.openAssistantOverlay()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onTrimMemory(level: Int) {

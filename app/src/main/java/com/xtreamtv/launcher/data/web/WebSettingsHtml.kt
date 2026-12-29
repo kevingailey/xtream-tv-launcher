@@ -552,7 +552,56 @@ object WebSettingsHtml {
     <button type="button" class="tab-btn" id="tabBtnRemote" role="tab">Remote</button>
     <button type="button" class="tab-btn" id="tabBtnChannels" role="tab">Channels</button>
     <button type="button" class="tab-btn" id="tabBtnNetwork" role="tab">Network</button>
+    <button type="button" class="tab-btn" id="tabBtnAssistant" role="tab">Assistant</button>
   </nav>
+
+  <div id="panel-assistant" style="display:none">
+    <section class="card">
+      <h2>Voice Assistant</h2>
+      <p class="hint">Ask in plain English to change channels, search upcoming guide showtimes, or set show reminders.</p>
+      <div class="input-group" style="margin-bottom:10px">
+        <input type="text" id="asstTextInput" placeholder="e.g. Switch to CNN or What's on ESPN tonight?">
+        <button type="button" class="primary small" id="btnAsstAsk">Ask</button>
+      </div>
+      <div class="btn-row" style="margin-top:0;margin-bottom:10px">
+        <button type="button" class="small" id="btnAsstMic">Hold / Tap to Speak</button>
+        <button type="button" class="small" id="btnAsstClear">Clear Chat</button>
+        <span class="list-meta" id="asstStatus" style="align-self:center">Ready</span>
+      </div>
+      <div class="btn-row" style="margin-top:0;margin-bottom:10px;gap:14px">
+        <label class="list-meta" style="display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="asstSpeakTv" checked> Speak on TV
+        </label>
+        <label class="list-meta" style="display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="asstPlayHere"> Play reply here
+        </label>
+      </div>
+      <div class="pills" style="margin-bottom:10px">
+        <button type="button" class="pill" data-asst-prompt="Switch to CNN">Switch to CNN</button>
+        <button type="button" class="pill" data-asst-prompt="What's on ESPN tonight?">What's on ESPN tonight?</button>
+        <button type="button" class="pill" data-asst-prompt="List my reminders">List my reminders</button>
+      </div>
+      <div id="asstChatLog" style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto"></div>
+    </section>
+
+    <section class="card">
+      <h2>Show Reminders</h2>
+      <p class="hint">Get an on-TV alert (and optional spoken reminder) right before a show starts.</p>
+      <div id="asstRemindersList" style="margin-bottom:12px"></div>
+      <div class="field" style="border-top:1px solid var(--border);padding-top:12px">
+        <label class="lbl">Add Reminder Manually</label>
+        <div class="row2" style="margin-bottom:8px">
+          <input type="text" id="remShowTitle" placeholder="Show title">
+          <input type="text" id="remChannelName" placeholder="Channel name (e.g. CNN)">
+        </div>
+        <div class="row2" style="margin-bottom:8px">
+          <input type="number" id="remMinutesFromNow" min="1" max="10080" value="5" placeholder="Starts in (min)">
+          <input type="number" id="remLeadMinutes" min="0" max="60" value="1" placeholder="Alert lead (min)">
+        </div>
+        <button type="button" class="primary small" id="btnAddReminder">Add Reminder</button>
+      </div>
+    </section>
+  </div>
 
   <div id="panel-remote" style="display:none">
     <section class="card np-card">
@@ -621,6 +670,7 @@ object WebSettingsHtml {
         <button type="button" data-remote-action="wifi">Wi-Fi</button>
         <button type="button" data-remote-action="settings">Settings</button>
         <button type="button" data-remote-action="tailscale">Tailscale</button>
+        <button type="button" data-remote-action="assistant">Assistant</button>
       </div>
     </section>
 
@@ -901,6 +951,48 @@ object WebSettingsHtml {
     </div>
   </section>
 
+  <section class="card" id="card-assistant-settings">
+    <h2>Voice Assistant (OpenAI API)</h2>
+    <p class="hint">Connect any OpenAI-compatible API for conversation, Speech-to-Text (STT), and Text-to-Speech (TTS).</p>
+    <div class="field">
+      <label class="lbl" for="f-assistantBaseUrl">API Base URL</label>
+      <input id="f-assistantBaseUrl" data-setting-key="assistantBaseUrl" type="url" placeholder="https://api.openai.com/v1" autocomplete="off">
+    </div>
+    <div class="field">
+      <label class="lbl" for="f-assistantApiKey">API Key</label>
+      <div class="input-group">
+        <input id="f-assistantApiKey" data-setting-key="assistantApiKey" type="password" placeholder="Optional for local servers" autocomplete="off">
+        <button type="button" class="small" id="btnToggleAsstKey">Show</button>
+      </div>
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label class="lbl" for="f-assistantChatModel">Conversation Model</label>
+        <input id="f-assistantChatModel" data-setting-key="assistantChatModel" type="text" placeholder="gpt-4o-mini" autocomplete="off">
+      </div>
+      <div class="field">
+        <label class="lbl" for="f-assistantSttModel">STT Model</label>
+        <input id="f-assistantSttModel" data-setting-key="assistantSttModel" type="text" placeholder="whisper-1" autocomplete="off">
+      </div>
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label class="lbl" for="f-assistantTtsModel">TTS Model</label>
+        <input id="f-assistantTtsModel" data-setting-key="assistantTtsModel" type="text" placeholder="tts-1" autocomplete="off">
+      </div>
+      <div class="field">
+        <label class="lbl" for="f-assistantTtsVoice">TTS Voice</label>
+        <input id="f-assistantTtsVoice" data-setting-key="assistantTtsVoice" type="text" placeholder="alloy" autocomplete="off">
+      </div>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="primary small" id="btnSaveAssistant">Save Assistant</button>
+      <button type="button" class="small" id="btnFetchAsstModels">Fetch Models</button>
+    </div>
+    <div id="asstModelChips" class="chips" style="margin-top:8px"></div>
+    <div id="asstSettingsMsg"></div>
+  </section>
+
   <section class="card" id="card-backup">
     <h2>Backup &amp; Restore</h2>
     <p class="hint">Export all settings to JSON or restore them onto a fresh travel stick.</p>
@@ -941,7 +1033,9 @@ window.__INITIAL_STATE__ = $safeState;
     "serverUrl", "username", "password", "tintColor", "sidebarName", "sidebarIcon", "streamFormat",
     "catchUpFormat", "bufferProfile", "aiCaptionModel", "preloadAiCaptionEngine", "previewDwellMs", "mutePreview", "rowOrder",
     "hiddenRowIds", "favoriteChannelIds", "demoMode",
-    "autoStartTailscale", "bootToLastChannel", "travelWifiPriority"
+    "autoStartTailscale", "bootToLastChannel", "travelWifiPriority",
+    "assistantBaseUrl", "assistantApiKey", "assistantChatModel",
+    "assistantSttModel", "assistantTtsModel", "assistantTtsVoice"
   ]);
 
   const TINT_GLOW = {
@@ -1253,6 +1347,12 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-demoMode").checked = Boolean(draft.demoMode);
     document.getElementById("f-autoStartTailscale").checked = Boolean(draft.autoStartTailscale);
     document.getElementById("f-bootToLastChannel").checked = Boolean(draft.bootToLastChannel);
+    document.getElementById("f-assistantBaseUrl").value = draft.assistantBaseUrl || "";
+    document.getElementById("f-assistantApiKey").value = draft.assistantApiKey || "";
+    document.getElementById("f-assistantChatModel").value = draft.assistantChatModel || "";
+    document.getElementById("f-assistantSttModel").value = draft.assistantSttModel || "";
+    document.getElementById("f-assistantTtsModel").value = draft.assistantTtsModel || "";
+    document.getElementById("f-assistantTtsVoice").value = draft.assistantTtsVoice || "";
     renderPills("f-tintColor", "tintColor");
     renderPills("f-sidebarIcon", "sidebarIcon");
     renderPills("f-streamFormat", "streamFormat");
@@ -1426,6 +1526,12 @@ window.__INITIAL_STATE__ = $safeState;
     draft.demoMode = document.getElementById("f-demoMode").checked;
     draft.autoStartTailscale = document.getElementById("f-autoStartTailscale").checked;
     draft.bootToLastChannel = document.getElementById("f-bootToLastChannel").checked;
+    draft.assistantBaseUrl = document.getElementById("f-assistantBaseUrl").value;
+    draft.assistantApiKey = document.getElementById("f-assistantApiKey").value;
+    draft.assistantChatModel = document.getElementById("f-assistantChatModel").value;
+    draft.assistantSttModel = document.getElementById("f-assistantSttModel").value;
+    draft.assistantTtsModel = document.getElementById("f-assistantTtsModel").value;
+    draft.assistantTtsVoice = document.getElementById("f-assistantTtsVoice").value;
     patchSettings(draft);
   };
 
@@ -1485,7 +1591,7 @@ window.__INITIAL_STATE__ = $safeState;
   };
 
   // --- Multi-Tab Control Center (Settings | Remote | Channels | Network) ---
-  const VALID_TABS = new Set(["settings", "remote", "channels", "network"]);
+  const VALID_TABS = new Set(["settings", "remote", "channels", "network", "assistant"]);
   const initHash = (location.hash || "").replace("#", "");
   let activeTab = VALID_TABS.has(initHash) ? initHash : "settings";
   let statusPollTimer = null;
@@ -1835,7 +1941,7 @@ window.__INITIAL_STATE__ = $safeState;
 
   function switchTab(tab) {
     activeTab = VALID_TABS.has(tab) ? tab : "settings";
-    ["settings", "remote", "channels", "network"].forEach(name => {
+    ["settings", "remote", "channels", "network", "assistant"].forEach(name => {
       const panel = document.getElementById("panel-" + name);
       const btn = document.getElementById("tabBtn" + name.charAt(0).toUpperCase() + name.slice(1));
       if (panel) panel.style.display = (activeTab === name) ? "block" : "none";
@@ -1852,6 +1958,9 @@ window.__INITIAL_STATE__ = $safeState;
     } else if (activeTab === "network") {
       refreshWifiPanel();
       if (appState.diagnostics) renderDiagnostics(appState.diagnostics);
+    } else if (activeTab === "assistant") {
+      refreshAssistantPanel();
+      statusPollTimer = setInterval(refreshAssistantPanel, 4000);
     }
   }
 
@@ -1877,6 +1986,235 @@ window.__INITIAL_STATE__ = $safeState;
   document.getElementById("tabBtnRemote").onclick = () => switchTab("remote");
   document.getElementById("tabBtnChannels").onclick = () => switchTab("channels");
   document.getElementById("tabBtnNetwork").onclick = () => switchTab("network");
+  document.getElementById("tabBtnAssistant").onclick = () => switchTab("assistant");
+
+  document.getElementById("btnToggleAsstKey").onclick = () => {
+    const el = document.getElementById("f-assistantApiKey");
+    const btn = document.getElementById("btnToggleAsstKey");
+    if (el.type === "password") { el.type = "text"; btn.textContent = "Hide"; }
+    else { el.type = "password"; btn.textContent = "Show"; }
+  };
+
+  document.getElementById("btnSaveAssistant").onclick = () => {
+    patchSettings({
+      assistantBaseUrl: document.getElementById("f-assistantBaseUrl").value,
+      assistantApiKey: document.getElementById("f-assistantApiKey").value,
+      assistantChatModel: document.getElementById("f-assistantChatModel").value,
+      assistantSttModel: document.getElementById("f-assistantSttModel").value,
+      assistantTtsModel: document.getElementById("f-assistantTtsModel").value,
+      assistantTtsVoice: document.getElementById("f-assistantTtsVoice").value
+    });
+  };
+
+  document.getElementById("btnFetchAsstModels").onclick = async () => {
+    const msg = document.getElementById("asstSettingsMsg");
+    const chips = document.getElementById("asstModelChips");
+    msg.innerHTML = '<div class="msg">Fetching models…</div>';
+    chips.innerHTML = "";
+    try {
+      await patchSettings({
+        assistantBaseUrl: document.getElementById("f-assistantBaseUrl").value,
+        assistantApiKey: document.getElementById("f-assistantApiKey").value
+      });
+      const res = await fetch("/api/assistant/models");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      const models = data.models || [];
+      msg.innerHTML = '<div class="msg ok">Loaded ' + models.length + ' model(s). Tap to assign:</div>';
+      models.slice(0, 24).forEach(m => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "chip";
+        b.textContent = m;
+        b.onclick = () => {
+          const lower = m.toLowerCase();
+          if (lower.includes("whisper") || lower.includes("stt") || lower.includes("transcrib")) {
+            document.getElementById("f-assistantSttModel").value = m;
+          } else if (lower.includes("tts") || lower.includes("speech") || lower.includes("kokoro")) {
+            document.getElementById("f-assistantTtsModel").value = m;
+          } else {
+            document.getElementById("f-assistantChatModel").value = m;
+          }
+          setToast("Assigned " + m + " — tap Save Assistant", "ok");
+        };
+        chips.appendChild(b);
+      });
+    } catch (err) {
+      msg.innerHTML = "";
+      const d = document.createElement("div");
+      d.className = "msg err";
+      d.textContent = err.message;
+      msg.appendChild(d);
+    }
+  };
+
+  let mediaRec = null;
+  let mediaChunks = [];
+
+  function renderAssistantHistory(history) {
+    const log = document.getElementById("asstChatLog");
+    if (!log) return;
+    log.innerHTML = "";
+    if (!history || !history.length) {
+      log.innerHTML = '<div class="list-meta">No conversation yet.</div>';
+      return;
+    }
+    history.forEach(t => {
+      const div = document.createElement("div");
+      div.className = "list-item";
+      const role = t.role === "user" ? "You" : "Assistant";
+      div.innerHTML = '<div><div class="list-title">' + role + '</div><div class="list-meta"></div></div>';
+      div.querySelector(".list-meta").textContent = t.text;
+      log.appendChild(div);
+    });
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function renderRemindersList(list) {
+    const box = document.getElementById("asstRemindersList");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!list || !list.length) {
+      box.innerHTML = '<div class="list-meta">No upcoming reminders.</div>';
+      return;
+    }
+    list.forEach(r => {
+      const row = document.createElement("div");
+      row.className = "list-item";
+      const mins = Math.max(0, Math.round((r.startTimeMs - Date.now()) / 60000));
+      const when = new Date(r.startTimeMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      const info = document.createElement("div");
+      const title = document.createElement("div");
+      title.className = "list-title";
+      title.textContent = r.showTitle + " · " + r.channelName;
+      const meta = document.createElement("div");
+      meta.className = "list-meta";
+      meta.textContent = when + (r.fired ? " (Alerted)" : " (in " + mins + "m, lead " + r.leadMinutes + "m)");
+      info.appendChild(title);
+      info.appendChild(meta);
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "small danger";
+      del.textContent = "Cancel";
+      del.onclick = async () => {
+        const res = await fetch("/api/reminders/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: r.id })
+        });
+        const data = await res.json();
+        if (data.reminders) renderRemindersList(data.reminders);
+      };
+      row.appendChild(info);
+      row.appendChild(del);
+      box.appendChild(row);
+    });
+  }
+
+  async function refreshAssistantPanel() {
+    try {
+      const res = await fetch("/api/assistant/status");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.assistant) {
+        renderAssistantHistory(data.assistant.history || []);
+        document.getElementById("asstStatus").textContent = data.assistant.errorMessage || data.assistant.phase || "Ready";
+      }
+      if (data.reminders) renderRemindersList(data.reminders);
+    } catch (_) {}
+  }
+
+  async function askAssistant(payload) {
+    const statusEl = document.getElementById("asstStatus");
+    statusEl.textContent = "Thinking…";
+    try {
+      const speakOnTv = document.getElementById("asstSpeakTv").checked;
+      const returnAudio = document.getElementById("asstPlayHere").checked;
+      const res = await fetch("/api/assistant/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.assign({}, payload, { speakOnTv, returnAudio }))
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      statusEl.textContent = data.reply || "Done";
+      if (returnAudio && data.audioBase64) {
+        const a = new Audio("data:" + (data.audioMimeType || "audio/mpeg") + ";base64," + data.audioBase64);
+        a.play().catch(() => {});
+      }
+      refreshAssistantPanel();
+    } catch (err) {
+      statusEl.textContent = "Error: " + err.message;
+    }
+  }
+
+  document.getElementById("btnAsstAsk").onclick = () => {
+    const inp = document.getElementById("asstTextInput");
+    const txt = inp.value.trim();
+    if (!txt) return;
+    inp.value = "";
+    askAssistant({ text: txt });
+  };
+  document.getElementById("asstTextInput").addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); document.getElementById("btnAsstAsk").click(); }
+  });
+  document.querySelectorAll("[data-asst-prompt]").forEach(btn => {
+    btn.addEventListener("click", () => askAssistant({ text: btn.getAttribute("data-asst-prompt") }));
+  });
+  document.getElementById("btnAsstClear").onclick = async () => {
+    await fetch("/api/assistant/clear", { method: "POST" });
+    refreshAssistantPanel();
+  };
+  document.getElementById("btnAsstMic").onclick = async () => {
+    const btn = document.getElementById("btnAsstMic");
+    const statusEl = document.getElementById("asstStatus");
+    if (mediaRec && mediaRec.state === "recording") {
+      mediaRec.stop();
+      btn.textContent = "Hold / Tap to Speak";
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      statusEl.textContent = "Browser mic requires HTTPS/localhost — type your request or use TV mic.";
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaChunks = [];
+      mediaRec = new MediaRecorder(stream);
+      mediaRec.ondataavailable = e => { if (e.data && e.data.size > 0) mediaChunks.push(e.data); };
+      mediaRec.onstop = () => {
+        stream.getTracks().forEach(t => t.stop());
+        const blob = new Blob(mediaChunks, { type: mediaRec.mimeType || "audio/webm" });
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const out = String(reader.result || "");
+          const b64 = out.includes(",") ? out.split(",")[1] : out;
+          askAssistant({ audioBase64: b64, filename: "voice.webm", mimeType: blob.type || "audio/webm" });
+        };
+        reader.readAsDataURL(blob);
+      };
+      mediaRec.start();
+      btn.textContent = "Stop & Send";
+      statusEl.textContent = "Listening…";
+    } catch (err) {
+      statusEl.textContent = "Mic error: " + err.message;
+    }
+  };
+  document.getElementById("btnAddReminder").onclick = async () => {
+    const showTitle = document.getElementById("remShowTitle").value.trim();
+    const channelName = document.getElementById("remChannelName").value.trim();
+    const mins = Math.max(1, Number(document.getElementById("remMinutesFromNow").value) || 5);
+    const lead = Math.max(0, Number(document.getElementById("remLeadMinutes").value) || 1);
+    if (!showTitle) { document.getElementById("asstStatus").textContent = "Enter a show title"; return; }
+    const res = await fetch("/api/reminders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ showTitle, channelName, streamId: "", startTimeMs: Date.now() + mins * 60000, leadMinutes: lead })
+    });
+    const data = await res.json();
+    if (data.reminders) renderRemindersList(data.reminders);
+    document.getElementById("remShowTitle").value = "";
+  };
 
   document.getElementById("chSearchInput").addEventListener("input", () => {
     if (chSearchTimer) clearTimeout(chSearchTimer);

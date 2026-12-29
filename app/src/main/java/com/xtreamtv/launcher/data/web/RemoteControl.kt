@@ -35,6 +35,7 @@ enum class RemoteAction(val apiName: String) {
     WIFI("wifi"),
     SETTINGS("settings"),
     TAILSCALE("tailscale"),
+    ASSISTANT("assistant"),
 
     // Text entry
     SEARCH_TEXT("search_text"),

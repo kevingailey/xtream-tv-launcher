@@ -297,7 +297,13 @@ data class LauncherSettings(
     val travelWifiPriority: List<String> = emptyList(),
     val rowOrder: List<String> = emptyList(),
     val hiddenRowIds: Set<String> = emptySet(),
-    val favoriteChannelIds: Set<String> = emptySet()
+    val favoriteChannelIds: Set<String> = emptySet(),
+    val assistantBaseUrl: String = "https://api.openai.com/v1",
+    val assistantApiKey: String = "",
+    val assistantChatModel: String = "gpt-4o-mini",
+    val assistantSttModel: String = "whisper-1",
+    val assistantTtsModel: String = "tts-1",
+    val assistantTtsVoice: String = "alloy"
 )
 
 data class TvAppInfo(

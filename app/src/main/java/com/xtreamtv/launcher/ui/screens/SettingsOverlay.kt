@@ -81,6 +81,15 @@ fun SettingsOverlay(
     onClearTravelWifiPriority: () -> Unit,
     onRunDiagnostics: () -> Unit,
     onClearFavorites: () -> Unit,
+    onSaveAssistantSettings: (
+        baseUrl: String,
+        apiKey: String,
+        chatModel: String,
+        sttModel: String,
+        ttsModel: String,
+        ttsVoice: String
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onFetchAssistantModels: () -> Unit = {},
     aiCaptionModelState: ModelDownloadState = ModelDownloadState.NotDownloaded,
     onSelectAiCaptionModel: (AiCaptionModel) -> Unit = {},
     onTogglePreloadAiCaptionEngine: (Boolean) -> Unit = {},
@@ -95,6 +104,12 @@ fun SettingsOverlay(
     var userInput by remember(state.settings.username) { mutableStateOf(state.settings.username) }
     var passInput by remember(state.settings.password) { mutableStateOf(state.settings.password) }
     var sidebarNameInput by remember(state.settings.sidebarName) { mutableStateOf(state.settings.sidebarName) }
+    var asstBaseUrlInput by remember(state.settings.assistantBaseUrl) { mutableStateOf(state.settings.assistantBaseUrl) }
+    var asstApiKeyInput by remember(state.settings.assistantApiKey) { mutableStateOf(state.settings.assistantApiKey) }
+    var asstChatModelInput by remember(state.settings.assistantChatModel) { mutableStateOf(state.settings.assistantChatModel) }
+    var asstSttModelInput by remember(state.settings.assistantSttModel) { mutableStateOf(state.settings.assistantSttModel) }
+    var asstTtsModelInput by remember(state.settings.assistantTtsModel) { mutableStateOf(state.settings.assistantTtsModel) }
+    var asstTtsVoiceInput by remember(state.settings.assistantTtsVoice) { mutableStateOf(state.settings.assistantTtsVoice) }
     val initialFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
@@ -478,6 +493,122 @@ fun SettingsOverlay(
                         onToggleDemoMode(!state.settings.demoMode)
                     }
                     SettingsBtn("Set as Default Home Launcher", onClick = onOpenHomeLauncherSettings)
+                }
+            }
+
+            SettingsCard("Voice Assistant (OpenAI API)") {
+                Text(
+                    "Connect any OpenAI-compatible API for voice commands, guide search, and show reminders.",
+                    color = TvColors.TextMuted,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = asstBaseUrlInput,
+                    onValueChange = { asstBaseUrlInput = it },
+                    singleLine = true,
+                    label = { Text("API Base URL (e.g. https://api.openai.com/v1)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = asstApiKeyInput,
+                    onValueChange = { asstApiKeyInput = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("API Key (optional for local servers)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = asstChatModelInput,
+                        onValueChange = { asstChatModelInput = it },
+                        singleLine = true,
+                        label = { Text("Conversation Model", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = asstSttModelInput,
+                        onValueChange = { asstSttModelInput = it },
+                        singleLine = true,
+                        label = { Text("STT Model", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = asstTtsModelInput,
+                        onValueChange = { asstTtsModelInput = it },
+                        singleLine = true,
+                        label = { Text("TTS Model", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = asstTtsVoiceInput,
+                        onValueChange = { asstTtsVoiceInput = it },
+                        singleLine = true,
+                        label = { Text("TTS Voice", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsBtn("Save Assistant", primary = true) {
+                        onSaveAssistantSettings(
+                            asstBaseUrlInput,
+                            asstApiKeyInput,
+                            asstChatModelInput,
+                            asstSttModelInput,
+                            asstTtsModelInput,
+                            asstTtsVoiceInput
+                        )
+                    }
+                    SettingsBtn(
+                        if (state.assistantState.isLoadingModels) "Fetching…" else "Fetch Models",
+                        onClick = {
+                            onSaveAssistantSettings(
+                                asstBaseUrlInput,
+                                asstApiKeyInput,
+                                asstChatModelInput,
+                                asstSttModelInput,
+                                asstTtsModelInput,
+                                asstTtsVoiceInput
+                            )
+                            onFetchAssistantModels()
+                        }
+                    )
+                }
+                if (state.assistantState.availableModels.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Available models (click to assign):", color = TvColors.TextMuted, fontSize = 11.sp)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.assistantState.availableModels.take(18).forEach { model ->
+                            SettingsPill(model, false) {
+                                val lower = model.lowercase()
+                                when {
+                                    lower.contains("whisper") || lower.contains("stt") || lower.contains("transcrib") ->
+                                        asstSttModelInput = model
+                                    lower.contains("tts") || lower.contains("speech") || lower.contains("kokoro") ->
+                                        asstTtsModelInput = model
+                                    else ->
+                                        asstChatModelInput = model
+                                }
+                            }
+                        }
+                    }
+                }
+                state.assistantState.errorMessage?.let { err ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(err, color = TvColors.ErrorRed, fontSize = 11.sp)
                 }
             }
         }

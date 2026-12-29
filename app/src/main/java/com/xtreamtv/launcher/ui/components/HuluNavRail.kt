@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RocketLaunch
@@ -91,6 +92,8 @@ fun HuluNavRail(
     brandName: String = "xtream",
     brandIcon: SidebarBrandIcon = SidebarBrandIcon.LETTER,
     onSelectSection: (HomeNavSection) -> Unit,
+    hasActiveReminders: Boolean = false,
+    onOpenAssistant: () -> Unit = {},
     onOpenWifi: () -> Unit,
     onOpenTailscale: () -> Unit,
     onOpenCustomizeRows: () -> Unit,
@@ -212,6 +215,14 @@ fun HuluNavRail(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            NavRailItem(
+                icon = Icons.Rounded.Mic,
+                label = "Assistant",
+                selected = false,
+                expanded = hasFocusWithin,
+                statusDotColor = if (hasActiveReminders) TvColors.HuluGreen else null,
+                onClick = onOpenAssistant
+            )
             NavRailItem(
                 icon = if (isWifiConnected) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
                 label = "Wi-Fi",

@@ -55,7 +55,13 @@ enum class SettingKey(
     TRAVEL_WIFI_PRIORITY("travelWifiPriority", "Travel Wi-Fi Priority SSIDs", "Travel & Startup", SettingInputType.STRING_LIST),
     ROW_ORDER("rowOrder", "Home Row Order", "Tailscale, Rows & Launcher", SettingInputType.STRING_LIST),
     HIDDEN_ROW_IDS("hiddenRowIds", "Hidden Home Rows", "Tailscale, Rows & Launcher", SettingInputType.STRING_SET),
-    FAVORITE_CHANNEL_IDS("favoriteChannelIds", "Favorite Channels", "Tailscale, Rows & Launcher", SettingInputType.STRING_SET)
+    FAVORITE_CHANNEL_IDS("favoriteChannelIds", "Favorite Channels", "Tailscale, Rows & Launcher", SettingInputType.STRING_SET),
+    ASSISTANT_BASE_URL("assistantBaseUrl", "Assistant API Base URL", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
+    ASSISTANT_API_KEY("assistantApiKey", "Assistant API Key", "Voice Assistant (OpenAI API)", SettingInputType.PASSWORD),
+    ASSISTANT_CHAT_MODEL("assistantChatModel", "Conversation Model", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
+    ASSISTANT_STT_MODEL("assistantSttModel", "Speech-to-Text (STT) Model", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
+    ASSISTANT_TTS_MODEL("assistantTtsModel", "Text-to-Speech (TTS) Model", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
+    ASSISTANT_TTS_VOICE("assistantTtsVoice", "TTS Voice", "Voice Assistant (OpenAI API)", SettingInputType.TEXT)
 }
 
 @Serializable
@@ -94,7 +100,13 @@ data class SettingsPatch(
     val travelWifiPriority: List<String>? = null,
     val rowOrder: List<String>? = null,
     val hiddenRowIds: Set<String>? = null,
-    val favoriteChannelIds: Set<String>? = null
+    val favoriteChannelIds: Set<String>? = null,
+    val assistantBaseUrl: String? = null,
+    val assistantApiKey: String? = null,
+    val assistantChatModel: String? = null,
+    val assistantSttModel: String? = null,
+    val assistantTtsModel: String? = null,
+    val assistantTtsVoice: String? = null
 )
 
 object SettingsSchema {
@@ -179,6 +191,12 @@ object SettingsSchema {
         put(SettingKey.FAVORITE_CHANNEL_IDS.jsonKey, buildJsonArray {
             settings.favoriteChannelIds.sorted().forEach { add(JsonPrimitive(it)) }
         })
+        put(SettingKey.ASSISTANT_BASE_URL.jsonKey, settings.assistantBaseUrl)
+        put(SettingKey.ASSISTANT_API_KEY.jsonKey, settings.assistantApiKey)
+        put(SettingKey.ASSISTANT_CHAT_MODEL.jsonKey, settings.assistantChatModel)
+        put(SettingKey.ASSISTANT_STT_MODEL.jsonKey, settings.assistantSttModel)
+        put(SettingKey.ASSISTANT_TTS_MODEL.jsonKey, settings.assistantTtsModel)
+        put(SettingKey.ASSISTANT_TTS_VOICE.jsonKey, settings.assistantTtsVoice)
     }
 
     fun parsePatch(body: JsonObject): SettingsPatch {
@@ -248,6 +266,24 @@ object SettingsSchema {
         val favoriteChannelIds = body[SettingKey.FAVORITE_CHANNEL_IDS.jsonKey]?.let {
             requireStringList(SettingKey.FAVORITE_CHANNEL_IDS, it).toSet()
         }
+        val assistantBaseUrl = body[SettingKey.ASSISTANT_BASE_URL.jsonKey]?.let {
+            requireString(SettingKey.ASSISTANT_BASE_URL, it)
+        }
+        val assistantApiKey = body[SettingKey.ASSISTANT_API_KEY.jsonKey]?.let {
+            requireString(SettingKey.ASSISTANT_API_KEY, it)
+        }
+        val assistantChatModel = body[SettingKey.ASSISTANT_CHAT_MODEL.jsonKey]?.let {
+            requireString(SettingKey.ASSISTANT_CHAT_MODEL, it)
+        }
+        val assistantSttModel = body[SettingKey.ASSISTANT_STT_MODEL.jsonKey]?.let {
+            requireString(SettingKey.ASSISTANT_STT_MODEL, it)
+        }
+        val assistantTtsModel = body[SettingKey.ASSISTANT_TTS_MODEL.jsonKey]?.let {
+            requireString(SettingKey.ASSISTANT_TTS_MODEL, it)
+        }
+        val assistantTtsVoice = body[SettingKey.ASSISTANT_TTS_VOICE.jsonKey]?.let {
+            requireString(SettingKey.ASSISTANT_TTS_VOICE, it)
+        }
 
         return SettingsPatch(
             serverUrl = serverUrl,
@@ -269,7 +305,13 @@ object SettingsSchema {
             travelWifiPriority = travelWifiPriority,
             rowOrder = rowOrder,
             hiddenRowIds = hiddenRowIds,
-            favoriteChannelIds = favoriteChannelIds
+            favoriteChannelIds = favoriteChannelIds,
+            assistantBaseUrl = assistantBaseUrl,
+            assistantApiKey = assistantApiKey,
+            assistantChatModel = assistantChatModel,
+            assistantSttModel = assistantSttModel,
+            assistantTtsModel = assistantTtsModel,
+            assistantTtsVoice = assistantTtsVoice
         )
     }
 
@@ -302,7 +344,13 @@ object SettingsSchema {
                 ?: current.travelWifiPriority,
             rowOrder = patch.rowOrder?.filter { it.isNotBlank() } ?: current.rowOrder,
             hiddenRowIds = patch.hiddenRowIds?.filter { it.isNotBlank() }?.toSet() ?: current.hiddenRowIds,
-            favoriteChannelIds = patch.favoriteChannelIds?.filter { it.isNotBlank() }?.toSet() ?: current.favoriteChannelIds
+            favoriteChannelIds = patch.favoriteChannelIds?.filter { it.isNotBlank() }?.toSet() ?: current.favoriteChannelIds,
+            assistantBaseUrl = patch.assistantBaseUrl?.trim()?.trimEnd('/') ?: current.assistantBaseUrl,
+            assistantApiKey = patch.assistantApiKey?.trim() ?: current.assistantApiKey,
+            assistantChatModel = patch.assistantChatModel?.trim() ?: current.assistantChatModel,
+            assistantSttModel = patch.assistantSttModel?.trim() ?: current.assistantSttModel,
+            assistantTtsModel = patch.assistantTtsModel?.trim() ?: current.assistantTtsModel,
+            assistantTtsVoice = patch.assistantTtsVoice?.trim() ?: current.assistantTtsVoice
         )
     }
 
@@ -406,7 +454,13 @@ object SettingsUiManifest {
         SettingKey.TRAVEL_WIFI_PRIORITY to "SettingsOverlay.kt",
         SettingKey.ROW_ORDER to "CustomizeRowsOverlay.kt",
         SettingKey.HIDDEN_ROW_IDS to "CustomizeRowsOverlay.kt",
-        SettingKey.FAVORITE_CHANNEL_IDS to "SettingsOverlay.kt / HeroLivePreview.kt"
+        SettingKey.FAVORITE_CHANNEL_IDS to "SettingsOverlay.kt / HeroLivePreview.kt",
+        SettingKey.ASSISTANT_BASE_URL to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_API_KEY to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_CHAT_MODEL to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_STT_MODEL to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_TTS_MODEL to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_TTS_VOICE to "SettingsOverlay.kt"
     )
 
     val TV_UI_SETTING_KEYS: Set<SettingKey> = TV_UI_SURFACE_BY_KEY.keys

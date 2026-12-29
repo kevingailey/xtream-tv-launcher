@@ -46,6 +46,12 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val ROW_ORDER = stringPreferencesKey("row_order")
         val HIDDEN_ROWS = stringSetPreferencesKey("hidden_rows")
         val FAVORITE_CHANNELS = stringSetPreferencesKey("favorite_channels")
+        val ASSISTANT_BASE_URL = stringPreferencesKey("assistant_base_url")
+        val ASSISTANT_API_KEY = stringPreferencesKey("assistant_api_key")
+        val ASSISTANT_CHAT_MODEL = stringPreferencesKey("assistant_chat_model")
+        val ASSISTANT_STT_MODEL = stringPreferencesKey("assistant_stt_model")
+        val ASSISTANT_TTS_MODEL = stringPreferencesKey("assistant_tts_model")
+        val ASSISTANT_TTS_VOICE = stringPreferencesKey("assistant_tts_voice")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map(::mapPrefsToSettings)
@@ -88,7 +94,13 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             travelWifiPriority = travelWifi,
             rowOrder = rowOrder,
             hiddenRowIds = prefs[Keys.HIDDEN_ROWS] ?: emptySet(),
-            favoriteChannelIds = prefs[Keys.FAVORITE_CHANNELS] ?: emptySet()
+            favoriteChannelIds = prefs[Keys.FAVORITE_CHANNELS] ?: emptySet(),
+            assistantBaseUrl = prefs[Keys.ASSISTANT_BASE_URL] ?: "https://api.openai.com/v1",
+            assistantApiKey = prefs[Keys.ASSISTANT_API_KEY].orEmpty(),
+            assistantChatModel = prefs[Keys.ASSISTANT_CHAT_MODEL] ?: "gpt-4o-mini",
+            assistantSttModel = prefs[Keys.ASSISTANT_STT_MODEL] ?: "whisper-1",
+            assistantTtsModel = prefs[Keys.ASSISTANT_TTS_MODEL] ?: "tts-1",
+            assistantTtsVoice = prefs[Keys.ASSISTANT_TTS_VOICE] ?: "alloy"
         )
     }
 
@@ -131,6 +143,12 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.favoriteChannelIds != null) {
                 prefs[Keys.FAVORITE_CHANNELS] = updated.favoriteChannelIds
             }
+            if (patch.assistantBaseUrl != null) prefs[Keys.ASSISTANT_BASE_URL] = updated.assistantBaseUrl
+            if (patch.assistantApiKey != null) prefs[Keys.ASSISTANT_API_KEY] = updated.assistantApiKey
+            if (patch.assistantChatModel != null) prefs[Keys.ASSISTANT_CHAT_MODEL] = updated.assistantChatModel
+            if (patch.assistantSttModel != null) prefs[Keys.ASSISTANT_STT_MODEL] = updated.assistantSttModel
+            if (patch.assistantTtsModel != null) prefs[Keys.ASSISTANT_TTS_MODEL] = updated.assistantTtsModel
+            if (patch.assistantTtsVoice != null) prefs[Keys.ASSISTANT_TTS_VOICE] = updated.assistantTtsVoice
         }
         return result
     }
@@ -157,6 +175,26 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateSidebarIcon(icon: SidebarBrandIcon) {
         applyPatch(SettingsPatch(sidebarIcon = icon))
+    }
+
+    suspend fun updateAssistantSettings(
+        baseUrl: String,
+        apiKey: String,
+        chatModel: String,
+        sttModel: String,
+        ttsModel: String,
+        ttsVoice: String
+    ) {
+        applyPatch(
+            SettingsPatch(
+                assistantBaseUrl = baseUrl,
+                assistantApiKey = apiKey,
+                assistantChatModel = chatModel,
+                assistantSttModel = sttModel,
+                assistantTtsModel = ttsModel,
+                assistantTtsVoice = ttsVoice
+            )
+        )
     }
 
     suspend fun updateAutoStartTailscale(enabled: Boolean) {

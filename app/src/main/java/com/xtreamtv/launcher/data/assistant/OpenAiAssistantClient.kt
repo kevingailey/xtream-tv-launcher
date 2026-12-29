@@ -1,0 +1,200 @@
+package com.xtreamtv.launcher.data.assistant
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+data class ChatToolCall(
+    val id: String,
+    val name: String,
+    val argumentsJson: String
+)
+
+data class ChatCompletionChoice(
+    val content: String?,
+    val toolCalls: List<ChatToolCall> = emptyList(),
+    val rawMessage: JsonObject
+)
+
+class OpenAiAssistantClient(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private fun normalizeBaseUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        return if (trimmed.isBlank()) "https://api.openai.com/v1" else trimmed
+    }
+
+    private fun Request.Builder.withOptionalAuth(apiKey: String): Request.Builder {
+        val clean = apiKey.trim()
+        if (clean.isNotEmpty()) {
+            header("Authorization", "Bearer $clean")
+        }
+        return this
+    }
+
+    suspend fun listModels(baseUrl: String, apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${normalizeBaseUrl(baseUrl)}/models"
+            val req = Request.Builder()
+                .url(url)
+                .withOptionalAuth(apiKey)
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code} fetching models: ${body.take(180)}")
+                }
+                val root = json.parseToJsonElement(body).jsonObject
+                val data = root["data"]?.jsonArray ?: JsonArray(emptyList())
+                data.mapNotNull { item ->
+                    runCatching { item.jsonObject["id"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                }.distinct().sorted()
+            }
+        }
+    }
+
+    suspend fun transcribeAudio(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        audioBytes: ByteArray,
+        filename: String = "voice.wav",
+        mimeType: String = "audio/wav"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${normalizeBaseUrl(baseUrl)}/audio/transcriptions"
+            val cleanModel = model.trim().ifBlank { "whisper-1" }
+            val mediaType = runCatching { mimeType.toMediaType() }.getOrElse { "audio/wav".toMediaType() }
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("model", cleanModel)
+                .addFormDataPart("file", filename.ifBlank { "voice.wav" }, audioBytes.toRequestBody(mediaType))
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .withOptionalAuth(apiKey)
+                .post(multipart)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("STT HTTP ${resp.code}: ${body.take(180)}")
+                }
+                val parsed = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                val text = parsed?.get("text")?.jsonPrimitive?.contentOrNull ?: body.trim()
+                text.trim()
+            }
+        }
+    }
+
+    suspend fun synthesizeSpeech(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        voice: String,
+        text: String
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${normalizeBaseUrl(baseUrl)}/audio/speech"
+            val payload = buildJsonObject {
+                put("model", model.trim().ifBlank { "tts-1" })
+                put("voice", voice.trim().ifBlank { "alloy" })
+                put("input", text.trim())
+                put("response_format", "mp3")
+            }.toString()
+            val req = Request.Builder()
+                .url(url)
+                .withOptionalAuth(apiKey)
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = resp.body?.string().orEmpty()
+                    throw IOException("TTS HTTP ${resp.code}: ${err.take(180)}")
+                }
+                resp.body?.bytes() ?: throw IOException("Empty TTS audio response")
+            }
+        }
+    }
+
+    suspend fun chatCompletion(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        messages: JsonArray,
+        tools: JsonArray
+    ): Result<ChatCompletionChoice> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${normalizeBaseUrl(baseUrl)}/chat/completions"
+            val payload = buildJsonObject {
+                put("model", model.trim().ifBlank { "gpt-4o-mini" })
+                put("messages", messages)
+                if (tools.isNotEmpty()) {
+                    put("tools", tools)
+                    put("tool_choice", "auto")
+                }
+                put("temperature", 0.3)
+            }.toString()
+            val req = Request.Builder()
+                .url(url)
+                .withOptionalAuth(apiKey)
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("Chat HTTP ${resp.code}: ${body.take(220)}")
+                }
+                val root = json.parseToJsonElement(body).jsonObject
+                val choices = root["choices"]?.jsonArray
+                    ?: throw IOException("Chat response missing 'choices'")
+                if (choices.isEmpty()) {
+                    throw IOException("Chat response returned empty 'choices'")
+                }
+                val message = choices[0].jsonObject["message"]?.jsonObject
+                    ?: throw IOException("Chat choice missing 'message'")
+                val content = message["content"]?.let { elem ->
+                    runCatching { elem.jsonPrimitive.contentOrNull }.getOrNull()
+                }
+                val toolCalls = message["tool_calls"]?.let { elem ->
+                    runCatching { elem.jsonArray }.getOrNull()
+                }.orEmpty().mapIndexedNotNull { idx, item ->
+                    val tc = runCatching { item.jsonObject }.getOrNull() ?: return@mapIndexedNotNull null
+                    val fn = tc["function"]?.jsonObject ?: return@mapIndexedNotNull null
+                    val name = fn["name"]?.jsonPrimitive?.contentOrNull ?: return@mapIndexedNotNull null
+                    val args = fn["arguments"]?.jsonPrimitive?.contentOrNull ?: "{}"
+                    val id = tc["id"]?.jsonPrimitive?.contentOrNull ?: "call_$idx"
+                    ChatToolCall(id = id, name = name, argumentsJson = args)
+                }
+                ChatCompletionChoice(
+                    content = content,
+                    toolCalls = toolCalls,
+                    rawMessage = message
+                )
+            }
+        }
+    }
+}

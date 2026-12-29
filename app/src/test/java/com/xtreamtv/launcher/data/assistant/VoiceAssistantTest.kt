@@ -1,0 +1,281 @@
+package com.xtreamtv.launcher.data.assistant
+
+import com.xtreamtv.launcher.data.model.EpgProgram
+import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.LiveChannel
+import com.xtreamtv.launcher.data.settings.InMemorySettingsStore
+import com.xtreamtv.launcher.data.web.LocalWebSettingsServer
+import com.xtreamtv.launcher.data.web.RemoteNowPlaying
+import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Base64
+
+class VoiceAssistantTest {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun `OpenAiAssistantClient handles models STT chat and TTS endpoints`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/v1").toString().trimEnd('/')
+            val client = OpenAiAssistantClient()
+
+            // /models
+            server.enqueue(MockResponse().setBody("""{"data":[{"id":"gpt-4o-mini"},{"id":"whisper-1"},{"id":"tts-1"}]}"""))
+            val models = client.listModels(base, "sk-test").getOrThrow()
+            assertEquals(listOf("gpt-4o-mini", "tts-1", "whisper-1"), models)
+            assertEquals("Bearer sk-test", server.takeRequest().getHeader("Authorization"))
+
+            // /audio/transcriptions
+            server.enqueue(MockResponse().setBody("""{"text":"Switch to CNN"}"""))
+            val transcript = client.transcribeAudio(base, "", "whisper-1", byteArrayOf(1, 2, 3), "voice.wav", "audio/wav").getOrThrow()
+            assertEquals("Switch to CNN", transcript)
+            val sttReq = server.takeRequest()
+            assertTrue(sttReq.path!!.endsWith("/audio/transcriptions"))
+
+            // /chat/completions
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"Done."}}]}"""))
+            val choice = client.chatCompletion(base, "sk-test", "gpt-4o-mini", buildJsonArray {}, buildJsonArray {}).getOrThrow()
+            assertEquals("Done.", choice.content)
+            server.takeRequest()
+
+            // /audio/speech
+            val mp3Bytes = byteArrayOf(0x49, 0x44, 0x33, 0x03)
+            server.enqueue(MockResponse().setBody(Buffer().write(mp3Bytes)))
+            val tts = client.synthesizeSpeech(base, "sk-test", "tts-1", "alloy", "Hello").getOrThrow()
+            assertTrue(tts.contentEquals(mp3Bytes))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `AssistantHarness executes change_channel search_guide set_reminder list and cancel`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val nowMs = 1_700_000_000_000L
+            val gameStartMs = nowMs + 30 * 60_000L
+            val channels = listOf(
+                LiveChannel(
+                    streamId = "266",
+                    number = "200",
+                    name = "CNN",
+                    guidePrograms = listOf(
+                        EpgProgram("p1", "Evening News", "Headlines", gameStartMs, gameStartMs + 3_600_000L)
+                    )
+                ),
+                LiveChannel(
+                    streamId = "300",
+                    number = "206",
+                    name = "ESPN",
+                    guidePrograms = listOf(
+                        EpgProgram("p2", "Monday Night Game", "Football", gameStartMs, gameStartMs + 7_200_000L)
+                    )
+                )
+            )
+            var tuned: LiveChannel? = null
+            val reminders = ShowReminderStore(storageFile = null, nowMsProvider = { nowMs })
+            val base = server.url("/v1").toString().trimEnd('/')
+            val harness = AssistantHarness(
+                client = OpenAiAssistantClient(),
+                reminderStore = reminders,
+                settingsProvider = {
+                    LauncherSettings(
+                        assistantBaseUrl = base,
+                        assistantApiKey = "sk-local",
+                        assistantChatModel = "gpt-4o-mini",
+                        assistantSttModel = "whisper-1",
+                        assistantTtsModel = ""
+                    )
+                },
+                channelsProvider = { channels },
+                hydrateChannels = { it },
+                nowPlayingProvider = { RemoteNowPlaying(screen = "Home") },
+                onTuneChannel = { tuned = it },
+                nowMsProvider = { nowMs }
+            )
+
+            // Turn 1: change_channel
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"change_channel","arguments":"{\"query\":\"CNN\"}"}}]}}]}
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","content":"Tuning to CNN."}}]}
+            """.trimIndent()))
+
+            val r1 = harness.handleTextTurn("Put on CNN", synthesizeTts = false)
+            assertEquals("Tuning to CNN.", r1.reply)
+            assertNotNull(tuned)
+            assertEquals("266", tuned!!.streamId)
+
+            // Turn 2: search_guide + set_reminder
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","tool_calls":[
+                  {"id":"c2","type":"function","function":{"name":"search_guide","arguments":"{\"query\":\"Monday Night\",\"hours_ahead\":12}"}},
+                  {"id":"c3","type":"function","function":{"name":"set_reminder","arguments":"{\"channel_query\":\"ESPN\",\"show_title\":\"Monday Night Game\",\"lead_minutes\":2}"}}
+                ]}}]}
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","content":"I set a reminder for Monday Night Game on ESPN."}}]}
+            """.trimIndent()))
+
+            val r2 = harness.handleTextTurn("Remind me about Monday Night Game on ESPN", synthesizeTts = false)
+            assertEquals("I set a reminder for Monday Night Game on ESPN.", r2.reply)
+            assertEquals(1, reminders.listActive(nowMs).size)
+            val saved = reminders.listActive(nowMs).first()
+            assertEquals("ESPN", saved.channelName)
+            assertEquals(gameStartMs, saved.startTimeMs)
+
+            // Turn 3: cancel_reminder
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c4","type":"function","function":{"name":"cancel_reminder","arguments":"{\"show_title\":\"Monday Night\"}"}}]}}]}
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""
+                {"choices":[{"message":{"role":"assistant","content":"Cancelled that reminder."}}]}
+            """.trimIndent()))
+
+            val r3 = harness.handleTextTurn("Cancel my Monday Night reminder", synthesizeTts = false)
+            assertEquals("Cancelled that reminder.", r3.reply)
+            assertTrue(reminders.listActive(nowMs).isEmpty())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `web server exposes assistant and reminders endpoints`() {
+        val reminderStore = ShowReminderStore(storageFile = null)
+        val server = LocalWebSettingsServer(
+            settingsStore = InMemorySettingsStore(),
+            preferredPorts = 0..0,
+            snapshotProvider = {
+                WebSettingsSnapshot(
+                    assistantState = AssistantUiState(lastReply = "Hi there"),
+                    reminders = reminderStore.listActive()
+                )
+            },
+            onAssistantAsk = { text, audioBytes, _, _, _, returnAudio ->
+                val heard = text ?: "audio:${audioBytes?.size ?: 0}"
+                AssistantReply(
+                    transcript = heard,
+                    reply = "Echo: $heard",
+                    actions = listOf(AssistantActionResult("change_channel", "Switched to CNN")),
+                    audioMp3 = if (returnAudio) byteArrayOf(1, 2, 3, 4) else null
+                )
+            },
+            onAssistantListModels = { Result.success(listOf("gpt-4o-mini", "whisper-1")) },
+            onReminderAdd = { sid, ch, title, startMs, lead ->
+                reminderStore.addReminder(sid, ch, title, startMs, lead)
+            },
+            onReminderDelete = { id -> reminderStore.removeReminder(id) != null }
+        )
+        val port = server.start()
+        try {
+            val base = "http://127.0.0.1:$port"
+
+            // Webpage contains Assistant tab
+            val html = httpGet("$base/")
+            assertEquals(200, html.code)
+            assertTrue(html.body.contains("id=\"tabBtnAssistant\""))
+            assertTrue(html.body.contains("id=\"panel-assistant\""))
+
+            // Text ask
+            val askResp = httpPostJson("$base/api/assistant/ask", """{"text":"Switch to CNN","returnAudio":true}""")
+            assertEquals(200, askResp.code)
+            val askJson = json.parseToJsonElement(askResp.body).jsonObject
+            assertTrue(askJson.getValue("ok").jsonPrimitive.boolean)
+            assertEquals("Echo: Switch to CNN", askJson.getValue("reply").jsonPrimitive.content)
+            assertTrue(askJson.getValue("audioBase64").jsonPrimitive.content.isNotBlank())
+
+            // Audio base64 ask
+            val b64 = Base64.getEncoder().encodeToString(byteArrayOf(9, 8, 7))
+            val audioResp = httpPostJson("$base/api/assistant/ask", """{"audioBase64":"$b64","filename":"q.wav"}""")
+            assertEquals(200, audioResp.code)
+            assertEquals("Echo: audio:3", json.parseToJsonElement(audioResp.body).jsonObject.getValue("reply").jsonPrimitive.content)
+
+            // Models
+            val modResp = httpGet("$base/api/assistant/models")
+            assertEquals(200, modResp.code)
+            assertEquals(2, json.parseToJsonElement(modResp.body).jsonObject.getValue("models").jsonArray.size)
+
+            // Reminders add / list / delete
+            val futureMs = System.currentTimeMillis() + 600_000L
+            val addBody = buildJsonObject {
+                put("streamId", "266")
+                put("channelName", "CNN")
+                put("showTitle", "News Hour")
+                put("startTimeMs", futureMs)
+                put("leadMinutes", 2)
+            }.toString()
+            val addResp = httpPostJson("$base/api/reminders", addBody)
+            assertEquals(200, addResp.code)
+            val remId = json.parseToJsonElement(addResp.body).jsonObject.getValue("reminder").jsonObject.getValue("id").jsonPrimitive.content
+
+            val listResp = httpGet("$base/api/reminders")
+            assertEquals(200, listResp.code)
+            assertEquals(1, json.parseToJsonElement(listResp.body).jsonObject.getValue("reminders").jsonArray.size)
+
+            val delResp = httpPostJson("$base/api/reminders/delete", """{"id":"$remId"}""")
+            assertEquals(200, delResp.code)
+            assertEquals(0, json.parseToJsonElement(delResp.body).jsonObject.getValue("reminders").jsonArray.size)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `VoiceRecorder encodeWav writes valid RIFF header`() {
+        val pcm = ByteArray(320)
+        val wav = VoiceRecorder.encodeWav(pcm, 16_000, 1, 16)
+        assertEquals(44 + 320, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+    }
+
+    private data class HttpResp(val code: Int, val body: String)
+
+    private fun httpGet(url: String): HttpResp {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5_000
+            readTimeout = 5_000
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        return HttpResp(code, stream?.bufferedReader()?.use { it.readText() }.orEmpty())
+    }
+
+    private fun httpPostJson(url: String, jsonBody: String): HttpResp {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 5_000
+            readTimeout = 5_000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        return HttpResp(code, stream?.bufferedReader()?.use { it.readText() }.orEmpty())
+    }
+}

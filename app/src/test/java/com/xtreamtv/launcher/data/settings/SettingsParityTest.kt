@@ -126,7 +126,13 @@ class SettingsParityTest {
             SettingKey.TRAVEL_WIFI_PRIORITY to (settingsOverlay.contains("state.settings.travelWifiPriority") && settingsOverlay.contains("onAddTravelWifiSsid") && settingsOverlay.contains("onClearTravelWifiPriority")),
             SettingKey.ROW_ORDER to (customizeRows.contains("onMoveUp") && customizeRows.contains("onMoveDown")),
             SettingKey.HIDDEN_ROW_IDS to customizeRows.contains("onToggleVisibility"),
-            SettingKey.FAVORITE_CHANNEL_IDS to (settingsOverlay.contains("favoriteChannelIds") && settingsOverlay.contains("onClearFavorites") && heroPreview.contains("onToggleFavorite"))
+            SettingKey.FAVORITE_CHANNEL_IDS to (settingsOverlay.contains("favoriteChannelIds") && settingsOverlay.contains("onClearFavorites") && heroPreview.contains("onToggleFavorite")),
+            SettingKey.ASSISTANT_BASE_URL to (settingsOverlay.contains("state.settings.assistantBaseUrl") && settingsOverlay.contains("onSaveAssistantSettings")),
+            SettingKey.ASSISTANT_API_KEY to (settingsOverlay.contains("state.settings.assistantApiKey") && settingsOverlay.contains("onSaveAssistantSettings")),
+            SettingKey.ASSISTANT_CHAT_MODEL to (settingsOverlay.contains("state.settings.assistantChatModel") && settingsOverlay.contains("onSaveAssistantSettings")),
+            SettingKey.ASSISTANT_STT_MODEL to (settingsOverlay.contains("state.settings.assistantSttModel") && settingsOverlay.contains("onSaveAssistantSettings")),
+            SettingKey.ASSISTANT_TTS_MODEL to (settingsOverlay.contains("state.settings.assistantTtsModel") && settingsOverlay.contains("onSaveAssistantSettings")),
+            SettingKey.ASSISTANT_TTS_VOICE to (settingsOverlay.contains("state.settings.assistantTtsVoice") && settingsOverlay.contains("onSaveAssistantSettings"))
         )
 
         checks.forEach { (key, present) ->
@@ -227,6 +233,12 @@ class SettingsParityTest {
                     add(JsonPrimitive("101"))
                     add(JsonPrimitive("202"))
                 })
+                put(SettingKey.ASSISTANT_BASE_URL.jsonKey, "http://100.64.0.10:8000/v1/")
+                put(SettingKey.ASSISTANT_API_KEY.jsonKey, "  sk-test-123  ")
+                put(SettingKey.ASSISTANT_CHAT_MODEL.jsonKey, "llama-3.3-70b")
+                put(SettingKey.ASSISTANT_STT_MODEL.jsonKey, "whisper-large-v3")
+                put(SettingKey.ASSISTANT_TTS_MODEL.jsonKey, "kokoro-tts")
+                put(SettingKey.ASSISTANT_TTS_VOICE.jsonKey, "nova")
             }
 
             val postResp = httpPostJson("$base/api/settings", payload.toString())
@@ -252,7 +264,13 @@ class SettingsParityTest {
                 travelWifiPriority = listOf("GL-MT3000-Travel", "iPhone Hotspot"),
                 rowOrder = listOf("live_sports", "favorites"),
                 hiddenRowIds = setOf("live_sports"),
-                favoriteChannelIds = setOf("101", "202")
+                favoriteChannelIds = setOf("101", "202"),
+                assistantBaseUrl = "http://100.64.0.10:8000/v1",
+                assistantApiKey = "sk-test-123",
+                assistantChatModel = "llama-3.3-70b",
+                assistantSttModel = "whisper-large-v3",
+                assistantTtsModel = "kokoro-tts",
+                assistantTtsVoice = "nova"
             )
             assertEquals(expected, store.readCurrent())
 
@@ -280,6 +298,12 @@ class SettingsParityTest {
             assertEquals(expected.rowOrder, afterSettings.getValue("rowOrder").jsonArray.map { it.jsonPrimitive.content })
             assertEquals(expected.hiddenRowIds, afterSettings.getValue("hiddenRowIds").jsonArray.map { it.jsonPrimitive.content }.toSet())
             assertEquals(expected.favoriteChannelIds, afterSettings.getValue("favoriteChannelIds").jsonArray.map { it.jsonPrimitive.content }.toSet())
+            assertEquals(expected.assistantBaseUrl, afterSettings.getValue("assistantBaseUrl").jsonPrimitive.content)
+            assertEquals(expected.assistantApiKey, afterSettings.getValue("assistantApiKey").jsonPrimitive.content)
+            assertEquals(expected.assistantChatModel, afterSettings.getValue("assistantChatModel").jsonPrimitive.content)
+            assertEquals(expected.assistantSttModel, afterSettings.getValue("assistantSttModel").jsonPrimitive.content)
+            assertEquals(expected.assistantTtsModel, afterSettings.getValue("assistantTtsModel").jsonPrimitive.content)
+            assertEquals(expected.assistantTtsVoice, afterSettings.getValue("assistantTtsVoice").jsonPrimitive.content)
 
             // 5. Invalid enum value returns 400 and does NOT mutate store
             val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""")

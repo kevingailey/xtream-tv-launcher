@@ -1,5 +1,7 @@
 package com.xtreamtv.launcher.ui
 
+import com.xtreamtv.launcher.data.assistant.AssistantUiState
+import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
@@ -77,6 +79,10 @@ data class LauncherUiState(
     val isCustomizeRowsOpen: Boolean = false,
     val isTailscaleOverlayOpen: Boolean = false,
     val isWifiOverlayOpen: Boolean = false,
+    val isAssistantOverlayOpen: Boolean = false,
+    val assistantState: AssistantUiState = AssistantUiState(),
+    val showReminders: List<ShowReminder> = emptyList(),
+    val activeReminderAlert: ShowReminder? = null,
     val wifiState: WifiUiState = WifiUiState(),
     val lastWatchedChannelId: String = "",
     val pendingAutoTuneChannel: LiveChannel? = null,

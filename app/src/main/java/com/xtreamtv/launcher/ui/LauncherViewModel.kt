@@ -14,7 +14,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xtreamtv.launcher.data.apps.AppArtwork
 import com.xtreamtv.launcher.data.apps.InstalledAppsRepository
+import com.xtreamtv.launcher.data.assistant.AssistantAudioPlayer
+import com.xtreamtv.launcher.data.assistant.AssistantHarness
+import com.xtreamtv.launcher.data.assistant.AssistantPhase
+import com.xtreamtv.launcher.data.assistant.AssistantReply
+import com.xtreamtv.launcher.data.assistant.AssistantUiState
+import com.xtreamtv.launcher.data.assistant.OpenAiAssistantClient
+import com.xtreamtv.launcher.data.assistant.ShowReminder
+import com.xtreamtv.launcher.data.assistant.ShowReminderStore
+import com.xtreamtv.launcher.data.assistant.VoiceRecorder
 import com.xtreamtv.launcher.data.model.AppTintColor
+import java.io.File
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
@@ -83,6 +93,27 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val catalogCache = CatalogCacheRepository.forContext(application)
     private val embeddedTailscale = EmbeddedTailscaleManager.forContext(application)
     private val wifiManager = WifiNetworkManager(application)
+    private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
+    private val assistantClient = OpenAiAssistantClient()
+    private val voiceRecorder = VoiceRecorder()
+    private val assistantAudioPlayer = AssistantAudioPlayer(application)
+    private val assistantHarness = AssistantHarness(
+        client = assistantClient,
+        reminderStore = reminderStore,
+        settingsProvider = { _uiState.value.settings },
+        channelsProvider = { _uiState.value.liveChannels },
+        hydrateChannels = { channels ->
+            channels.map { ch -> hydrateChannelEpg(ch, forceRefresh = false) }
+        },
+        nowPlayingProvider = { buildNowPlaying(_uiState.value) },
+        onTuneChannel = { ch ->
+            viewModelScope.launch {
+                closeTransientOverlays()
+                playLiveChannel(ch)
+            }
+        },
+        onToggleAiCc = { enabled -> setAiCcEnabled(enabled) }
+    )
     private val webSettingsServer = LocalWebSettingsServer(
         settingsStore = settingsRepository,
         snapshotProvider = ::buildWebSettingsSnapshot,
@@ -104,7 +135,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onRemoteCommand = ::handleRemoteCommand,
         onChannelAction = ::handleWebChannelAction,
         onWifiAction = ::handleWebWifiAction,
-        onRunDiagnostics = { runConnectionDiagnosticsInternal() }
+        onRunDiagnostics = { runConnectionDiagnosticsInternal() },
+        onAssistantAsk = { text, audioBytes, filename, mimeType, speakOnTv, returnAudio ->
+            val reply = if (audioBytes != null) {
+                handleAssistantAudioInternal(audioBytes, filename, mimeType, speakOnTv, returnAudio)
+            } else {
+                handleAssistantTextInternal(text.orEmpty(), speakOnTv, returnAudio)
+            }
+            reply
+        },
+        onAssistantListModels = { fetchAssistantModelsInternal() },
+        onAssistantClear = { clearAssistantHistory() },
+        onReminderAdd = { streamId, channelName, showTitle, startTimeMs, leadMinutes ->
+            addShowReminder(streamId, channelName, showTitle, startTimeMs, leadMinutes)
+        },
+        onReminderDelete = { id -> deleteShowReminder(id) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -124,6 +169,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var bannerAutoHideJob: Job? = null
     private var autoTuneJob: Job? = null
     private var travelFallbackJob: Job? = null
+    private var reminderTickerJob: Job? = null
     private var bootAutoTuneAttempted: Boolean = false
     private var loadedFromCacheOnly: Boolean = false
     private var isForeground: Boolean = true
@@ -175,6 +221,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         observeLastWatchedChannel()
         observeEmbeddedTailscale()
         observeSettings()
+        observeReminders()
+        observeMicLevel()
+        startReminderTicker()
     }
 
     private fun registerNetworkCallback() {
@@ -255,7 +304,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             wifiState = state.wifiState,
             diagnostics = state.diagnosticsReport,
             liveCategories = state.liveCategories,
-            liveChannels = webChannels
+            liveChannels = webChannels,
+            assistantState = state.assistantState,
+            reminders = state.showReminders
         )
     }
 
@@ -518,6 +569,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 RemoteAction.TAILSCALE -> {
                     closeTransientOverlays()
                     openTailscaleOverlay()
+                }
+                RemoteAction.ASSISTANT -> {
+                    openAssistantOverlay()
                 }
                 RemoteAction.SEARCH_TEXT -> {
                     jumpToSection(HomeNavSection.SEARCH)
@@ -1899,6 +1953,291 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepository.clearFavoriteChannels() }
     }
 
+    fun saveAssistantSettings(
+        baseUrl: String,
+        apiKey: String,
+        chatModel: String,
+        sttModel: String,
+        ttsModel: String,
+        ttsVoice: String
+    ) {
+        viewModelScope.launch {
+            settingsRepository.updateAssistantSettings(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                chatModel = chatModel,
+                sttModel = sttModel,
+                ttsModel = ttsModel,
+                ttsVoice = ttsVoice
+            )
+            showTemporaryBanner("Saved voice assistant settings.")
+        }
+    }
+
+    fun fetchAssistantModels() {
+        viewModelScope.launch { fetchAssistantModelsInternal() }
+    }
+
+    private suspend fun fetchAssistantModelsInternal(): Result<List<String>> {
+        val s = _uiState.value.settings
+        _uiState.update { it.copy(assistantState = it.assistantState.copy(isLoadingModels = true, errorMessage = null)) }
+        val res = assistantClient.listModels(s.assistantBaseUrl, s.assistantApiKey)
+        res.onSuccess { models ->
+            _uiState.update {
+                it.copy(
+                    assistantState = it.assistantState.copy(
+                        availableModels = models,
+                        isLoadingModels = false,
+                        errorMessage = null
+                    )
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    assistantState = it.assistantState.copy(
+                        isLoadingModels = false,
+                        errorMessage = err.message ?: "Failed to fetch models"
+                    )
+                )
+            }
+        }
+        return res
+    }
+
+    fun openAssistantOverlay() {
+        _uiState.update {
+            it.copy(
+                isAssistantOverlayOpen = true,
+                isSettingsOpen = false,
+                isWifiOverlayOpen = false,
+                isTailscaleOverlayOpen = false,
+                isCustomizeRowsOpen = false
+            )
+        }
+    }
+
+    fun closeAssistantOverlay() {
+        if (voiceRecorder.isRecording) voiceRecorder.cancel()
+        assistantAudioPlayer.stop()
+        _uiState.update {
+            it.copy(
+                isAssistantOverlayOpen = false,
+                assistantState = it.assistantState.copy(phase = AssistantPhase.IDLE, micLevel = 0f)
+            )
+        }
+    }
+
+    fun toggleVoiceListening() {
+        if (voiceRecorder.isRecording) {
+            val wav = voiceRecorder.stopAndEncodeWav()
+            askAssistantAudio(wav, filename = "voice.wav", mimeType = "audio/wav", speakOnTv = true)
+        } else {
+            assistantAudioPlayer.stop()
+            val started = voiceRecorder.start()
+            started.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        assistantState = it.assistantState.copy(
+                            phase = AssistantPhase.LISTENING,
+                            errorMessage = null
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        assistantState = it.assistantState.copy(
+                            phase = AssistantPhase.ERROR,
+                            errorMessage = err.message ?: "Microphone unavailable"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun askAssistantText(text: String, speakOnTv: Boolean = true) {
+        viewModelScope.launch {
+            handleAssistantTextInternal(text, speakOnTv = speakOnTv, returnAudio = false)
+        }
+    }
+
+    fun askAssistantAudio(
+        bytes: ByteArray,
+        filename: String = "voice.wav",
+        mimeType: String = "audio/wav",
+        speakOnTv: Boolean = true
+    ) {
+        viewModelScope.launch {
+            handleAssistantAudioInternal(bytes, filename, mimeType, speakOnTv = speakOnTv, returnAudio = false)
+        }
+    }
+
+    private suspend fun handleAssistantTextInternal(
+        text: String,
+        speakOnTv: Boolean,
+        returnAudio: Boolean
+    ): AssistantReply {
+        _uiState.update {
+            it.copy(
+                assistantState = it.assistantState.copy(
+                    phase = AssistantPhase.THINKING,
+                    lastTranscript = text,
+                    errorMessage = null
+                )
+            )
+        }
+        val reply = assistantHarness.handleTextTurn(text, synthesizeTts = speakOnTv || returnAudio)
+        applyAssistantReply(reply, speakOnTv)
+        return reply
+    }
+
+    private suspend fun handleAssistantAudioInternal(
+        bytes: ByteArray,
+        filename: String,
+        mimeType: String,
+        speakOnTv: Boolean,
+        returnAudio: Boolean
+    ): AssistantReply {
+        _uiState.update {
+            it.copy(
+                assistantState = it.assistantState.copy(
+                    phase = AssistantPhase.THINKING,
+                    errorMessage = null
+                )
+            )
+        }
+        val reply = assistantHarness.handleAudioTurn(
+            audioBytes = bytes,
+            filename = filename,
+            mimeType = mimeType,
+            synthesizeTts = speakOnTv || returnAudio
+        )
+        applyAssistantReply(reply, speakOnTv)
+        return reply
+    }
+
+    private fun applyAssistantReply(reply: AssistantReply, speakOnTv: Boolean) {
+        val nextPhase = when {
+            reply.error != null -> AssistantPhase.ERROR
+            speakOnTv && reply.audioMp3 != null -> AssistantPhase.SPEAKING
+            else -> AssistantPhase.IDLE
+        }
+        _uiState.update {
+            it.copy(
+                assistantState = it.assistantState.copy(
+                    phase = nextPhase,
+                    micLevel = 0f,
+                    lastTranscript = reply.transcript.ifBlank { it.assistantState.lastTranscript },
+                    lastReply = reply.reply,
+                    errorMessage = reply.error,
+                    history = assistantHarness.currentHistory()
+                )
+            )
+        }
+        if (speakOnTv && reply.audioMp3 != null) {
+            assistantAudioPlayer.playMp3(reply.audioMp3) {
+                _uiState.update { s ->
+                    if (s.assistantState.phase == AssistantPhase.SPEAKING) {
+                        s.copy(assistantState = s.assistantState.copy(phase = AssistantPhase.IDLE))
+                    } else s
+                }
+            }
+        }
+    }
+
+    fun clearAssistantHistory() {
+        assistantHarness.clearHistory()
+        _uiState.update {
+            it.copy(
+                assistantState = it.assistantState.copy(
+                    history = emptyList(),
+                    lastTranscript = "",
+                    lastReply = "",
+                    errorMessage = null,
+                    phase = AssistantPhase.IDLE
+                )
+            )
+        }
+    }
+
+    fun addShowReminder(
+        streamId: String,
+        channelName: String,
+        showTitle: String,
+        startTimeMs: Long,
+        leadMinutes: Int = 2
+    ): ShowReminder = reminderStore.addReminder(streamId, channelName, showTitle, startTimeMs, leadMinutes)
+
+    fun deleteShowReminder(id: String): Boolean = reminderStore.removeReminder(id) != null
+
+    fun dismissReminderAlert() {
+        _uiState.update { it.copy(activeReminderAlert = null) }
+    }
+
+    fun tuneReminderChannel(reminder: ShowReminder) {
+        dismissReminderAlert()
+        val channel = _uiState.value.liveChannels.firstOrNull {
+            it.streamId == reminder.streamId || it.name.equals(reminder.channelName, ignoreCase = true)
+        }
+        if (channel != null) {
+            viewModelScope.launch {
+                closeTransientOverlays()
+                playLiveChannel(channel)
+            }
+        } else {
+            showTemporaryBanner("Channel '${reminder.channelName}' not found.")
+        }
+    }
+
+    private fun observeReminders() {
+        viewModelScope.launch {
+            reminderStore.reminders.collectLatest { list ->
+                _uiState.update { it.copy(showReminders = list) }
+            }
+        }
+    }
+
+    private fun observeMicLevel() {
+        viewModelScope.launch {
+            voiceRecorder.micLevel.collectLatest { lvl ->
+                _uiState.update { s ->
+                    if (s.assistantState.phase == AssistantPhase.LISTENING) {
+                        s.copy(assistantState = s.assistantState.copy(micLevel = lvl))
+                    } else s
+                }
+            }
+        }
+    }
+
+    private fun startReminderTicker() {
+        reminderTickerJob?.cancel()
+        reminderTickerJob = viewModelScope.launch {
+            while (true) {
+                delay(15_000L)
+                val due = reminderStore.dueReminders()
+                val next = due.firstOrNull() ?: continue
+                val fired = reminderStore.markFired(next.id) ?: continue
+                _uiState.update { it.copy(activeReminderAlert = fired) }
+                val s = _uiState.value.settings
+                if (s.assistantTtsModel.isNotBlank() && s.assistantBaseUrl.isNotBlank()) {
+                    val alertText = "Reminder: ${fired.showTitle} is starting soon on ${fired.channelName}."
+                    val mp3 = assistantClient.synthesizeSpeech(
+                        baseUrl = s.assistantBaseUrl,
+                        apiKey = s.assistantApiKey,
+                        model = s.assistantTtsModel,
+                        voice = s.assistantTtsVoice,
+                        text = alertText
+                    ).getOrNull()
+                    if (mp3 != null) {
+                        assistantAudioPlayer.playMp3(mp3)
+                    }
+                }
+            }
+        }
+    }
+
     fun openHomeLauncherSettings() {
         val ctx = getApplication<Application>()
         val homeSettings = Intent(Settings.ACTION_HOME_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
@@ -1964,6 +2303,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         bannerAutoHideJob?.cancel()
         autoTuneJob?.cancel()
         travelFallbackJob?.cancel()
+        reminderTickerJob?.cancel()
+        voiceRecorder.cancel()
+        assistantAudioPlayer.stop()
         if (networkCallbackRegistered) {
             val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             runCatching { cm?.unregisterNetworkCallback(networkCallback) }
