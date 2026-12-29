@@ -345,6 +345,7 @@ data class LauncherSettings(
     val bufferProfile: BufferProfile = BufferProfile.FAST_ZAP,
     val aiCaptionModel: AiCaptionModel = AiCaptionModel.KROKO_65M,
     val preloadAiCaptionEngine: Boolean = false,
+    val aiCcAlwaysListen: Boolean = true,
     val tintColor: AppTintColor = AppTintColor.MAGENTA,
     val sidebarName: String = "xtream",
     val sidebarIcon: SidebarBrandIcon = SidebarBrandIcon.LETTER,

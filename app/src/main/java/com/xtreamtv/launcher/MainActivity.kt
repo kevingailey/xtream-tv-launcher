@@ -28,6 +28,7 @@ import com.xtreamtv.launcher.data.assistant.LocalTtsManager
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
+import com.xtreamtv.launcher.data.player.VideoFrameRingBuffer
 import kotlinx.coroutines.launch
 import com.xtreamtv.launcher.ui.LauncherViewModel
 import com.xtreamtv.launcher.ui.RemoteUiEvent
@@ -61,8 +62,8 @@ class MainActivity : ComponentActivity() {
                 aiModelManager.stateFor(selectedAiModel)
             }.collectAsState()
 
-            LaunchedEffect(uiState.settings.preloadAiCaptionEngine, selectedAiModel, aiModelState) {
-                if (uiState.settings.preloadAiCaptionEngine) {
+            LaunchedEffect(uiState.settings.preloadAiCaptionEngine, uiState.settings.aiCcAlwaysListen, selectedAiModel, aiModelState) {
+                if (uiState.settings.preloadAiCaptionEngine || uiState.settings.aiCcAlwaysListen) {
                     val ready = aiModelState as? ModelDownloadState.Ready ?: return@LaunchedEffect
                     kotlinx.coroutines.delay(8_000L)
                     CaptionEnginePool.preload(ready.paths)
@@ -172,6 +173,7 @@ class MainActivity : ComponentActivity() {
                             bufferProfile = uiState.settings.bufferProfile,
                             aiCaptionModel = uiState.settings.aiCaptionModel,
                             aiCcEnabled = uiState.aiCcEnabled,
+                            aiCcAlwaysListen = uiState.settings.aiCcAlwaysListen,
                             nativeCcEnabled = uiState.nativeCcEnabled,
                             captionTextColor = uiState.settings.captionTextColor,
                             captionBackgroundStyle = uiState.settings.captionBackgroundStyle,
@@ -206,6 +208,11 @@ class MainActivity : ComponentActivity() {
                             pendingSeekPositionMs = uiState.pendingSeekPositionMs,
                             pendingSeekLabel = uiState.pendingSeekLabel,
                             pendingSeekNonce = uiState.pendingSeekNonce,
+                            openXRayNonce = uiState.openXRayNonce,
+                            preferredAudioLanguage = uiState.preferredAudioLanguage,
+                            preferredSubtitleLanguage = uiState.preferredSubtitleLanguage,
+                            trackPrefNonce = uiState.trackPrefNonce,
+                            onPlaybackPositionTick = viewModel::updateActivePlaybackPosition,
                             onJumpToCrunchTimeAlert = viewModel::jumpToCrunchTimeAlert,
                             onDismissCrunchTimeAlert = viewModel::dismissCrunchTimeAlert,
                             onSwitchToSportsEntry = viewModel::switchToSportsEntry,
@@ -334,6 +341,7 @@ class MainActivity : ComponentActivity() {
                             aiCaptionModelState = aiModelState,
                             onSelectAiCaptionModel = viewModel::setAiCaptionModel,
                             onTogglePreloadAiCaptionEngine = viewModel::setPreloadAiCaptionEngine,
+                            onToggleAiCcAlwaysListen = viewModel::setAiCcAlwaysListen,
                             onToggleCommercialDetectionEnabled = viewModel::setCommercialDetectionEnabled,
                             onToggleAutoSkipCommercials = viewModel::setAutoSkipCommercials,
                             onToggleAutoMuteCommercials = viewModel::setAutoMuteCommercials,
@@ -420,6 +428,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        VideoFrameRingBuffer.clear()
         CaptionEnginePool.releaseAll()
         LocalTtsManager.forContext(applicationContext).releaseRuntime()
         super.onDestroy()

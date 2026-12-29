@@ -52,6 +52,7 @@ enum class SettingKey(
     BUFFER_PROFILE("bufferProfile", "Stream Buffer Profile", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     AI_CAPTION_MODEL("aiCaptionModel", "AI Caption Model", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     PRELOAD_AI_CAPTION_ENGINE("preloadAiCaptionEngine", "Preload AI Caption Engine on Launch", "Playback & Catch-Up", SettingInputType.TOGGLE),
+    AI_CC_ALWAYS_LISTEN("aiCcAlwaysListen", "Always-On AI CC Engine (Background Harness)", "Playback & Catch-Up", SettingInputType.TOGGLE),
     TINT_COLOR("tintColor", "Tint Color", "Appearance & Tint Color", SettingInputType.COLOR_SELECT),
     SIDEBAR_NAME("sidebarName", "Sidebar Name", "Appearance & Tint Color", SettingInputType.TEXT),
     SIDEBAR_ICON("sidebarIcon", "Sidebar Icon", "Appearance & Tint Color", SettingInputType.SINGLE_SELECT),
@@ -126,6 +127,7 @@ data class SettingsPatch(
     val bufferProfile: BufferProfile? = null,
     val aiCaptionModel: AiCaptionModel? = null,
     val preloadAiCaptionEngine: Boolean? = null,
+    val aiCcAlwaysListen: Boolean? = null,
     val tintColor: AppTintColor? = null,
     val sidebarName: String? = null,
     val sidebarIcon: SidebarBrandIcon? = null,
@@ -278,6 +280,7 @@ object SettingsSchema {
         put(SettingKey.BUFFER_PROFILE.jsonKey, settings.bufferProfile.name)
         put(SettingKey.AI_CAPTION_MODEL.jsonKey, settings.aiCaptionModel.name)
         put(SettingKey.PRELOAD_AI_CAPTION_ENGINE.jsonKey, settings.preloadAiCaptionEngine)
+        put(SettingKey.AI_CC_ALWAYS_LISTEN.jsonKey, settings.aiCcAlwaysListen)
         put(SettingKey.TINT_COLOR.jsonKey, settings.tintColor.name)
         put(SettingKey.SIDEBAR_NAME.jsonKey, settings.sidebarName)
         put(SettingKey.SIDEBAR_ICON.jsonKey, settings.sidebarIcon.name)
@@ -359,6 +362,9 @@ object SettingsSchema {
         }
         val preloadAiCaptionEngine = body[SettingKey.PRELOAD_AI_CAPTION_ENGINE.jsonKey]?.let {
             requireBoolean(SettingKey.PRELOAD_AI_CAPTION_ENGINE, it)
+        }
+        val aiCcAlwaysListen = body[SettingKey.AI_CC_ALWAYS_LISTEN.jsonKey]?.let {
+            requireBoolean(SettingKey.AI_CC_ALWAYS_LISTEN, it)
         }
         val tintColor = body[SettingKey.TINT_COLOR.jsonKey]?.let {
             requireEnum(SettingKey.TINT_COLOR, it, AppTintColor.entries)
@@ -519,6 +525,7 @@ object SettingsSchema {
             bufferProfile = bufferProfile,
             aiCaptionModel = aiCaptionModel,
             preloadAiCaptionEngine = preloadAiCaptionEngine,
+            aiCcAlwaysListen = aiCcAlwaysListen,
             tintColor = tintColor,
             sidebarName = sidebarName,
             sidebarIcon = sidebarIcon,
@@ -586,6 +593,7 @@ object SettingsSchema {
             bufferProfile = patch.bufferProfile ?: current.bufferProfile,
             aiCaptionModel = patch.aiCaptionModel ?: current.aiCaptionModel,
             preloadAiCaptionEngine = patch.preloadAiCaptionEngine ?: current.preloadAiCaptionEngine,
+            aiCcAlwaysListen = patch.aiCcAlwaysListen ?: current.aiCcAlwaysListen,
             tintColor = patch.tintColor ?: current.tintColor,
             sidebarName = patch.sidebarName?.trim()?.take(24)?.ifBlank { "xtream" } ?: current.sidebarName,
             sidebarIcon = patch.sidebarIcon ?: current.sidebarIcon,
@@ -727,6 +735,7 @@ object SettingsUiManifest {
         SettingKey.BUFFER_PROFILE to "SettingsOverlay.kt",
         SettingKey.AI_CAPTION_MODEL to "SettingsOverlay.kt",
         SettingKey.PRELOAD_AI_CAPTION_ENGINE to "SettingsOverlay.kt",
+        SettingKey.AI_CC_ALWAYS_LISTEN to "SettingsOverlay.kt",
         SettingKey.TINT_COLOR to "SettingsOverlay.kt",
         SettingKey.SIDEBAR_NAME to "SettingsOverlay.kt",
         SettingKey.SIDEBAR_ICON to "SettingsOverlay.kt",

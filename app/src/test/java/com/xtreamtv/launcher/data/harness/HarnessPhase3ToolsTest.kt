@@ -286,9 +286,9 @@ class HarnessPhase3ToolsTest {
             val base = "http://127.0.0.1:$port"
 
             val manifest = json.parseToJsonElement(httpGet("$base/api/harness/manifest").body).jsonObject
-            assertEquals(3, manifest.getValue("version").jsonPrimitive.int)
+            assertEquals(6, manifest.getValue("version").jsonPrimitive.int)
             val toolsList = manifest.getValue("tools").jsonArray.map { it.jsonPrimitive.content }
-            assertEquals(26, toolsList.size)
+            assertEquals(36, toolsList.size)
             assertTrue(toolsList.contains("get_game_stats"))
             assertTrue(toolsList.contains("catch_me_up"))
             assertTrue(toolsList.contains("run_routine"))

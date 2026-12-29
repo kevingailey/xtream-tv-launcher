@@ -28,14 +28,16 @@ object BuiltInAppDirectory {
             aliases = listOf("paramount", "paramount+", "paramount plus", "cbs"),
             packageCandidates = listOf("com.cbs.ott", "com.cbs.app", "com.cbs.ca"),
             defaultUri = "https://www.paramountplus.com/live-tv/",
-            contentUriTemplate = "https://www.paramountplus.com/shows/{id}"
+            contentUriTemplate = "https://www.paramountplus.com/shows/{id}",
+            searchUriTemplate = "https://www.paramountplus.com/search/?q={query}"
         ),
         AppDeepLinkSpec(
             appName = "MLB",
             aliases = listOf("mlb", "mlb.tv", "mlb tv", "baseball"),
             packageCandidates = listOf("com.bamnetworks.mobile.android.gameday.atbat"),
             defaultUri = "mlb://scores",
-            contentUriTemplate = "https://www.mlb.com/tv/g{id}"
+            contentUriTemplate = "https://www.mlb.com/tv/g{id}",
+            searchUriTemplate = "https://www.mlb.com/search?q={query}"
         ),
         AppDeepLinkSpec(
             appName = "Disney+",
@@ -70,19 +72,22 @@ object BuiltInAppDirectory {
             aliases = listOf("hulu"),
             packageCandidates = listOf("com.hulu.plus"),
             defaultUri = "https://www.hulu.com/",
-            contentUriTemplate = "https://www.hulu.com/watch/{id}"
+            contentUriTemplate = "https://www.hulu.com/watch/{id}",
+            searchUriTemplate = "https://www.hulu.com/search?q={query}"
         ),
         AppDeepLinkSpec(
             appName = "ESPN",
             aliases = listOf("espn", "sportscenter"),
             packageCandidates = listOf("com.espn.gtv"),
-            defaultUri = "sportscenter://x-callback-url/showWatchStream"
+            defaultUri = "sportscenter://x-callback-url/showWatchStream",
+            searchUriTemplate = "https://www.espn.com/search/_/q/{query}"
         ),
         AppDeepLinkSpec(
             appName = "Plex",
             aliases = listOf("plex"),
             packageCandidates = listOf("com.plexapp.android"),
-            defaultUri = "plex://"
+            defaultUri = "plex://",
+            searchUriTemplate = "plex://search?query={query}"
         ),
         AppDeepLinkSpec(
             appName = "YouTube",
@@ -272,5 +277,48 @@ object BuiltInAppDirectory {
         val validated = validateDeepLinkUri(rendered)
             ?: return Result.failure(IllegalArgumentException("Resolved URI is invalid or unsafe: '$rendered'"))
         return Result.success(validated)
+    }
+
+    fun resolveAppActionUri(
+        appQuery: String,
+        contentQuery: String,
+        mode: String,
+        installed: List<TvAppInfo> = emptyList()
+    ): Result<Pair<String, String>> {
+        val cleanApp = appQuery.trim()
+        if (cleanApp.isBlank()) {
+            return Result.failure(IllegalArgumentException("App name is required"))
+        }
+        val lower = cleanApp.lowercase()
+        val spec = SPECS.firstOrNull { s ->
+            s.appName.equals(lower, ignoreCase = true) || s.aliases.any { it.equals(lower, ignoreCase = true) }
+        }
+        val resolvedPkg = resolvePackageForAppName(cleanApp, installed).orEmpty()
+        val cleanMode = mode.trim().lowercase().ifBlank {
+            if (contentQuery.isNotBlank()) "search" else "open"
+        }
+        val cleanContent = contentQuery.trim()
+        return when (cleanMode) {
+            "open" -> Result.success("" to resolvedPkg)
+            "live" -> {
+                val uri = spec?.defaultUri.orEmpty()
+                Result.success(uri to resolvedPkg)
+            }
+            "search" -> {
+                if (spec == null) {
+                    return Result.failure(IllegalArgumentException("No built-in search deep link for '$cleanApp'"))
+                }
+                if (spec.appName == "Channels DVR" && cleanContent.all { it.isDigit() || it == '.' } && cleanContent.isNotBlank()) {
+                    return renderUriTemplate(spec.contentUriTemplate, mapOf("channel" to cleanContent))
+                        .map { it to resolvedPkg }
+                }
+                if (cleanContent.isBlank() || spec.searchUriTemplate.isBlank()) {
+                    return Result.success(spec.defaultUri to resolvedPkg)
+                }
+                renderUriTemplate(spec.searchUriTemplate, mapOf("query" to cleanContent))
+                    .map { it to resolvedPkg }
+            }
+            else -> Result.failure(IllegalArgumentException("Unsupported mode '$mode' (use search, open, or live)"))
+        }
     }
 }

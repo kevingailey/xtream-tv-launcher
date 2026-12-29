@@ -66,6 +66,7 @@ data class RemoteNowPlaying(
     val isLive: Boolean = false,
     val canRestart: Boolean = false,
     val aiCcEnabled: Boolean = false,
+    val aiCcListening: Boolean = false,
     val nativeCcEnabled: Boolean = false,
     val inCommercial: Boolean = false,
     val commercialSpanCount: Int = 0

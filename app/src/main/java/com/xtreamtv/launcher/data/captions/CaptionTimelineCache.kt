@@ -25,8 +25,8 @@ data class CaptionSearchHit(
  * transcribed span, cached captions replay in sync with playback position and live ASR pauses.
  */
 object CaptionTimelineCache {
-    const val MAX_STREAMS: Int = 6
-    const val MAX_CUES_PER_STREAM: Int = 1_200
+    const val MAX_STREAMS: Int = 8
+    const val MAX_CUES_PER_STREAM: Int = 3_600
     const val SPAN_MERGE_GAP_MS: Long = 2_000L
     const val FRONTIER_MARGIN_MS: Long = 500L
 

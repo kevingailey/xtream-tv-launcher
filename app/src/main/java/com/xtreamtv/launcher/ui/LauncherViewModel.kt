@@ -32,6 +32,7 @@ import com.xtreamtv.launcher.data.assistant.SystemTtsEngine
 import com.xtreamtv.launcher.data.assistant.VoiceFeedbackStore
 import com.xtreamtv.launcher.data.player.LiveTimeshiftServer
 import com.xtreamtv.launcher.data.player.VideoFrameGrabber
+import com.xtreamtv.launcher.data.player.VideoFrameRingBuffer
 import com.xtreamtv.launcher.data.update.OtaUpdateManager
 import com.xtreamtv.launcher.data.update.OtaUpdateState
 import com.xtreamtv.launcher.data.model.CaptionBackgroundStyle
@@ -39,10 +40,26 @@ import com.xtreamtv.launcher.data.model.CaptionPosition
 import com.xtreamtv.launcher.data.model.CaptionTextColor
 import com.xtreamtv.launcher.data.model.CaptionTextSize
 import com.xtreamtv.launcher.data.captions.CaptionSearchHit
+import com.xtreamtv.launcher.data.captions.HighlightKind
 import com.xtreamtv.launcher.data.captions.HighlightTimelineCache
 import com.xtreamtv.launcher.data.captions.TimelineHighlight
 import com.xtreamtv.launcher.data.harness.AiTvIntelligenceService
+import com.xtreamtv.launcher.data.harness.ChannelSportsBadge
 import com.xtreamtv.launcher.data.harness.CuratorPick
+import com.xtreamtv.launcher.data.harness.SessionHistoryStore
+import com.xtreamtv.launcher.data.harness.SoulProfileStore
+import com.xtreamtv.launcher.data.harness.WatchAutomationRule
+import com.xtreamtv.launcher.data.harness.WatchAutomationStore
+import com.xtreamtv.launcher.data.harness.WatchTriggerEvaluator
+import com.xtreamtv.launcher.data.harness.WebLookupService
+import com.xtreamtv.launcher.data.harness.WebhookStore
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.Collections
 import com.xtreamtv.launcher.data.harness.CuratorResult
 import com.xtreamtv.launcher.data.harness.XRayContextResult
 import com.xtreamtv.launcher.data.model.SmartAudioProfile
@@ -162,6 +179,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val buttonRemapper = RemoteButtonRemapper(rootTools)
     private val shortcutStore = HarnessShortcutStore(File(application.filesDir, "harness_shortcuts.json"))
     private val routineStore = TvRoutineStore(File(application.filesDir, "tv_routines.json"))
+    private val watchAutomationStore = WatchAutomationStore(File(application.filesDir, "watch_automations.json"))
+    private val soulStore = SoulProfileStore(File(application.filesDir, "SOUL.md"))
+    private val sessionHistory = SessionHistoryStore()
+    private val webhookStore = WebhookStore(
+        storageFile = File(application.filesDir, "tv_webhooks.json"),
+        tailnetProxyProvider = { embeddedTailscale.state.value.forwardProxyAddr.takeIf { it.isNotBlank() } }
+    )
+    private val webLookupService = WebLookupService()
     private val deepLinkExecutor = DeepLinkExecutor(application, appsRepository, rootTools)
     private val sportsRepository = LiveSportsRepository(
         cacheFile = File(application.filesDir, "sports_scoreboard_cache.json")
@@ -232,6 +257,62 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onListRoutines = { routineStore.listAll() },
         onRunRoutine = { query -> runRoutineForHarness(query) },
         onPinGameScore = { query, action -> pinGameScoreForHarness(query, action) },
+        onSeekRelative = { deltaSeconds -> seekRelativeForHarness(deltaSeconds) },
+        onJumpToMoment = { action, query -> jumpToMomentForHarness(action, query) },
+        onPlayerSettings = { audioProfile, nativeCc, captionSize, captionColor, captionPosition, audioLang, subtitleLang ->
+            applyPlayerSettingsForHarness(audioProfile, nativeCc, captionSize, captionColor, captionPosition, audioLang, subtitleLang)
+        },
+        onTvIntelligence = { mode, mood, openUi -> runTvIntelligenceForHarness(mode, mood, openUi) },
+        onDeviceNetwork = { action, arg -> handleDeviceNetworkForHarness(action, arg) },
+        onPlayInApp = { app, query, mode -> playInAppForHarness(app, query, mode) },
+        onWatchAutomation = { action, ruleId, name, triggerType, cronExpr, intervalMinutes, teamOrLeague, pointMargin, actionType, actionArg, oneShot ->
+            handleWatchAutomationForHarness(action, ruleId, name, triggerType, cronExpr, intervalMinutes, teamOrLeague, pointMargin, actionType, actionArg, oneShot)
+        },
+        onListWebhooks = { webhookStore.listAll(maskSecrets = false) },
+        onCallWebhook = { name, payload -> callWebhookForHarness(name, payload) },
+        onWebLookup = { query, kind -> webLookupService.lookup(query, kind) },
+        soulProfileProvider = { soulStore.current() },
+        onUpdateSoul = { section, entry, mode ->
+            soulStore.updateSection(section, entry, mode).map { profile ->
+                _uiState.update { recomputeSportsHudState(it) }
+                val verb = if (mode.equals("remove", ignoreCase = true)) "Removed" else "Saved"
+                "$verb \"$entry\" in SOUL.md ($section). Favorite teams: ${profile.favoriteTeams.joinToString(", ").ifBlank { "none" }}."
+            }
+        },
+        ambientContextProvider = { buildAmbientContextLine() },
+        onRecallHistory = { kind, query, minutes -> recallHistoryForHarness(kind, query, minutes) },
+        isLocalVisionReadyProvider = { localLlm.hasMmproj() },
+        onCaptureLocalVisionFrame = {
+            val active = _uiState.value.fullscreenPlayback
+            val mediaKey = active?.let { CaptionTimelineCache.mediaKeyFor(it) }
+            val label = active?.let { activeTargetLabel(it) }.orEmpty()
+            VideoFrameGrabber.captureFrameJpegDataUrl(
+                width = 512,
+                height = 288,
+                quality = 70,
+                preferFreshRingMs = 8_000L,
+                mediaKey = mediaKey,
+                channelOrTitle = label,
+                allowRingFallback = true
+            ) {
+                rootTools.captureScreenPng()
+            }
+        },
+        onGetRecentVisionFrames = { maxFrames, _ ->
+            val now = System.currentTimeMillis()
+            val activeKey = _uiState.value.fullscreenPlayback?.let { CaptionTimelineCache.mediaKeyFor(it) }
+            val frames = VideoFrameRingBuffer.recent(count = maxFrames, mediaKey = activeKey, nowMs = now)
+                .ifEmpty { VideoFrameRingBuffer.recent(count = maxFrames, mediaKey = null, nowMs = now) }
+            frames.map { f ->
+                val ageSec = ((now - f.timestampMs).coerceAtLeast(0L) / 1_000L)
+                val ageLabel = when {
+                    ageSec < 60L -> "${ageSec}s ago"
+                    else -> "${ageSec / 60L}m${if (ageSec % 60L >= 10L) "${ageSec % 60L}s" else ""} ago"
+                }
+                val source = f.channelOrTitle.takeIf { it.isNotBlank() }?.let { " on $it" }.orEmpty()
+                "$ageLabel$source" to VideoFrameGrabber.encodeJpegDataUrl(f.jpegBytes)
+            }
+        },
         onLocalTts = { text ->
             if (localTts.refreshState() !is LocalTtsState.Ready) {
                 localTts.downloadModel().getOrElse { return@AssistantHarness Result.failure(it) }
@@ -257,11 +338,26 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         },
         onRecordFeedback = { userText, reply, toolCalls, source, contextLine ->
+            sessionHistory.recordInteraction(
+                kind = "VOICE_ACTION",
+                title = userText.take(80),
+                detail = toolCalls.joinToString(",") { it.name }.ifBlank { source }
+            )
             voiceFeedbackStore.recordTurn(userText, reply, toolCalls, source, contextLine)
             refreshFeedbackCounts()
         },
         onCaptureScreenFrame = {
-            VideoFrameGrabber.captureFrameJpegDataUrl(640, 360, 72) {
+            val active = _uiState.value.fullscreenPlayback
+            val mediaKey = active?.let { CaptionTimelineCache.mediaKeyFor(it) }
+            val label = active?.let { activeTargetLabel(it) }.orEmpty()
+            VideoFrameGrabber.captureFrameJpegDataUrl(
+                width = 640,
+                height = 360,
+                quality = 72,
+                mediaKey = mediaKey,
+                channelOrTitle = label,
+                allowRingFallback = true
+            ) {
                 rootTools.captureScreenPng()
             }
         }
@@ -314,6 +410,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onLocalLlmDelete = { localLlm.deleteModel() },
         onLocalLlmStop = { localLlm.stopServer() },
         onLocalLlmTest = { testLocalLlmInternal() },
+        onLocalLlmDownloadMmproj = { url -> localLlm.downloadMmproj(url) },
+        onLocalLlmDeleteMmproj = { localLlm.deleteMmproj() },
+        onGetSoul = { soulStore.current() },
+        onSaveSoul = { md ->
+            soulStore.saveRaw(md).also { if (it.isSuccess) _uiState.update { st -> recomputeSportsHudState(st) } }
+        },
+        onResetSoul = {
+            soulStore.resetToTemplate().also { _uiState.update { st -> recomputeSportsHudState(st) } }
+        },
+        onRecallHistory = { kind, query, minutes -> recallHistoryForHarness(kind, query, minutes) },
         onOtaCheck = {
             val s = _uiState.value.settings
             otaUpdateManager.checkForUpdate(s.otaGithubRepo, s.otaGithubToken)
@@ -396,7 +502,40 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val seekable = target != null && (target !is FullscreenPlaybackTarget.Live || _uiState.value.settings.liveTimeshiftEnabled)
             Triple(hits, highlights, cueCount to seekable)
         },
-        onJumpToCaptionPosition = { posMs, label -> requestSeekTo(posMs, label) }
+        onJumpToCaptionPosition = { posMs, label -> requestSeekTo(posMs, label) },
+        onListWebhooks = { mask -> webhookStore.listAll(maskSecrets = mask) },
+        onUpsertWebhook = { name, url, method, headers, bodyTemplate, desc, id ->
+            webhookStore.upsert(name, url, method, headers, bodyTemplate, desc, id)
+                .also { refreshAutomationAndWebhookCounts() }
+        },
+        onDeleteWebhook = { id ->
+            webhookStore.delete(id).also { refreshAutomationAndWebhookCounts() }
+        },
+        onRunWebhook = { nameOrId, payload -> callWebhookForHarness(nameOrId, payload) },
+        onListAutomations = { watchAutomationStore.listAll() },
+        onUpsertAutomation = { name, triggerType, actionType, actionArg, cronExpr, intervalMinutes, teamOrLeague, pointMargin, oneShot, enabled, id ->
+            watchAutomationStore.upsert(
+                name = name,
+                triggerType = triggerType,
+                actionType = actionType,
+                actionArg = actionArg,
+                cronExpr = cronExpr,
+                intervalMinutes = intervalMinutes,
+                teamOrLeague = teamOrLeague,
+                pointMargin = pointMargin,
+                oneShot = oneShot,
+                enabled = enabled,
+                id = id
+            ).also { refreshAutomationAndWebhookCounts() }
+        },
+        onToggleAutomation = { idOrName, enabled ->
+            watchAutomationStore.setEnabled(idOrName, enabled)
+        },
+        onDeleteAutomation = { idOrName ->
+            watchAutomationStore.delete(idOrName).also { refreshAutomationAndWebhookCounts() }
+        },
+        onRunAutomation = { idOrName -> runWatchAutomationByIdOrName(idOrName) },
+        onWebLookup = { query, kind -> webLookupService.lookup(query, kind) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -421,9 +560,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var autoTuneJob: Job? = null
     private var travelFallbackJob: Job? = null
     private var reminderTickerJob: Job? = null
+    private var automationHeartbeatJob: Job? = null
     private var sportsRefreshJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var assistantSpeakJob: Job? = null
+    @Volatile
+    private var activePlaybackPositionMs: Long = 0L
+    @Volatile
+    private var lastCommercialBreakState: Boolean = false
+    @Volatile
+    private var commercialBreakEnteredAtMs: Long = 0L
+    private val seenLiveGameIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val runningAutomationIds = Collections.synchronizedSet(mutableSetOf<String>())
     @Volatile
     private var sleepTimerEndsAtMs: Long? = null
     @Volatile
@@ -488,8 +636,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         observeLocalLlm()
         observeOtaState()
         refreshFeedbackCounts()
+        refreshAutomationAndWebhookCounts()
         LiveTimeshiftServer.wipeStaleSessions(application.cacheDir)
         startReminderTicker()
+        startAutomationHeartbeat()
         observeSportsBoard()
         startSportsRefresher()
     }
@@ -677,6 +827,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     isLive = true,
                     canRestart = playback.channel.hasCatchUp,
                     aiCcEnabled = state.aiCcEnabled,
+                    aiCcListening = isAiCcListening(state),
                     nativeCcEnabled = state.nativeCcEnabled,
                     inCommercial = state.inCommercialBreak,
                     commercialSpanCount = state.commercialSpanCount
@@ -689,6 +840,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     isLive = false,
                     canRestart = true,
                     aiCcEnabled = state.aiCcEnabled,
+                    aiCcListening = isAiCcListening(state),
                     nativeCcEnabled = state.nativeCcEnabled,
                     inCommercial = state.inCommercialBreak,
                     commercialSpanCount = state.commercialSpanCount
@@ -701,6 +853,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     isLive = false,
                     canRestart = false,
                     aiCcEnabled = state.aiCcEnabled,
+                    aiCcListening = isAiCcListening(state),
                     nativeCcEnabled = state.nativeCcEnabled,
                     inCommercial = state.inCommercialBreak,
                     commercialSpanCount = state.commercialSpanCount
@@ -713,6 +866,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     isLive = false,
                     canRestart = false,
                     aiCcEnabled = state.aiCcEnabled,
+                    aiCcListening = isAiCcListening(state),
                     nativeCcEnabled = state.nativeCcEnabled,
                     inCommercial = state.inCommercialBreak,
                     commercialSpanCount = state.commercialSpanCount
@@ -751,8 +905,22 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             isLive = false,
             canRestart = canRestart,
             aiCcEnabled = state.aiCcEnabled,
+            aiCcListening = isAiCcListening(state),
             nativeCcEnabled = state.nativeCcEnabled
         )
+    }
+
+    private fun isAiCcListening(state: LauncherUiState): Boolean =
+        state.aiCcEnabled || state.settings.aiCcAlwaysListen
+
+    fun setAiCcAlwaysListen(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateAiCcAlwaysListen(enabled)
+            showTemporaryBanner(
+                if (enabled) "Always-on AI CC engine enabled (subtitles stay toggleable)"
+                else "Always-on AI CC engine disabled"
+            )
+        }
     }
 
     fun setAiCcEnabled(enabled: Boolean) {
@@ -825,6 +993,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     if (playback == null || (playback is FullscreenPlaybackTarget.Live && !canSkipLive)) {
                         showTemporaryBanner("Commercial skip is available during Catch-Up, VOD, or Live Timeshift playback.")
                     } else {
+                        sessionHistory.recordInteraction("COMMERCIAL_SKIP", buildNowPlaying(state).title, "")
                         _uiState.update { it.copy(skipCommercialNonce = it.skipCommercialNonce + 1) }
                     }
                 }
@@ -1783,6 +1952,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             settingsRepository.updateLastWatchedChannelId(channel.streamId)
         }
+        sessionHistory.recordChannelTune(
+            streamId = channel.streamId,
+            channelName = channel.name,
+            channelNumber = channel.number,
+            showTitle = channel.currentProgram?.title.orEmpty()
+        )
+        CaptionTranscriptBuffer.setActiveSource(
+            streamId = channel.streamId,
+            channelName = channel.name,
+            showTitle = channel.currentProgram?.title.orEmpty()
+        )
         _uiState.update {
             recomputeSportsHudState(
                 it.copy(
@@ -1863,6 +2043,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             .firstOrNull { it.key == catchUpHistoryKey(channel.streamId, program.id) && !it.watched }
             ?.positionMs ?: 0L
 
+        sessionHistory.recordChannelTune(
+            streamId = channel.streamId,
+            channelName = channel.name,
+            channelNumber = channel.number,
+            showTitle = program.title
+        )
+        CaptionTranscriptBuffer.setActiveSource(
+            streamId = channel.streamId,
+            channelName = channel.name,
+            showTitle = program.title
+        )
         _uiState.update {
             it.copy(
                 catchUpOverlay = null,
@@ -1936,6 +2127,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val resumeMs = resumeOverrideMs ?: state.watchHistory
             .firstOrNull { it.key == movieHistoryKey(movie.streamId) && !it.watched }
             ?.positionMs ?: 0L
+        sessionHistory.closeActiveChannelVisit()
+        sessionHistory.recordInteraction("VOD_PLAY", movie.name, "Movie")
+        CaptionTranscriptBuffer.setActiveSource("movie_${movie.streamId}", movie.name, "Movie")
         _uiState.update {
             it.copy(
                 detailsOverlay = null,
@@ -2019,6 +2213,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val resumeMs = resumeOverrideMs ?: state.watchHistory
             .firstOrNull { it.key == episodeHistoryKey(episode.id) && !it.watched }
             ?.positionMs ?: 0L
+        sessionHistory.closeActiveChannelVisit()
+        sessionHistory.recordInteraction("VOD_PLAY", "${series.name} · ${episode.title}", "Episode")
+        CaptionTranscriptBuffer.setActiveSource("episode_${episode.id}", series.name, episode.title)
         _uiState.update {
             it.copy(
                 detailsOverlay = null,
@@ -2170,6 +2367,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closeFullscreenPlayer() {
+        sessionHistory.closeActiveChannelVisit()
+        CaptionTranscriptBuffer.clearActiveSource()
         _uiState.update {
             recomputeSportsHudState(
                 it.copy(
@@ -2439,9 +2638,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun reportCommercialStatus(inCommercial: Boolean, spanCount: Int) {
+        val wasInCommercial = lastCommercialBreakState
+        val nowMs = System.currentTimeMillis()
+        if (!wasInCommercial && inCommercial) {
+            commercialBreakEnteredAtMs = nowMs
+        } else if (wasInCommercial && !inCommercial && commercialBreakEnteredAtMs > 0L) {
+            val dwellMs = nowMs - commercialBreakEnteredAtMs
+            commercialBreakEnteredAtMs = 0L
+            if (dwellMs >= 15_000L && watchAutomationStore.hasEnabledRules()) {
+                val rules = watchAutomationStore.listAll().filter { it.enabled && it.triggerType == "commercial_end" }
+                if (rules.isNotEmpty()) {
+                    viewModelScope.launch {
+                        rules.forEach { rule ->
+                            executeWatchAutomationRule(rule, "Commercial break ended.")
+                        }
+                    }
+                }
+            }
+        }
+        lastCommercialBreakState = inCommercial
         _uiState.update { s ->
             if (s.inCommercialBreak == inCommercial && s.commercialSpanCount == spanCount) s
             else s.copy(inCommercialBreak = inCommercial, commercialSpanCount = spanCount)
+        }
+    }
+
+    fun updateActivePlaybackPosition(positionMs: Long) {
+        if (positionMs >= 0L) {
+            activePlaybackPositionMs = positionMs
         }
     }
 
@@ -2663,7 +2887,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val loaded = appsRepository.loadTvApps()
             _uiState.update { it.copy(installedApps = loaded) }
         }
-        return deepLinkExecutor.launchApp(query, _uiState.value.installedApps)
+        return deepLinkExecutor.launchApp(query, _uiState.value.installedApps).also { res ->
+            if (res.ok) {
+                sessionHistory.recordInteraction("APP_LAUNCH", query, res.packageName)
+            }
+        }
     }
 
     private suspend fun openDeepLinkForHarness(
@@ -2759,6 +2987,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return Result.failure(it)
         }
         val lower = file.name.lowercase()
+        if (lower == "soul.md") {
+            val md = runCatching { file.readText() }.getOrElse { return Result.failure(it) }
+            val saved = soulStore.saveRaw(md).getOrElse { return Result.failure(it) }
+            _uiState.update { recomputeSportsHudState(it) }
+            return Result.success("Imported SOUL.md (${saved.favoriteTeams.size} favorite teams, ${saved.favoriteLeagues.size} leagues)")
+        }
+        if (lower.endsWith(".gguf")) {
+            return localLlm.installLocalGgufFile(file)
+        }
         if (autoApply && lower.endsWith(".json")) {
             val text = runCatching { file.readText() }.getOrElse { return Result.failure(it) }
             val jsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
@@ -2815,7 +3052,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun handlePlaybackControlForHarness(action: String, steps: Int): Result<String> {
-        val mapped = when (action.trim().lowercase()) {
+        val clean = action.trim().lowercase()
+        if (clean == "skip_commercial") {
+            handleRemoteCommand(RemoteCommand(RemoteAction.SKIP_COMMERCIAL))
+            return Result.success("Skipping commercial")
+        }
+        if (clean == "go_live") {
+            val state = _uiState.value
+            val liveCh = (state.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+                ?: (state.fullscreenPlayback as? FullscreenPlaybackTarget.CatchUp)?.channel
+            return if (liveCh != null) {
+                viewModelScope.launch { playLiveChannel(liveCh) }
+                Result.success("Jumping live on ${liveCh.name}")
+            } else {
+                Result.failure(IllegalStateException("No active live or catch-up channel to return to live."))
+            }
+        }
+        val mapped = when (clean) {
             "play_pause", "pause", "play" -> RemoteAction.PLAY_PAUSE
             "rewind", "back" -> RemoteAction.REWIND
             "fast_forward", "forward", "ff" -> RemoteAction.FAST_FORWARD
@@ -3061,7 +3314,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         } else {
             state.sportsGames
         }
-        val captions = if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(90) else ""
+        val captions = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(90) else ""
         val resolved = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, captions)
             ?: return null to null
         val summary = sportsRepository.getGameStatsSummary(resolved.game, force = false)
@@ -3132,22 +3385,27 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun recomputeSportsHudState(state: LauncherUiState): LauncherUiState {
+        val soul = soulStore.current()
         val switcher = SportsEpgEnricher.buildLiveSportsSwitcherEntries(
             games = state.sportsGames,
             channels = state.liveChannels,
             sportsByChannelId = state.sportsByChannelId
+        ).sortedWith(
+            compareByDescending<LiveSportsChannelEntry> { soul.matchesTeam(it.game) }
+                .thenByDescending { soul.matchesLeague(it.game.league) }
         )
         val playingGameId = state.fullscreenPlayback?.let {
             SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, "")?.game?.id
         }
         val alert = if (state.settings.crunchTimeAlertsEnabled) {
-            SportsEpgEnricher.findCrunchTimeAlerts(
+            val alerts = SportsEpgEnricher.findCrunchTimeAlerts(
                 games = state.sportsGames,
                 channels = state.liveChannels,
                 sportsByChannelId = state.sportsByChannelId,
                 excludeGameId = playingGameId,
                 dismissedEventIds = dismissedCrunchTimeIds
-            ).firstOrNull()
+            )
+            alerts.firstOrNull { soul.matchesTeam(it.game) } ?: alerts.firstOrNull()
         } else null
         val pinnedGames = state.pinnedScoreGameIds.mapNotNull { id ->
             state.sportsGames.firstOrNull { it.id == id }
@@ -3189,7 +3447,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val cleanQuery = query.trim()
         val game = if (cleanQuery.isBlank()) {
             val target = state.fullscreenPlayback
-            val captions = if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(90) else ""
+            val captions = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(90) else ""
             target?.let {
                 SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, captions)?.game
             } ?: state.liveSportsSwitcherEntries.firstOrNull()?.game
@@ -3319,6 +3577,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     val res = runShortcutForHarness(step.arg, emptyMap())
                     summaries.add(res.message)
                 }
+                "call_webhook" -> {
+                    val res = callWebhookForHarness(step.arg, "")
+                    summaries.add(res.message)
+                }
             }
         }
         val msg = "Ran ${routine.name}: ${summaries.joinToString(", ")}"
@@ -3423,7 +3685,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (cleanQuery.isNotBlank()) {
             val summary = getGameStatsForHarness(query = cleanQuery, league = "", eventId = "").second
             if (summary != null) {
-                return catchMeUpService.buildGameRecap(summary, "", state.settings)
+                return catchMeUpService.buildGameRecap(summary, "", state.settings, soulProfile = soulStore.current())
             }
             return CatchMeUpResult(
                 headline = cleanQuery,
@@ -3443,7 +3705,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         } else {
             state.sportsGames
         }
-        val liveCaptionsShort = if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(90) else ""
+        val liveCaptionsShort = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(90) else ""
         val matchedGame = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, liveCaptionsShort)
 
         if (matchedGame != null) {
@@ -3464,8 +3726,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 situationText = g.situationText,
                 leaders = g.leaders
             )
-            val captions = if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(mins * 60) else ""
-            return catchMeUpService.buildGameRecap(summary, captions, state.settings)
+            val captions = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
+            return catchMeUpService.buildGameRecap(summary, captions, state.settings, soulProfile = soulStore.current())
         }
 
         val (title, subtitle) = when (target) {
@@ -3477,15 +3739,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val transcript = if (target !is FullscreenPlaybackTarget.Live) {
             val key = CaptionTimelineCache.mediaKeyFor(target)
             CaptionTimelineCache.recentTextBefore(key, positionMs, mins * 60_000L)
-                .ifBlank { if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(mins * 60) else "" }
+                .ifBlank { if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else "" }
         } else {
-            if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(mins * 60) else ""
+            if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
         }
-        return catchMeUpService.buildShowRecap(title, subtitle, transcript, mins, state.settings)
+        return catchMeUpService.buildShowRecap(title, subtitle, transcript, mins, state.settings, soulProfile = soulStore.current())
     }
 
     private fun getRecentCaptionsForHarness(seconds: Int): Pair<Boolean, String> =
-        _uiState.value.aiCcEnabled to CaptionTranscriptBuffer.recentText(seconds)
+        isAiCcListening(_uiState.value) to CaptionTranscriptBuffer.recentText(seconds)
 
     fun loadLiveXRay(positionMs: Long = -1L) {
         viewModelScope.launch {
@@ -3545,9 +3807,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
         val captions = if (target !is FullscreenPlaybackTarget.Live) {
             CaptionTimelineCache.recentTextBefore(mediaKey, positionMs, 90_000L)
-                .ifBlank { if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(60) else "" }
+                .ifBlank { if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(60) else "" }
         } else {
-            if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(60) else ""
+            if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(60) else ""
         }
         val matched = SportsEpgEnricher.resolvePlayingGame(target, state.sportsGames, state.sportsByChannelId, captions)
         val sportsLine = matched?.game?.let { g ->
@@ -3565,10 +3827,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 state.settings.assistantBaseUrl.contains("100.") ||
                 state.settings.assistantBaseUrl.contains(".ts.net"))
         val frameDataUrl = if (shouldGrabFrame) {
-            VideoFrameGrabber.captureFrameJpegDataUrl(640, 360, 72) {
+            VideoFrameGrabber.captureFrameJpegDataUrl(
+                width = 640,
+                height = 360,
+                quality = 72,
+                mediaKey = mediaKey,
+                channelOrTitle = subtitle.ifBlank { title },
+                allowRingFallback = true
+            ) {
                 rootTools.captureScreenPng()
             }
         } else null
+        val useLocalVision = localLlm.hasMmproj() && state.settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
         return aiIntelligenceService.buildLiveXRay(
             title = title,
             subtitle = subtitle,
@@ -3579,6 +3849,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             sportsLine = sportsLine,
             frameDataUrl = frameDataUrl,
             settings = state.settings,
+            soulProfile = soulStore.current(),
+            localVisionReady = useLocalVision,
             localLlmRunner = { msgs, tools -> localLlm.completeWithLocalServer(assistantClient, msgs, tools) }
         )
     }
@@ -3623,8 +3895,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
         }
         val state = _uiState.value
-        val result = aiIntelligenceService.curateTonight(
+        val soul = soulStore.current()
+        val hydratedChannels = hydrateCuratorPriorityChannels(
             channels = state.liveChannels,
+            favoriteIds = state.settings.favoriteChannelIds,
+            sportsByChannelId = state.sportsByChannelId,
+            preferredChannels = soul.preferredChannels
+        )
+        val result = aiIntelligenceService.curateTonight(
+            channels = hydratedChannels,
             favoriteIds = state.settings.favoriteChannelIds,
             sportsGames = state.sportsGames,
             sportsByChannelId = state.sportsByChannelId,
@@ -3633,10 +3912,50 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             series = state.vodSeries,
             moodPrompt = cleanMood,
             settings = state.settings,
+            soulProfile = soul,
             localLlmRunner = { msgs, tools -> localLlm.completeWithLocalServer(assistantClient, msgs, tools) }
         )
         curatorCache[cacheKey] = result
         return result
+    }
+
+    private suspend fun hydrateCuratorPriorityChannels(
+        channels: List<LiveChannel>,
+        favoriteIds: Set<String>,
+        sportsByChannelId: Map<String, ChannelSportsBadge>,
+        preferredChannels: List<String>,
+        maxToHydrate: Int = 16
+    ): List<LiveChannel> {
+        if (channels.isEmpty() || _uiState.value.settings.demoMode || _uiState.value.activeBaseUrl.isBlank()) {
+            return channels
+        }
+        val toHydrate = channels
+            .asSequence()
+            .filter { it.currentProgram == null }
+            .mapNotNull { ch ->
+                val priority = when {
+                    sportsByChannelId.containsKey(ch.streamId) -> 4
+                    ch.streamId in favoriteIds -> 3
+                    preferredChannels.any { ch.name.contains(it, ignoreCase = true) } -> 2
+                    curatorMajorNetworkRegex.containsMatchIn(ch.name) -> 1
+                    else -> 0
+                }
+                if (priority > 0) ch to priority else null
+            }
+            .sortedByDescending { it.second }
+            .take(maxToHydrate)
+            .map { it.first }
+            .toList()
+
+        if (toHydrate.isEmpty()) return channels
+        val hydrated = coroutineScope {
+            val sem = Semaphore(4)
+            toHydrate.map { ch ->
+                async { sem.withPermit { hydrateChannelEpg(ch, forceRefresh = false) } }
+            }.awaitAll()
+        }
+        val byId = hydrated.associateBy { it.streamId }
+        return channels.map { byId[it.streamId] ?: it }
     }
 
     fun playCuratorPick(pick: CuratorPick) {
@@ -4162,9 +4481,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun onTrimMemoryPressure() {
         epgCache.clear()
+        VideoFrameRingBuffer.clear()
         localLlm.stopServer()
         localTts.releaseRuntime()
         LocalSttTranscriber.releaseWarm()
+    }
+
+    private fun activeTargetLabel(target: FullscreenPlaybackTarget): String = when (target) {
+        is FullscreenPlaybackTarget.Live -> target.channel.name
+        is FullscreenPlaybackTarget.CatchUp -> "${target.channel.name} · ${target.program.title}"
+        is FullscreenPlaybackTarget.Movie -> target.movie.name
+        is FullscreenPlaybackTarget.Episode -> "${target.series.name} S${target.episode.seasonNumber}E${target.episode.episodeNumber}"
     }
 
     fun currentTailnetProxyAddr(): String? =
@@ -4311,6 +4638,725 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun refreshAutomationAndWebhookCounts() {
+        _uiState.update {
+            it.copy(
+                watchAutomationCount = watchAutomationStore.listAll().size,
+                webhookCount = webhookStore.count()
+            )
+        }
+    }
+
+    private fun seekRelativeForHarness(deltaSeconds: Int): Result<String> {
+        val state = _uiState.value
+        val target = state.fullscreenPlayback
+            ?: return Result.failure(IllegalStateException("Nothing is playing right now."))
+        if (target is FullscreenPlaybackTarget.Live && !state.settings.liveTimeshiftEnabled) {
+            return Result.failure(IllegalStateException("Relative seek requires VOD, Catch-Up, or Live Timeshift."))
+        }
+        val clampedDelta = deltaSeconds.coerceIn(-3600, 3600)
+        val curPos = activePlaybackPositionMs.coerceAtLeast(0L)
+        val destPos = (curPos + clampedDelta * 1_000L).coerceAtLeast(0L)
+        val label = if (clampedDelta < 0) "Rewound ${-clampedDelta}s" else "Skipped ahead ${clampedDelta}s"
+        val ok = requestSeekTo(destPos, label)
+        return if (ok) Result.success(label) else Result.failure(IllegalStateException("Could not seek current stream."))
+    }
+
+    private fun jumpToMomentForHarness(action: String, query: String): Result<String> {
+        val state = _uiState.value
+        val target = state.fullscreenPlayback
+            ?: return Result.failure(IllegalStateException("Nothing is playing right now."))
+        val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
+        val curPos = activePlaybackPositionMs.coerceAtLeast(0L)
+        val seekable = target !is FullscreenPlaybackTarget.Live || state.settings.liveTimeshiftEnabled
+        return when (action.trim().lowercase()) {
+            "bookmark" -> {
+                val label = query.trim().ifBlank { "Bookmark ${formatTimeShort(curPos)}" }
+                val added = HighlightTimelineCache.record(mediaKey, curPos, label, HighlightKind.MANUAL_BOOKMARK)
+                if (added) {
+                    sessionHistory.recordInteraction("BOOKMARK", label, buildNowPlaying(state).title)
+                    Result.success("Bookmarked \"$label\" at ${formatTimeShort(curPos)}")
+                } else {
+                    Result.success("Already bookmarked near ${formatTimeShort(curPos)}")
+                }
+            }
+            "next_highlight" -> {
+                if (!seekable) return Result.failure(IllegalStateException("Seeking requires VOD, Catch-Up, or Live Timeshift."))
+                val next = HighlightTimelineCache.nextAfter(mediaKey, curPos)
+                    ?: return Result.failure(IllegalStateException("No upcoming highlight after ${formatTimeShort(curPos)}."))
+                requestSeekTo(next.timestampMs, next.label)
+                Result.success("Jumped to ${next.label} (${formatTimeShort(next.timestampMs)})")
+            }
+            "prev_highlight" -> {
+                if (!seekable) return Result.failure(IllegalStateException("Seeking requires VOD, Catch-Up, or Live Timeshift."))
+                val prev = HighlightTimelineCache.prevBefore(mediaKey, curPos)
+                    ?: return Result.failure(IllegalStateException("No earlier highlight found."))
+                requestSeekTo(prev.timestampMs, prev.label)
+                Result.success("Jumped to ${prev.label} (${formatTimeShort(prev.timestampMs)})")
+            }
+            "search_quote" -> {
+                val q = query.trim()
+                if (q.isBlank()) return Result.failure(IllegalArgumentException("Provide a word or phrase to search."))
+                val hits = CaptionTimelineCache.searchCues(mediaKey, q, limit = 5)
+                val first = hits.firstOrNull()
+                    ?: return Result.failure(IllegalStateException("No cached captions matched '$q'."))
+                if (seekable) {
+                    requestSeekTo(first.startMs, "\"${first.text.take(40)}\"")
+                    Result.success("Jumped to ${formatTimeShort(first.startMs)}: \"${first.text.take(80)}\"")
+                } else {
+                    Result.success("Found at ${formatTimeShort(first.startMs)}: \"${first.text.take(80)}\"")
+                }
+            }
+            "list" -> {
+                val highlights = HighlightTimelineCache.highlightsFor(mediaKey).takeLast(6)
+                if (highlights.isEmpty()) {
+                    Result.success("No highlights or bookmarks saved for this stream yet.")
+                } else {
+                    Result.success(highlights.joinToString("; ") { "${formatTimeShort(it.timestampMs)} ${it.label}" })
+                }
+            }
+            else -> Result.failure(IllegalArgumentException("Unknown moment action '$action'"))
+        }
+    }
+
+    private fun normalizeLangCode(raw: String): String {
+        val clean = raw.trim().lowercase()
+        return when (clean) {
+            "english", "eng", "en" -> "en"
+            "spanish", "espanol", "español", "spa", "es" -> "es"
+            "french", "français", "fre", "fra", "fr" -> "fr"
+            "german", "deutsch", "ger", "deu", "de" -> "de"
+            "portuguese", "português", "por", "pt" -> "pt"
+            "italian", "italiano", "ita", "it" -> "it"
+            "japanese", "jpn", "ja" -> "ja"
+            "korean", "kor", "ko" -> "ko"
+            else -> clean.take(5)
+        }
+    }
+
+    private suspend fun applyPlayerSettingsForHarness(
+        audioProfile: String?,
+        nativeCc: Boolean?,
+        captionSize: String?,
+        captionColor: String?,
+        captionPosition: String?,
+        audioLang: String?,
+        subtitleLang: String?
+    ): Result<String> {
+        val changes = mutableListOf<String>()
+        audioProfile?.let { raw ->
+            val p = when (raw.trim().lowercase()) {
+                "off", "passthrough" -> SmartAudioProfile.OFF
+                "smart_tv_2_1", "smart", "dialogue", "2.1" -> SmartAudioProfile.SMART_TV_2_1
+                "night_mode", "night", "late_night", "drc" -> SmartAudioProfile.NIGHT_MODE
+                else -> return Result.failure(IllegalArgumentException("Unknown audio profile '$raw'"))
+            }
+            setSmartAudioProfile(p)
+            changes.add("Audio → ${p.label}")
+        }
+        nativeCc?.let { en ->
+            setNativeCcEnabled(en)
+            changes.add("Native CC ${if (en) "on" else "off"}")
+        }
+        captionSize?.let { raw ->
+            val size = runCatching { CaptionTextSize.valueOf(raw.trim().uppercase()) }.getOrNull()
+                ?: return Result.failure(IllegalArgumentException("Unknown caption size '$raw'"))
+            setCaptionTextSize(size)
+            changes.add("Caption size → ${size.label}")
+        }
+        captionColor?.let { raw ->
+            val color = runCatching { CaptionTextColor.valueOf(raw.trim().uppercase()) }.getOrNull()
+                ?: return Result.failure(IllegalArgumentException("Unknown caption color '$raw'"))
+            setCaptionTextColor(color)
+            changes.add("Caption color → ${color.label}")
+        }
+        captionPosition?.let { raw ->
+            val pos = runCatching { CaptionPosition.valueOf(raw.trim().uppercase()) }.getOrNull()
+                ?: return Result.failure(IllegalArgumentException("Unknown caption position '$raw'"))
+            setCaptionPosition(pos)
+            changes.add("Caption position → ${pos.label}")
+        }
+        if (audioLang != null || subtitleLang != null) {
+            val aCode = audioLang?.let(::normalizeLangCode)
+            val sCode = subtitleLang?.let(::normalizeLangCode)
+            _uiState.update { st ->
+                st.copy(
+                    preferredAudioLanguage = aCode ?: st.preferredAudioLanguage,
+                    preferredSubtitleLanguage = sCode ?: st.preferredSubtitleLanguage,
+                    trackPrefNonce = st.trackPrefNonce + 1
+                )
+            }
+            if (aCode != null) changes.add("Audio language → $aCode")
+            if (sCode != null) {
+                if (nativeCc == null) setNativeCcEnabled(true)
+                changes.add("Subtitle language → $sCode")
+            }
+        }
+        return if (changes.isEmpty()) {
+            Result.failure(IllegalArgumentException("No player settings specified."))
+        } else {
+            Result.success(changes.joinToString(", "))
+        }
+    }
+
+    private suspend fun runTvIntelligenceForHarness(
+        mode: String,
+        mood: String,
+        openUi: Boolean
+    ): Result<JsonObject> {
+        return when (mode.trim().lowercase()) {
+            "xray" -> {
+                if (openUi && _uiState.value.fullscreenPlayback != null) {
+                    _uiState.update { it.copy(openXRayNonce = it.openXRayNonce + 1) }
+                }
+                val res = loadLiveXRayForApi(activePlaybackPositionMs)
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("mode", "xray")
+                    put("title", res.title)
+                    put("summary", res.summary)
+                    put("source", res.source)
+                    put("hasFrame", res.hasFrame)
+                    put("entities", buildJsonArray {
+                        res.entities.take(8).forEach { ent ->
+                            add(buildJsonObject {
+                                put("name", ent.name)
+                                put("detail", ent.detail)
+                            })
+                        }
+                    })
+                })
+            }
+            "curate" -> {
+                if (openUi) openCuratorOverlay(mood)
+                val res = curateTonightForApi(mood, force = false)
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("mode", "curate")
+                    put("mood", mood)
+                    put("headline", res.headline)
+                    put("source", res.source)
+                    put("picks", buildJsonArray {
+                        res.picks.take(6).forEach { p ->
+                            add(buildJsonObject {
+                                put("kind", p.kind)
+                                put("targetId", p.targetId)
+                                put("title", p.title)
+                                put("subtitle", p.subtitle)
+                                put("reason", p.reason)
+                            })
+                        }
+                    })
+                })
+            }
+            else -> Result.failure(IllegalArgumentException("Unknown mode '$mode' (use xray or curate)"))
+        }
+    }
+
+    private suspend fun handleDeviceNetworkForHarness(action: String, arg: String): Result<JsonObject> {
+        val clean = action.trim().lowercase()
+        return when (clean) {
+            "diagnostics" -> {
+                val report = runConnectionDiagnosticsInternal()
+                val health = refreshSystemHealthInternal()
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("summary", report.summary)
+                    put("wifiSsid", _uiState.value.wifiState.status.connectedSsid)
+                    put("wifiRssiDbm", _uiState.value.wifiState.status.rssi)
+                    put("tailscaleConnected", embeddedTailscale.state.value.isConnected)
+                    put("tailscaleIp", embeddedTailscale.state.value.selfIp)
+                    put("memAvailableMb", health.memAvailableMb)
+                    put("memTotalMb", health.memTotalMb)
+                    put("zramFreeMb", (health.zramTotalMb - health.zramUsedMb).coerceAtLeast(0))
+                    put("socTempC", health.socTempC ?: 0f)
+                })
+            }
+            "wifi_status" -> {
+                val w = wifiManager.refreshState()
+                _uiState.update { it.copy(wifiState = w) }
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("connected", w.status.isConnected)
+                    put("ssid", w.status.connectedSsid)
+                    put("rssiDbm", w.status.rssi)
+                    put("captivePortal", w.status.captivePortalDetected)
+                    put("nearbyNetworks", buildJsonArray {
+                        w.scannedNetworks.take(8).forEach { add(JsonPrimitive(it.ssid)) }
+                    })
+                })
+            }
+            "wifi_connect" -> {
+                val ssid = arg.trim()
+                if (ssid.isBlank()) return Result.failure(IllegalArgumentException("SSID is required"))
+                val res = wifiManager.connectToNetwork(ssid, WifiSecurityType.WPA2, null)
+                res.map { msg ->
+                    buildJsonObject {
+                        put("ok", true)
+                        put("message", msg)
+                    }
+                }
+            }
+            "tailscale_status" -> {
+                val ts = embeddedTailscale.state.value
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("connected", ts.isConnected)
+                    put("ip", ts.selfIp)
+                    put("activeExitNode", ts.activeExitNodeId)
+                    put("exitNodes", buildJsonArray {
+                        ts.exitNodes.take(10).forEach { add(JsonPrimitive(it.hostName)) }
+                    })
+                })
+            }
+            "tailscale_connect" -> {
+                embeddedTailscale.start()
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("message", "Connecting Tailscale.")
+                })
+            }
+            "tailscale_disconnect" -> {
+                embeddedTailscale.disconnect()
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("message", "Disconnected Tailscale.")
+                })
+            }
+            "tailscale_exit_node" -> {
+                val res = setTailscaleExitNodeInternal(arg.trim())
+                res.map { msg ->
+                    buildJsonObject {
+                        put("ok", true)
+                        put("message", msg)
+                    }
+                }
+            }
+            "free_memory" -> {
+                val res = handleRootMaintenance("kill_background", null)
+                res.map { msg ->
+                    val h = _uiState.value.systemHealth
+                    buildJsonObject {
+                        put("ok", true)
+                        put("message", msg)
+                        put("memAvailableMb", h.memAvailableMb)
+                        put("memTotalMb", h.memTotalMb)
+                    }
+                }
+            }
+            else -> Result.failure(IllegalArgumentException("Unknown device_network action '$action'"))
+        }
+    }
+
+    private suspend fun playInAppForHarness(app: String, query: String, mode: String): DeepLinkLaunchResult {
+        val installed = _uiState.value.installedApps
+        val resolved = BuiltInAppDirectory.resolveAppActionUri(app, query, mode, installed)
+            .getOrElse { err ->
+                return DeepLinkLaunchResult(ok = false, message = err.message ?: "Failed to resolve app action")
+            }
+        val (uri, pkg) = resolved
+        return if (uri.isBlank()) {
+            deepLinkExecutor.launchApp(app, installed)
+        } else {
+            deepLinkExecutor.openDeepLink(uri = uri, packageName = pkg, installed = installed)
+        }
+    }
+
+    private suspend fun callWebhookForHarness(name: String, payload: String): com.xtreamtv.launcher.data.harness.WebhookExecutionResult {
+        val now = buildNowPlaying(_uiState.value)
+        val ctx = mapOf(
+            "channel" to now.title,
+            "show" to now.subtitle
+        )
+        return webhookStore.execute(name, payload, ctx)
+    }
+
+    private fun automationToJsonObject(r: WatchAutomationRule): JsonObject = buildJsonObject {
+        put("id", r.id)
+        put("name", r.name)
+        put("enabled", r.enabled)
+        put("oneShot", r.oneShot)
+        put("triggerType", r.triggerType)
+        put("cronExpr", r.cronExpr)
+        put("intervalMinutes", r.intervalMinutes)
+        put("teamOrLeague", r.teamOrLeague)
+        put("pointMargin", r.pointMargin)
+        put("actionType", r.actionType)
+        put("actionArg", r.actionArg)
+        put("triggerCount", r.triggerCount)
+        put("lastTriggeredAtMs", r.lastTriggeredAtMs)
+        put("lastResult", r.lastResult)
+    }
+
+    private suspend fun handleWatchAutomationForHarness(
+        action: String,
+        ruleId: String,
+        name: String,
+        triggerType: String,
+        cronExpr: String,
+        intervalMinutes: Int?,
+        teamOrLeague: String,
+        pointMargin: Int?,
+        actionType: String,
+        actionArg: String,
+        oneShot: Boolean?
+    ): Result<JsonObject> {
+        return when (action.trim().lowercase()) {
+            "list" -> {
+                val all = watchAutomationStore.listAll()
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("count", all.size)
+                    put("rules", buildJsonArray { all.forEach { add(automationToJsonObject(it)) } })
+                })
+            }
+            "create" -> {
+                val cleanName = name.ifBlank {
+                    when (triggerType.lowercase()) {
+                        "cron" -> "Cron $cronExpr"
+                        "heartbeat" -> "Heartbeat ${intervalMinutes ?: 30}m"
+                        "close_game" -> "Close Game ${teamOrLeague.ifBlank { "Alert" }}"
+                        "commercial_end" -> "Commercial Break End"
+                        "game_start" -> "Game Start ${teamOrLeague.ifBlank { "Alert" }}"
+                        else -> "Watch Rule"
+                    }
+                }
+                val res = watchAutomationStore.upsert(
+                    name = cleanName,
+                    triggerType = triggerType,
+                    actionType = actionType.ifBlank { "notify" },
+                    actionArg = actionArg,
+                    cronExpr = cronExpr,
+                    intervalMinutes = intervalMinutes ?: 30,
+                    teamOrLeague = teamOrLeague,
+                    pointMargin = pointMargin ?: 6,
+                    oneShot = oneShot ?: (triggerType.lowercase() == "commercial_end"),
+                    id = ruleId.takeIf { it.isNotBlank() }
+                )
+                refreshAutomationAndWebhookCounts()
+                res.map { r ->
+                    buildJsonObject {
+                        put("ok", true)
+                        put("message", "Saved automation '${r.name}' (${r.triggerType} → ${r.actionType}).")
+                        put("rule", automationToJsonObject(r))
+                    }
+                }
+            }
+            "delete" -> {
+                val target = ruleId.ifBlank { name }
+                val deleted = watchAutomationStore.delete(target)
+                refreshAutomationAndWebhookCounts()
+                if (deleted) {
+                    Result.success(buildJsonObject {
+                        put("ok", true)
+                        put("message", "Deleted automation '$target'.")
+                    })
+                } else {
+                    Result.failure(IllegalArgumentException("No automation matched '$target'."))
+                }
+            }
+            "toggle" -> {
+                val target = ruleId.ifBlank { name }
+                val existing = watchAutomationStore.findMatching(target)
+                    ?: return Result.failure(IllegalArgumentException("No automation matched '$target'."))
+                val updated = watchAutomationStore.setEnabled(existing.id, !existing.enabled)
+                    ?: return Result.failure(IllegalStateException("Could not toggle '$target'."))
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("message", "${updated.name} is now ${if (updated.enabled) "enabled" else "disabled"}.")
+                    put("rule", automationToJsonObject(updated))
+                })
+            }
+            "run_now" -> {
+                val target = ruleId.ifBlank { name }
+                val msg = runWatchAutomationByIdOrName(target).getOrElse { return Result.failure(it) }
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("message", msg)
+                })
+            }
+            else -> Result.failure(IllegalArgumentException("Unknown watch_automation action '$action'"))
+        }
+    }
+
+    private suspend fun runWatchAutomationByIdOrName(idOrName: String): Result<String> {
+        val rule = watchAutomationStore.findMatching(idOrName)
+            ?: return Result.failure(IllegalArgumentException("No automation matched '$idOrName'."))
+        return Result.success(executeWatchAutomationRule(rule, "Manually triggered '${rule.name}'."))
+    }
+
+    private suspend fun executeWatchAutomationRule(
+        rule: WatchAutomationRule,
+        reason: String,
+        matchedGame: LiveSportsGame? = null
+    ): String {
+        if (!runningAutomationIds.add(rule.id)) {
+            return "Automation '${rule.name}' is already running."
+        }
+        return try {
+            val summary = when (rule.actionType) {
+                "notify" -> {
+                    val msg = rule.actionArg.ifBlank { reason }
+                    showTemporaryBanner(msg, durationMs = 6_000L)
+                    speakAlertIfConfigured(msg)
+                    "Notified: $msg"
+                }
+                "tune_channel" -> {
+                    val q = rule.actionArg.trim().lowercase()
+                    val ch = _uiState.value.liveChannels.firstOrNull {
+                        it.number.equals(q, ignoreCase = true) ||
+                            it.name.equals(q, ignoreCase = true) ||
+                            it.name.lowercase().contains(q)
+                    }
+                    if (ch != null) {
+                        playLiveChannel(ch)
+                        "Tuned ${ch.name}"
+                    } else {
+                        "No channel matched '${rule.actionArg}'"
+                    }
+                }
+                "tune_game" -> {
+                    val game = matchedGame ?: sportsRepository.getGamesFast(
+                        league = "all",
+                        teamQuery = rule.actionArg.ifBlank { rule.teamOrLeague },
+                        liveOnly = true
+                    ).firstOrNull()
+                    if (game != null) {
+                        openSportsGame(game)
+                        "Opened ${SportsEpgEnricher.formatTickerPill(game)}"
+                    } else {
+                        "No matching live game to tune."
+                    }
+                }
+                "run_routine" -> {
+                    runRoutineForHarness(rule.actionArg).message
+                }
+                "call_webhook" -> {
+                    callWebhookForHarness(rule.actionArg, reason).message
+                }
+                "ask_assistant" -> {
+                    val prompt = rule.actionArg.ifBlank { reason }
+                    val reply = assistantHarness.handleTextTurn(prompt, synthesizeTts = false, includeScreen = false)
+                    showTemporaryBanner("${rule.name}: ${reply.reply}", durationMs = 6_000L)
+                    reply.reply.take(180)
+                }
+                "curate_tonight" -> {
+                    val res = curateTonightForApi(rule.actionArg, force = true)
+                    showTemporaryBanner("For You: ${res.headline}", durationMs = 6_000L)
+                    "Curated ${res.picks.size} picks (${res.source})"
+                }
+                else -> reason
+            }
+            watchAutomationStore.recordFired(rule.id, System.currentTimeMillis(), summary)
+            summary
+        } finally {
+            runningAutomationIds.remove(rule.id)
+        }
+    }
+
+    private suspend fun speakAlertIfConfigured(alertText: String) {
+        val s = _uiState.value.settings
+        if (s.assistantTtsModel.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true)) {
+            if (localTts.refreshState() is LocalTtsState.Ready) {
+                localTts.synthesizeToWav(alertText).onSuccess { wav ->
+                    assistantAudioPlayer.playAudio(wav, extension = "wav")
+                }
+            }
+        } else if (s.assistantTtsModel.equals(SYSTEM_MODEL_ID, ignoreCase = true)) {
+            val wavRes = systemTts.synthesizeToWav(alertText, s.assistantTtsVoice)
+            if (wavRes.isSuccess) {
+                assistantAudioPlayer.playAudio(wavRes.getOrThrow(), extension = "wav")
+            } else {
+                systemTts.speakDirect(alertText, s.assistantTtsVoice)
+            }
+        } else if (s.assistantTtsModel.isNotBlank() && s.assistantBaseUrl.isNotBlank()) {
+            val mp3 = assistantClient.synthesizeSpeech(
+                baseUrl = s.assistantBaseUrl,
+                apiKey = s.assistantApiKey,
+                model = s.assistantTtsModel,
+                voice = s.assistantTtsVoice,
+                text = alertText
+            ).getOrNull()
+            if (mp3 != null) {
+                assistantAudioPlayer.playAudio(mp3, extension = "mp3")
+            }
+        }
+    }
+
+    private fun buildAmbientContextLine(): String {
+        val state = _uiState.value
+        val nowMs = System.currentTimeMillis()
+        val lines = mutableListOf<String>()
+
+        val liveTarget = state.fullscreenPlayback as? FullscreenPlaybackTarget.Live
+        if (liveTarget != null) {
+            val parts = mutableListOf<String>()
+            liveTarget.channel.currentProgram?.let { prog ->
+                val rem = prog.remainingMinutes(nowMs)
+                if (rem > 0) parts.add("${rem}m left")
+            }
+            if (state.settings.liveTimeshiftEnabled) parts.add("Timeshift on")
+            parts.add(
+                when {
+                    state.aiCcEnabled -> "Subtitles on"
+                    state.settings.aiCcAlwaysListen -> "AI CC listening (subtitles hidden)"
+                    else -> "AI CC off"
+                }
+            )
+            if (parts.isNotEmpty()) lines.add("Playback: ${parts.joinToString(" · ")}")
+            state.sportsByChannelId[liveTarget.channel.streamId]?.let { badge ->
+                val detail = badge.game.statusDetail.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                lines.add("Game: ${badge.scoreText}$detail")
+            }
+        }
+
+        val crumb = sessionHistory.recentChannelsBreadcrumb(maxItems = 4, minDwellMs = 15_000L)
+        if (crumb.isNotBlank()) {
+            lines.add("Recent: $crumb")
+        }
+
+        val flags = mutableListOf<String>()
+        if (state.inCommercialBreak) flags.add("In commercial")
+        if (state.settings.smartAudioProfile != SmartAudioProfile.OFF) {
+            flags.add("Audio: ${state.settings.smartAudioProfile.label.substringBefore(" (")}")
+        }
+        val timerEnd = sleepTimerEndsAtMs
+        if (timerEnd != null && timerEnd > nowMs) {
+            val minsLeft = ((timerEnd - nowMs) + 59_999L) / 60_000L
+            flags.add("Sleep: ${minsLeft}m")
+        }
+        if (state.pinnedScoreGames.isNotEmpty()) {
+            val pinned = state.pinnedScoreGames.joinToString(", ") { "${it.awayAbbrev}-${it.homeAbbrev}" }
+            flags.add("Pinned: $pinned")
+        }
+        if (flags.isNotEmpty()) {
+            lines.add("State: ${flags.joinToString(" · ")}")
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun recallHistoryForHarness(kind: String, query: String, minutes: Int): Result<JsonObject> {
+        val nowMs = System.currentTimeMillis()
+        return when (kind.trim().lowercase()) {
+            "quote" -> {
+                val hits = CaptionTranscriptBuffer.searchAcrossChannels(
+                    query = query,
+                    windowMinutes = minutes.coerceIn(5, 60),
+                    limit = 8,
+                    nowMs = nowMs
+                )
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("kind", "quote")
+                    put("query", query)
+                    put("count", hits.size)
+                    put("hits", buildJsonArray {
+                        hits.forEach { h ->
+                            val minsAgo = ((nowMs - h.timestampMs) / 60_000L).coerceAtLeast(0L)
+                            add(buildJsonObject {
+                                put("streamId", h.streamId)
+                                put("channelName", h.channelName.ifBlank { "Unknown" })
+                                put("showTitle", h.showTitle)
+                                put("minutesAgo", minsAgo)
+                                put("text", h.text)
+                            })
+                        }
+                    })
+                })
+            }
+            "channels" -> {
+                val visits = sessionHistory.recentChannelVisits(windowMinutes = minutes.coerceIn(5, 360), limit = 12)
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("kind", "channels")
+                    put("count", visits.size)
+                    put("visits", buildJsonArray {
+                        visits.forEach { v ->
+                            val minsAgo = if (v.endedAtMs == 0L) 0L else ((nowMs - v.endedAtMs) / 60_000L).coerceAtLeast(1L)
+                            add(buildJsonObject {
+                                put("streamId", v.streamId)
+                                put("channelName", v.channelName)
+                                put("channelNumber", v.channelNumber)
+                                put("showTitle", v.showTitle)
+                                put("dwellSeconds", v.dwellMs(nowMs) / 1_000L)
+                                put("minutesAgo", minsAgo)
+                            })
+                        }
+                    })
+                })
+            }
+            "interactions" -> {
+                val events = sessionHistory.recentInteractions(
+                    windowMinutes = minutes.coerceIn(5, 360),
+                    query = query,
+                    limit = 15
+                )
+                Result.success(buildJsonObject {
+                    put("ok", true)
+                    put("kind", "interactions")
+                    put("count", events.size)
+                    put("events", buildJsonArray {
+                        events.forEach { e ->
+                            val minsAgo = ((nowMs - e.timestampMs) / 60_000L).coerceAtLeast(0L)
+                            add(buildJsonObject {
+                                put("kind", e.kind)
+                                put("title", e.title)
+                                put("detail", e.detail)
+                                put("minutesAgo", minsAgo)
+                            })
+                        }
+                    })
+                })
+            }
+            else -> Result.failure(IllegalArgumentException("Unknown history kind '$kind' (use quote, channels, or interactions)"))
+        }
+    }
+
+    private fun formatTimeShort(ms: Long): String {
+        val totalSec = (ms / 1_000L).coerceAtLeast(0L)
+        val hrs = totalSec / 3_600L
+        val mins = (totalSec % 3_600L) / 60L
+        val secs = totalSec % 60L
+        return if (hrs > 0) String.format(java.util.Locale.US, "%d:%02d:%02d", hrs, mins, secs)
+        else String.format(java.util.Locale.US, "%d:%02d", mins, secs)
+    }
+
+    private fun startAutomationHeartbeat() {
+        automationHeartbeatJob?.cancel()
+        automationHeartbeatJob = viewModelScope.launch {
+            while (true) {
+                delay(30_000L)
+                if (!watchAutomationStore.hasEnabledRules()) continue
+                val nowMs = System.currentTimeMillis()
+                val games = _uiState.value.sportsGames
+                val currentLiveIds = games.filter { it.state.equals("in", ignoreCase = true) }.map { it.id }.toSet()
+                val snapshotSeen = seenLiveGameIds.toSet()
+                seenLiveGameIds.addAll(currentLiveIds)
+                val rules = watchAutomationStore.listAll().filter { it.enabled }
+                for (rule in rules) {
+                    when (rule.triggerType) {
+                        "cron" -> if (WatchTriggerEvaluator.isCronDue(rule, nowMs)) {
+                            executeWatchAutomationRule(rule, "Scheduled cron '${rule.name}' fired.")
+                        }
+                        "heartbeat" -> if (WatchTriggerEvaluator.isHeartbeatDue(rule, nowMs)) {
+                            executeWatchAutomationRule(rule, "Heartbeat '${rule.name}' fired.")
+                        }
+                        "close_game" -> WatchTriggerEvaluator.findMatchingCloseGame(rule, games, nowMs)?.let { game ->
+                            val scoreLine = SportsEpgEnricher.formatTickerPill(game)
+                            executeWatchAutomationRule(rule, "Close game: $scoreLine", matchedGame = game)
+                        }
+                        "game_start" -> if (snapshotSeen.isNotEmpty()) {
+                            WatchTriggerEvaluator.findNewlyStartedGame(rule, games, snapshotSeen)?.let { game ->
+                                val line = "${game.awayTeam} vs ${game.homeTeam} just started!"
+                                executeWatchAutomationRule(rule, line, matchedGame = game)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun startReminderTicker() {
         reminderTickerJob?.cancel()
         reminderTickerJob = viewModelScope.launch {
@@ -4417,6 +5463,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         autoTuneJob?.cancel()
         travelFallbackJob?.cancel()
         reminderTickerJob?.cancel()
+        automationHeartbeatJob?.cancel()
         sportsRefreshJob?.cancel()
         sleepTimerJob?.cancel()
         voiceRecorder.cancel()
@@ -4442,5 +5489,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         private const val TAG = "XtreamLauncher"
         private const val EPG_CACHE_TTL_MS = 5 * 60_000L
         private const val EPG_BATCH_FLUSH_MS = 150L
+        private val curatorMajorNetworkRegex = Regex(
+            """\b(ESPN|FS1|FS2|FOX\s*SPORTS|TNT|TBS|CBS|NBC|FOX|ABC|NFL|NBA|MLB|NHL|HBO|USA|PARAMOUNT|SHOWTIME|PEACOCK|TRU\s*TV|UNIVERSAL|UFC|GOLF|TENNIS|MLS|BEIN|SEC|BIG\s*TEN|BTN|ACC|YES|NESN|MSG|MARQUEE|BALLY|FANDUEL|SNY)\b""",
+            RegexOption.IGNORE_CASE
+        )
     }
 }

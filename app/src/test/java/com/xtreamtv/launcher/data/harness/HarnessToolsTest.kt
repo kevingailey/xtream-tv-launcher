@@ -230,7 +230,7 @@ class HarnessToolsTest {
             val manifest = httpGet("$base/api/harness/manifest")
             assertEquals(200, manifest.code)
             val mObj = json.parseToJsonElement(manifest.body).jsonObject
-            assertEquals(3, mObj.getValue("version").jsonPrimitive.int)
+            assertEquals(6, mObj.getValue("version").jsonPrimitive.int)
             assertTrue(mObj.getValue("tools").jsonArray.any { it.jsonPrimitive.content == "run_shortcut" })
 
             val bloatGet = httpGet("$base/api/root/amazon-bloat")

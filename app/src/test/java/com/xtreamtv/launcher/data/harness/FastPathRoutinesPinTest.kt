@@ -99,7 +99,7 @@ class FastPathRoutinesPinTest {
 
             val r2 = harness.handleTextTurn("Please turn on AI captions!", synthesizeTts = false)
             assertEquals(true, aiCc)
-            assertEquals("Turned AI captions on.", r2.reply)
+            assertEquals("AI subtitles shown.", r2.reply)
 
             val r3 = harness.handleTextTurn("Bedtime", synthesizeTts = false)
             assertEquals("bedtime", ranRoutine)

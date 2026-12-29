@@ -1,12 +1,12 @@
 # Xtream TV Launcher — LFM2 Tool-Calling Fine-Tuning (`training/`)
 
-Fine-tune **Liquid AI `LFM2-350M`** (recommended for the 1.67 GB RAM Fire TV Stick) or **`LFM2-700M`** (recommended for 64-bit Android TV boxes or Ollama on your Tailnet server) on the exact **26 harness tools** in `AssistantHarness.kt`.
+Fine-tune **Liquid AI `LFM2.5-VL-450M`** (default — tool calling + frozen SigLIP2 screen/OCR vision), **`LFM2.5-350M`** (text-only), or **`LFM2-700M`** on the exact **36 harness tools (v2)** in `AssistantHarness.kt`.
 
 ## Files
-- `tool_schemas.py` — Exact 26 tool JSON schemas & system prompt mirroring `AssistantHarness.kt`.
+- `tool_schemas.py` — Exact 36 tool JSON schemas & KV-cache-friendly system prompt mirroring `AssistantHarness.kt` (including `SOUL.md` digest, Layer-2 ambient footer, and ambient live captions tail).
 - `generate_dataset.py` — Zero-dependency deterministic dataset generator (single-turn tools, Round-2 spoken replies, multi-tool commands, and no-tool/clarification examples).
 - `eval_harness.py` — Evaluator supporting both OpenAI `tool_calls` and raw LFM2 `<|tool_call_start|>[...]<|tool_call_end|>` / `<tool_call>{...}</tool_call>` output.
-- `validate_training_suite.py` — Asserts 26/26 parity with `AssistantHarness.kt` and validates notebook JSON.
+- `validate_training_suite.py` — Asserts 36/36 parity with `AssistantHarness.kt` and validates notebook JSON.
 - `finetune_lfm2_colab.ipynb` — Turnkey Google Colab notebook (T4 / L4 / A100) using Unsloth + TRL `SFTTrainer` + GGUF export.
 
 ## Quick Local Check

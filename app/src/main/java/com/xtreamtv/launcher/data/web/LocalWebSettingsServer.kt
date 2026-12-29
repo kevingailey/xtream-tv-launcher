@@ -23,8 +23,13 @@ import com.xtreamtv.launcher.data.harness.GameStatsSummary
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.harness.RoutineRunResult
 import com.xtreamtv.launcher.data.harness.RoutineStep
+import com.xtreamtv.launcher.data.harness.SoulProfile
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.harness.TvRoutine
+import com.xtreamtv.launcher.data.harness.TvWebhook
+import com.xtreamtv.launcher.data.harness.WatchAutomationRule
+import com.xtreamtv.launcher.data.harness.WebLookupResult
+import com.xtreamtv.launcher.data.harness.WebhookExecutionResult
 import com.xtreamtv.launcher.data.harness.XRayContextResult
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import java.util.Base64
@@ -38,6 +43,8 @@ import com.xtreamtv.launcher.data.model.TvAppInfo
 import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
 import com.xtreamtv.launcher.data.network.WifiNetworkParser
 import com.xtreamtv.launcher.data.network.WifiSecurityType
+import com.xtreamtv.launcher.data.player.VideoFrameGrabber
+import com.xtreamtv.launcher.data.player.VideoFrameRingBuffer
 import com.xtreamtv.launcher.data.network.WifiUiState
 import com.xtreamtv.launcher.data.root.AmazonBloatApp
 import com.xtreamtv.launcher.data.root.RootToolsParsers
@@ -159,6 +166,18 @@ class LocalWebSettingsServer(
     private val onLocalLlmTest: suspend () -> Result<LocalLlmTestResult> = {
         Result.failure(UnsupportedOperationException("Local LLM test unavailable"))
     },
+    private val onLocalLlmDownloadMmproj: suspend (url: String) -> Result<Unit> = {
+        Result.failure(UnsupportedOperationException("mmproj download unavailable"))
+    },
+    private val onLocalLlmDeleteMmproj: suspend () -> Unit = {},
+    private val onGetSoul: () -> SoulProfile = { SoulProfile() },
+    private val onSaveSoul: (markdown: String) -> Result<SoulProfile> = {
+        Result.failure(UnsupportedOperationException("SOUL.md unavailable"))
+    },
+    private val onResetSoul: () -> SoulProfile = { SoulProfile() },
+    private val onRecallHistory: (kind: String, query: String, minutes: Int) -> Result<JsonObject> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Session history unavailable"))
+    },
     private val onOtaCheck: suspend () -> Result<OtaReleaseInfo> = {
         Result.failure(UnsupportedOperationException("OTA updates unavailable"))
     },
@@ -257,7 +276,47 @@ class LocalWebSettingsServer(
     private val onSearchCaptions: (query: String) -> Triple<List<CaptionSearchHit>, List<TimelineHighlight>, Pair<Int, Boolean>> = {
         Triple(emptyList(), emptyList(), 0 to false)
     },
-    private val onJumpToCaptionPosition: (positionMs: Long, label: String?) -> Boolean = { _, _ -> false }
+    private val onJumpToCaptionPosition: (positionMs: Long, label: String?) -> Boolean = { _, _ -> false },
+    private val onListWebhooks: (maskSecrets: Boolean) -> List<TvWebhook> = { emptyList() },
+    private val onUpsertWebhook: (
+        name: String,
+        url: String,
+        method: String,
+        headers: Map<String, String>,
+        bodyTemplate: String,
+        description: String,
+        id: String?
+    ) -> Result<TvWebhook> = { _, _, _, _, _, _, _ ->
+        Result.failure(UnsupportedOperationException("Webhooks unavailable"))
+    },
+    private val onDeleteWebhook: (id: String) -> Boolean = { false },
+    private val onRunWebhook: suspend (nameOrId: String, payload: String) -> WebhookExecutionResult = { n, _ ->
+        WebhookExecutionResult(ok = false, webhookId = "", webhookName = n, message = "Webhooks unavailable")
+    },
+    private val onListAutomations: () -> List<WatchAutomationRule> = { emptyList() },
+    private val onUpsertAutomation: (
+        name: String,
+        triggerType: String,
+        actionType: String,
+        actionArg: String,
+        cronExpr: String,
+        intervalMinutes: Int,
+        teamOrLeague: String,
+        pointMargin: Int,
+        oneShot: Boolean,
+        enabled: Boolean,
+        id: String?
+    ) -> Result<WatchAutomationRule> = { _, _, _, _, _, _, _, _, _, _, _ ->
+        Result.failure(UnsupportedOperationException("Automations unavailable"))
+    },
+    private val onToggleAutomation: (idOrName: String, enabled: Boolean) -> WatchAutomationRule? = { _, _ -> null },
+    private val onDeleteAutomation: (idOrName: String) -> Boolean = { false },
+    private val onRunAutomation: suspend (idOrName: String) -> Result<String> = {
+        Result.failure(UnsupportedOperationException("Automations unavailable"))
+    },
+    private val onWebLookup: suspend (query: String, kind: String) -> WebLookupResult = { q, k ->
+        WebLookupResult(ok = false, kind = k, title = q, summary = "Web lookup unavailable", source = "none")
+    }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
@@ -901,6 +960,77 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", body)
                     }
 
+                    request.method == "POST" && path == "/api/assistant/local-llm/mmproj-download" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val url = parsedObj?.stringOrNull("url").orEmpty()
+                        onLocalLlmDownloadMmproj(url).onSuccess {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("localLlm", localLlmStateToJson(snapshotProvider().assistantState.localLlmState))
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "Failed to download mmproj")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/local-llm/mmproj-delete" -> {
+                        onLocalLlmDeleteMmproj()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("localLlm", localLlmStateToJson(snapshotProvider().assistantState.localLlmState))
+                        }.toString()
+                        writeJson(output, 200, "OK", body)
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/soul" -> {
+                        val profile = onGetSoul()
+                        val raw = profile.rawMarkdown
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("markdown", raw)
+                            put("charCount", raw.length)
+                            put("approxTokens", (raw.length + 3) / 4)
+                            put("compactDigest", profile.toCompactDigest(340))
+                            put("parsed", buildJsonObject {
+                                put("vibe", profile.vibe)
+                                put("favoriteTeams", buildJsonArray { profile.favoriteTeams.forEach { add(JsonPrimitive(it)) } })
+                                put("favoriteLeagues", buildJsonArray { profile.favoriteLeagues.forEach { add(JsonPrimitive(it)) } })
+                                put("preferredChannels", buildJsonArray { profile.preferredChannels.forEach { add(JsonPrimitive(it)) } })
+                                put("viewingTaste", buildJsonArray { profile.viewingTaste.forEach { add(JsonPrimitive(it)) } })
+                                put("dislikes", buildJsonArray { profile.dislikes.forEach { add(JsonPrimitive(it)) } })
+                                put("spoilerNotes", buildJsonArray { profile.spoilerNotes.forEach { add(JsonPrimitive(it)) } })
+                                put("curatorGuidance", buildJsonArray { profile.curatorGuidance.forEach { add(JsonPrimitive(it)) } })
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/harness/soul" -> {
+                        val obj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val doReset = (obj?.get("reset") as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+                        val res = if (doReset) {
+                            Result.success(onResetSoul())
+                        } else {
+                            onSaveSoul(obj?.stringOrNull("markdown").orEmpty())
+                        }
+                        res.onSuccess { profile ->
+                            val raw = profile.rawMarkdown
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("markdown", raw)
+                                put("charCount", raw.length)
+                                put("approxTokens", (raw.length + 3) / 4)
+                                put("compactDigest", profile.toCompactDigest(340))
+                                put("favoriteTeams", buildJsonArray { profile.favoriteTeams.forEach { add(JsonPrimitive(it)) } })
+                                put("favoriteLeagues", buildJsonArray { profile.favoriteLeagues.forEach { add(JsonPrimitive(it)) } })
+                                put("curatorGuidance", buildJsonArray { profile.curatorGuidance.forEach { add(JsonPrimitive(it)) } })
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "Failed to save SOUL.md")
+                        }
+                    }
+
                     request.method == "POST" && path == "/api/assistant/llm/stop" -> {
                         onLocalLlmStop()
                         val body = buildJsonObject {
@@ -1043,6 +1173,250 @@ class LocalWebSettingsServer(
                         } else {
                             writeError(output, 409, "Conflict", "No active seekable player")
                         }
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/webhooks" -> {
+                        val list = onListWebhooks(true)
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("count", list.size)
+                            put("webhooks", buildJsonArray {
+                                list.forEach { wh ->
+                                    add(buildJsonObject {
+                                        put("id", wh.id)
+                                        put("name", wh.name)
+                                        put("url", wh.url)
+                                        put("method", wh.method)
+                                        put("bodyTemplate", wh.bodyTemplate)
+                                        put("description", wh.description)
+                                        put("headers", buildJsonObject {
+                                            wh.headers.forEach { (k, v) -> put(k, v) }
+                                        })
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/harness/webhooks" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val name = parsedObj?.stringOrNull("name").orEmpty()
+                        val url = parsedObj?.stringOrNull("url").orEmpty()
+                        val method = parsedObj?.stringOrNull("method").orEmpty().ifBlank { "POST" }
+                        val bodyTemplate = parsedObj?.stringOrNull("bodyTemplate").orEmpty()
+                        val description = parsedObj?.stringOrNull("description").orEmpty()
+                        val id = parsedObj?.stringOrNull("id")
+                        val headers = parsedObj?.get("headers")?.let { hElem ->
+                            runCatching {
+                                hElem.jsonObject.entries.associate { (k, v) ->
+                                    k to ((v as? JsonPrimitive)?.content.orEmpty())
+                                }
+                            }.getOrDefault(emptyMap())
+                        } ?: emptyMap()
+                        onUpsertWebhook(name, url, method, headers, bodyTemplate, description, id).onSuccess { wh ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("id", wh.id)
+                                put("name", wh.name)
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "Failed to save webhook")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/harness/webhooks/delete" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val id = parsedObj?.stringOrNull("id").orEmpty().ifBlank { parsedObj?.stringOrNull("name").orEmpty() }
+                        val removed = onDeleteWebhook(id)
+                        if (removed) {
+                            writeJson(output, 200, "OK", """{"ok":true}""")
+                        } else {
+                            writeError(output, 404, "Not Found", "Webhook not found")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/harness/webhooks/run" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val target = parsedObj?.stringOrNull("name").orEmpty().ifBlank { parsedObj?.stringOrNull("id").orEmpty() }
+                        val payload = parsedObj?.stringOrNull("payload").orEmpty()
+                        val res = onRunWebhook(target, payload)
+                        val body = buildJsonObject {
+                            put("ok", res.ok)
+                            put("webhookId", res.webhookId)
+                            put("webhookName", res.webhookName)
+                            put("httpCode", res.httpCode)
+                            put("message", res.message)
+                            put("response", res.responsePreview)
+                        }.toString()
+                        writeJson(output, if (res.ok) 200 else 502, if (res.ok) "OK" else "Bad Gateway", body)
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/automations" -> {
+                        val list = onListAutomations()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("count", list.size)
+                            put("automations", buildJsonArray {
+                                list.forEach { r ->
+                                    add(buildJsonObject {
+                                        put("id", r.id)
+                                        put("name", r.name)
+                                        put("enabled", r.enabled)
+                                        put("oneShot", r.oneShot)
+                                        put("triggerType", r.triggerType)
+                                        put("cronExpr", r.cronExpr)
+                                        put("intervalMinutes", r.intervalMinutes)
+                                        put("teamOrLeague", r.teamOrLeague)
+                                        put("pointMargin", r.pointMargin)
+                                        put("actionType", r.actionType)
+                                        put("actionArg", r.actionArg)
+                                        put("triggerCount", r.triggerCount)
+                                        put("lastTriggeredAtMs", r.lastTriggeredAtMs)
+                                        put("lastResult", r.lastResult)
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/harness/automations" -> {
+                        val obj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val name = obj?.stringOrNull("name").orEmpty()
+                        val triggerType = obj?.stringOrNull("triggerType").orEmpty()
+                        val actionType = obj?.stringOrNull("actionType").orEmpty().ifBlank { "notify" }
+                        val actionArg = obj?.stringOrNull("actionArg").orEmpty()
+                        val cronExpr = obj?.stringOrNull("cronExpr").orEmpty()
+                        val intervalMinutes = (obj?.get("intervalMinutes") as? JsonPrimitive)?.content?.toIntOrNull() ?: 30
+                        val teamOrLeague = obj?.stringOrNull("teamOrLeague").orEmpty()
+                        val pointMargin = (obj?.get("pointMargin") as? JsonPrimitive)?.content?.toIntOrNull() ?: 6
+                        val oneShot = (obj?.get("oneShot") as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+                        val enabled = (obj?.get("enabled") as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+                        val id = obj?.stringOrNull("id")
+                        onUpsertAutomation(
+                            name, triggerType, actionType, actionArg, cronExpr, intervalMinutes,
+                            teamOrLeague, pointMargin, oneShot, enabled, id
+                        ).onSuccess { r ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("id", r.id)
+                                put("name", r.name)
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "Invalid automation")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/harness/automations/toggle" -> {
+                        val obj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val id = obj?.stringOrNull("id").orEmpty().ifBlank { obj?.stringOrNull("name").orEmpty() }
+                        val enabled = (obj?.get("enabled") as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+                        if (id.isBlank() || enabled == null) {
+                            writeError(output, 400, "Bad Request", "Missing id or enabled boolean")
+                        } else {
+                            val updated = onToggleAutomation(id, enabled)
+                            if (updated != null) {
+                                writeJson(output, 200, "OK", buildJsonObject {
+                                    put("ok", true)
+                                    put("id", updated.id)
+                                    put("enabled", updated.enabled)
+                                }.toString())
+                            } else {
+                                writeError(output, 404, "Not Found", "Automation not found")
+                            }
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/harness/automations/delete" -> {
+                        val obj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val id = obj?.stringOrNull("id").orEmpty().ifBlank { obj?.stringOrNull("name").orEmpty() }
+                        if (onDeleteAutomation(id)) {
+                            writeJson(output, 200, "OK", """{"ok":true}""")
+                        } else {
+                            writeError(output, 404, "Not Found", "Automation not found")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/harness/automations/run" -> {
+                        val obj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val id = obj?.stringOrNull("id").orEmpty().ifBlank { obj?.stringOrNull("name").orEmpty() }
+                        onRunAutomation(id).onSuccess { msg ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 404, "Not Found", err.message ?: "Automation failed")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/lookup" -> {
+                        val params = parseQueryParams(request.path)
+                        val q = params["q"].orEmpty().ifBlank { params["query"].orEmpty() }
+                        val kind = params["kind"].orEmpty().ifBlank { "auto" }
+                        if (q.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Missing query param 'q'")
+                        } else {
+                            val res = onWebLookup(q, kind)
+                            val body = buildJsonObject {
+                                put("ok", res.ok)
+                                put("kind", res.kind)
+                                put("title", res.title)
+                                put("summary", res.summary)
+                                put("source", res.source)
+                                put("details", buildJsonObject {
+                                    res.details.forEach { (k, v) -> put(k, v) }
+                                })
+                            }.toString()
+                            writeJson(output, 200, "OK", body, headOnly = isHead)
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/history" -> {
+                        val params = parseQueryParams(request.path)
+                        val kind = params["kind"].orEmpty().ifBlank { "channels" }
+                        val q = params["q"].orEmpty().ifBlank { params["query"].orEmpty() }
+                        val mins = params["minutes"]?.toIntOrNull() ?: 60
+                        onRecallHistory(kind, q, mins).onSuccess { obj ->
+                            writeJson(output, 200, "OK", obj.toString(), headOnly = isHead)
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "History lookup failed")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/frames" -> {
+                        val params = parseQueryParams(request.path)
+                        val includeLatest = params["includeLatest"] == "1" || params["includeLatest"].equals("true", ignoreCase = true)
+                        val nowMs = System.currentTimeMillis()
+                        val ringStats = VideoFrameRingBuffer.stats(nowMs)
+                        val snapshot = VideoFrameRingBuffer.snapshotFrames(nowMs)
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("frameCount", ringStats.frameCount)
+                            put("totalBytes", ringStats.totalBytes)
+                            put("maxBytes", ringStats.maxBytes)
+                            put("oldestAgeSec", ringStats.oldestAgeSec)
+                            put("newestAgeSec", ringStats.newestAgeSec)
+                            put("activeMediaKey", ringStats.activeMediaKey)
+                            put("frames", buildJsonArray {
+                                snapshot.forEach { f ->
+                                    add(buildJsonObject {
+                                        put("ageSec", ((nowMs - f.timestampMs).coerceAtLeast(0L) / 1_000L))
+                                        put("mediaKey", f.mediaKey)
+                                        put("channelOrTitle", f.channelOrTitle)
+                                        put("mediaPosMs", f.mediaPosMs)
+                                        put("width", f.width)
+                                        put("height", f.height)
+                                        put("bytes", f.jpegBytes.size)
+                                    })
+                                }
+                            })
+                            if (includeLatest && snapshot.isNotEmpty()) {
+                                put("latestDataUrl", VideoFrameGrabber.encodeJpegDataUrl(snapshot.last().jpegBytes))
+                            }
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
                     }
 
                     routeMethod == "GET" && path == "/api/ota/status" -> {
@@ -1851,7 +2225,8 @@ class LocalWebSettingsServer(
                         val apps = onListApps()
                         val shortcuts = onListShortcuts()
                         val body = buildJsonObject {
-                            put("version", 3)
+                            put("version", 6)
+                            put("toolCount", 36)
                             put("tools", buildJsonArray {
                                 listOf(
                                     "change_channel",
@@ -1879,7 +2254,17 @@ class LocalWebSettingsServer(
                                     "catch_me_up",
                                     "what_did_they_say",
                                     "run_routine",
-                                    "pin_game_score"
+                                    "pin_game_score",
+                                    "jump_to_moment",
+                                    "player_settings",
+                                    "tv_intelligence",
+                                    "device_network",
+                                    "play_in_app",
+                                    "watch_automation",
+                                    "call_webhook",
+                                    "web_lookup",
+                                    "update_soul",
+                                    "recall_history"
                                 ).forEach { add(JsonPrimitive(it)) }
                             })
                             put("endpoints", buildJsonArray {
@@ -1897,6 +2282,20 @@ class LocalWebSettingsServer(
                                     "POST /api/harness/routines",
                                     "POST /api/harness/routines/run",
                                     "POST /api/harness/routines/delete",
+                                    "GET /api/harness/automations",
+                                    "POST /api/harness/automations",
+                                    "POST /api/harness/automations/toggle",
+                                    "POST /api/harness/automations/run",
+                                    "POST /api/harness/automations/delete",
+                                    "GET /api/harness/webhooks",
+                                    "POST /api/harness/webhooks",
+                                    "POST /api/harness/webhooks/run",
+                                    "POST /api/harness/webhooks/delete",
+                                    "GET /api/harness/lookup",
+                                    "GET /api/harness/history",
+                                    "GET /api/harness/frames",
+                                    "GET /api/harness/soul",
+                                    "POST /api/harness/soul",
                                     "GET /api/harness/captions",
                                     "GET /api/harness/sleep-timer",
                                     "POST /api/harness/sleep-timer",
@@ -2125,6 +2524,7 @@ class LocalWebSettingsServer(
         put("isLive", np.isLive)
         put("canRestart", np.canRestart)
         put("aiCcEnabled", np.aiCcEnabled)
+        put("aiCcListening", np.aiCcListening)
         put("nativeCcEnabled", np.nativeCcEnabled)
         put("inCommercial", np.inCommercial)
         put("commercialSpanCount", np.commercialSpanCount)
@@ -2255,6 +2655,8 @@ class LocalWebSettingsServer(
                 put("totalBytes", state.totalBytes)
                 put("fileName", state.fileName)
                 put("serverRunning", state.serverRunning)
+                put("hasMmproj", state.hasMmproj)
+                put("mmprojFileName", state.mmprojFileName)
             }
             is LocalLlmState.Error -> {
                 put("status", "ERROR")

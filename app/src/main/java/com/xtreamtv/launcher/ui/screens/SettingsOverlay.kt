@@ -121,6 +121,7 @@ fun SettingsOverlay(
     aiCaptionModelState: ModelDownloadState = ModelDownloadState.NotDownloaded,
     onSelectAiCaptionModel: (AiCaptionModel) -> Unit = {},
     onTogglePreloadAiCaptionEngine: (Boolean) -> Unit = {},
+    onToggleAiCcAlwaysListen: (Boolean) -> Unit = {},
     onToggleCommercialDetectionEnabled: (Boolean) -> Unit = {},
     onToggleAutoSkipCommercials: (Boolean) -> Unit = {},
     onToggleAutoMuteCommercials: (Boolean) -> Unit = {},
@@ -370,6 +371,10 @@ fun SettingsOverlay(
                         if (state.settings.preloadAiCaptionEngine) "Preload on Launch: ON" else "Preload on Launch: OFF",
                         state.settings.preloadAiCaptionEngine
                     ) { onTogglePreloadAiCaptionEngine(!state.settings.preloadAiCaptionEngine) }
+                    SettingsPill(
+                        if (state.settings.aiCcAlwaysListen) "Always-On AI Engine: ON" else "Always-On AI Engine: OFF",
+                        state.settings.aiCcAlwaysListen
+                    ) { onToggleAiCcAlwaysListen(!state.settings.aiCcAlwaysListen) }
                 }
                 Spacer(Modifier.height(10.dp))
                 Text("Commercial Detection & Skipping (uses AI CC + Audio + SCTE-35)", color = TvColors.TextMuted, fontSize = 11.sp)

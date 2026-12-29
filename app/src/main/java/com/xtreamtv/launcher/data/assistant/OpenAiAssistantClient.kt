@@ -255,32 +255,43 @@ class OpenAiAssistantClient(
             text: String,
             imageDataUrl: String? = null,
             detail: String = "low"
+        ): JsonObject = buildUserMessage(
+            text = text,
+            imageDataUrls = if (imageDataUrl.isNullOrBlank()) emptyList() else listOf(imageDataUrl),
+            detail = detail
+        )
+
+        fun buildUserMessage(
+            text: String,
+            imageDataUrls: List<String>,
+            detail: String = "low"
         ): JsonObject = buildJsonObject {
+            val validImages = imageDataUrls.filter { it.isNotBlank() }
             put("role", "user")
-            if (imageDataUrl.isNullOrBlank()) {
+            if (validImages.isEmpty()) {
                 put("content", text)
             } else {
-                put(
-                    "content",
-                    JsonArray(
-                        listOf(
-                            buildJsonObject {
-                                put("type", "text")
-                                put("text", text)
-                            },
-                            buildJsonObject {
-                                put("type", "image_url")
-                                put(
-                                    "image_url",
-                                    buildJsonObject {
-                                        put("url", imageDataUrl)
-                                        put("detail", detail)
-                                    }
-                                )
-                            }
-                        )
-                    )
+                val parts = mutableListOf<JsonObject>(
+                    buildJsonObject {
+                        put("type", "text")
+                        put("text", text)
+                    }
                 )
+                validImages.forEach { url ->
+                    parts.add(
+                        buildJsonObject {
+                            put("type", "image_url")
+                            put(
+                                "image_url",
+                                buildJsonObject {
+                                    put("url", url)
+                                    put("detail", detail)
+                                }
+                            )
+                        }
+                    )
+                }
+                put("content", JsonArray(parts))
             }
         }
 

@@ -140,6 +140,7 @@ class SettingsParityTest {
             SettingKey.BUFFER_PROFILE to (settingsOverlay.contains("state.settings.bufferProfile") && settingsOverlay.contains("BufferProfile.entries") && settingsOverlay.contains("onSelectBufferProfile")),
             SettingKey.AI_CAPTION_MODEL to (settingsOverlay.contains("state.settings.aiCaptionModel") && settingsOverlay.contains("AiCaptionModel.entries") && settingsOverlay.contains("onSelectAiCaptionModel")),
             SettingKey.PRELOAD_AI_CAPTION_ENGINE to (settingsOverlay.contains("state.settings.preloadAiCaptionEngine") && settingsOverlay.contains("onTogglePreloadAiCaptionEngine")),
+            SettingKey.AI_CC_ALWAYS_LISTEN to (settingsOverlay.contains("state.settings.aiCcAlwaysListen") && settingsOverlay.contains("onToggleAiCcAlwaysListen")),
             SettingKey.TINT_COLOR to (settingsOverlay.contains("state.settings.tintColor") && settingsOverlay.contains("AppTintColor.entries") && settingsOverlay.contains("onSelectTintColor")),
             SettingKey.SIDEBAR_NAME to (settingsOverlay.contains("state.settings.sidebarName") && settingsOverlay.contains("onSaveSidebarName")),
             SettingKey.SIDEBAR_ICON to (settingsOverlay.contains("state.settings.sidebarIcon") && settingsOverlay.contains("SidebarBrandIcon.entries") && settingsOverlay.contains("onSelectSidebarIcon")),
@@ -264,6 +265,7 @@ class SettingsParityTest {
                 put(SettingKey.BUFFER_PROFILE.jsonKey, BufferProfile.TRAVEL_HIGH.name)
                 put(SettingKey.AI_CAPTION_MODEL.jsonKey, AiCaptionModel.ZIPFORMER_20M.name)
                 put(SettingKey.PRELOAD_AI_CAPTION_ENGINE.jsonKey, true)
+                put(SettingKey.AI_CC_ALWAYS_LISTEN.jsonKey, false)
                 put(SettingKey.TINT_COLOR.jsonKey, AppTintColor.ELECTRIC_BLUE.name)
                 put(SettingKey.SIDEBAR_NAME.jsonKey, "  KG TV  ")
                 put(SettingKey.SIDEBAR_ICON.jsonKey, SidebarBrandIcon.ROCKET.name)
@@ -336,6 +338,7 @@ class SettingsParityTest {
                 bufferProfile = BufferProfile.TRAVEL_HIGH,
                 aiCaptionModel = AiCaptionModel.ZIPFORMER_20M,
                 preloadAiCaptionEngine = true,
+                aiCcAlwaysListen = false,
                 tintColor = AppTintColor.ELECTRIC_BLUE,
                 sidebarName = "KG TV",
                 sidebarIcon = SidebarBrandIcon.ROCKET,
@@ -403,6 +406,7 @@ class SettingsParityTest {
             assertEquals(expected.bufferProfile.name, afterSettings.getValue("bufferProfile").jsonPrimitive.content)
             assertEquals(expected.aiCaptionModel.name, afterSettings.getValue("aiCaptionModel").jsonPrimitive.content)
             assertEquals(expected.preloadAiCaptionEngine, afterSettings.getValue("preloadAiCaptionEngine").jsonPrimitive.boolean)
+            assertEquals(expected.aiCcAlwaysListen, afterSettings.getValue("aiCcAlwaysListen").jsonPrimitive.boolean)
             assertEquals(expected.tintColor.name, afterSettings.getValue("tintColor").jsonPrimitive.content)
             assertEquals(expected.sidebarName, afterSettings.getValue("sidebarName").jsonPrimitive.content)
             assertEquals(expected.sidebarIcon.name, afterSettings.getValue("sidebarIcon").jsonPrimitive.content)

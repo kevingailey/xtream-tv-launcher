@@ -40,7 +40,8 @@ class CatchMeUpService(
     suspend fun buildGameRecap(
         summary: GameStatsSummary,
         recentCaptions: String = "",
-        settings: LauncherSettings
+        settings: LauncherSettings,
+        soulProfile: SoulProfile? = null
     ): CatchMeUpResult {
         val nowMs = nowMsProvider()
         val awayLabel = summary.awayAbbrev.ifBlank { summary.awayTeam.ifBlank { "AWAY" } }
@@ -116,11 +117,12 @@ class CatchMeUpService(
                     appendLine("Recent broadcast captions: $cleanCaptions")
                 }
             }
+            val soulLine = soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(260)?.let { " Viewer profile: $it" }.orEmpty()
             val messages = JsonArray(
                 listOf(
                     buildJsonObject {
                         put("role", "system")
-                        put("content", "You are a crisp living-room sports announcer. Summarize the game state in 2 short, punchy plain-text sentences suitable for reading aloud on TV. No markdown or bullet points.")
+                        put("content", "You are a crisp living-room sports announcer. Summarize the game state in 2 short, punchy plain-text sentences suitable for reading aloud on TV. No markdown or bullet points.$soulLine")
                     },
                     buildJsonObject {
                         put("role", "user")
@@ -163,7 +165,8 @@ class CatchMeUpService(
         subtitle: String,
         transcript: String,
         minutesLookback: Int,
-        settings: LauncherSettings
+        settings: LauncherSettings,
+        soulProfile: SoulProfile? = null
     ): CatchMeUpResult {
         val nowMs = nowMsProvider()
         val headline = title.ifBlank { "Now Playing" }
@@ -189,11 +192,12 @@ class CatchMeUpService(
                 appendLine()
                 append("Reply with a concise 2-sentence catch-up paragraph, then optionally up to 3 short bullet lines starting with '- '.")
             }
+            val soulLine = soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(260)?.let { " Viewer profile: $it" }.orEmpty()
             val messages = JsonArray(
                 listOf(
                     buildJsonObject {
                         put("role", "system")
-                        put("content", "You help TV viewers catch up when they walk back into the room. Keep it concise, accurate to the transcript, and free of markdown bolding.")
+                        put("content", "You help TV viewers catch up when they walk back into the room. Keep it concise, accurate to the transcript, and free of markdown bolding.$soulLine")
                     },
                     buildJsonObject {
                         put("role", "user")

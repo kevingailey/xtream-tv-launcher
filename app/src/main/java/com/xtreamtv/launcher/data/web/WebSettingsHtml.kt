@@ -912,6 +912,78 @@ object WebSettingsHtml {
       <p class="hint">Run multi-step macros right from your phone or bind them to Fire TV remote app buttons.</p>
       <div class="btn-row" id="routinesList"></div>
     </section>
+
+    <section class="card" id="card-automations">
+      <h2>Watch Automations &amp; Cron Heartbeat</h2>
+      <p class="hint">Proactive rules triggered by cron schedules, heartbeats, close games, game starts, or commercial break endings.</p>
+      <div id="automationsList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px"></div>
+      <div class="row2">
+        <div class="field"><label>Rule Name</label><input type="text" id="autoName" placeholder="e.g. Bedtime Cron"></div>
+        <div class="field"><label>Trigger</label>
+          <select id="autoTrigger">
+            <option value="cron">Cron Schedule (5-field)</option>
+            <option value="heartbeat">Heartbeat Interval</option>
+            <option value="close_game">Close Game Alert</option>
+            <option value="game_start">Game Start Alert</option>
+            <option value="commercial_end">Commercial Break End</option>
+          </select>
+        </div>
+        <div class="field"><label>Cron / Interval (mins)</label><input type="text" id="autoSchedule" placeholder="0 22 * * *  or  30"></div>
+        <div class="field"><label>Team / League (optional)</label><input type="text" id="autoTeam" placeholder="e.g. Lakers or nfl"></div>
+        <div class="field"><label>Action</label>
+          <select id="autoAction">
+            <option value="notify">Notify Banner (+TTS)</option>
+            <option value="tune_channel">Tune Channel</option>
+            <option value="tune_game">Tune Matching Game</option>
+            <option value="run_routine">Run Routine</option>
+            <option value="call_webhook">Call Webhook</option>
+            <option value="ask_assistant">Ask Assistant</option>
+            <option value="curate_tonight">Curate Tonight</option>
+          </select>
+        </div>
+        <div class="field"><label>Action Arg / Prompt</label><input type="text" id="autoActionArg" placeholder="Message, channel, routine, webhook…"></div>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" id="autoOneShot"> One-shot</label>
+        <button type="button" class="primary small" id="btnAddAutomation">Save Automation</button>
+      </div>
+    </section>
+
+    <section class="card" id="card-webhooks">
+      <h2>Smart-Home Webhooks</h2>
+      <p class="hint">Named HTTP webhooks (Home Assistant, Hue, ntfy). Tailnet URLs (100.x / *.ts.net) route over Tailscale automatically.</p>
+      <div id="webhooksList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px"></div>
+      <div class="row2">
+        <div class="field"><label>Name</label><input type="text" id="whName" placeholder="e.g. Movie Lights"></div>
+        <div class="field"><label>Method</label>
+          <select id="whMethod">
+            <option value="POST">POST</option>
+            <option value="GET">GET</option>
+            <option value="PUT">PUT</option>
+            <option value="PATCH">PATCH</option>
+          </select>
+        </div>
+        <div class="field" style="grid-column:1 / -1"><label>URL</label><input type="text" id="whUrl" placeholder="http://homeassistant.local:8123/api/webhook/movie"></div>
+        <div class="field" style="grid-column:1 / -1"><label>Body Template (optional JSON)</label><input type="text" id="whBody" placeholder='{"event":"{{value}}","channel":"{{channel}}"}'></div>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <button type="button" class="primary small" id="btnAddWebhook">Save Webhook</button>
+      </div>
+    </section>
+
+    <section class="card" id="card-soul">
+      <h2>SOUL.md Personal Profile</h2>
+      <p class="hint">Favorite teams, leagues, viewing taste, and tone used across Live Sports, Tonight Curator, X-Ray, and the Voice Assistant. You can also Taildrop a <code>SOUL.md</code> file to this TV.</p>
+      <div id="soulTeamsBadges" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px"></div>
+      <textarea id="soulMarkdown" rows="9" style="width:100%;font-family:monospace;font-size:12px;border-radius:10px;padding:10px;background:rgba(0,0,0,0.35);color:#fff;border:1px solid rgba(255,255,255,0.16);box-sizing:border-box"></textarea>
+      <div class="btn-row" style="margin-top:8px;justify-content:space-between;align-items:center">
+        <span class="list-meta" id="soulStats">0 chars · ~0 tokens</span>
+        <div class="btn-row">
+          <button type="button" class="small" id="btnResetSoul">Reset Template</button>
+          <button type="button" class="primary small" id="btnSaveSoul">Save SOUL.md</button>
+        </div>
+      </div>
+    </section>
   </div>
 
   <div id="panel-channels" style="display:none">
@@ -1153,6 +1225,16 @@ object WebSettingsHtml {
       </div>
       <label class="switch">
         <input type="checkbox" id="f-preloadAiCaptionEngine" data-setting-key="preloadAiCaptionEngine">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">Always-On AI CC Engine (Background Harness)</div>
+        <div class="list-meta">Keep transcribing silently for the assistant, quote recall, highlights, and commercial detection even when subtitles are hidden</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-aiCcAlwaysListen" data-setting-key="aiCcAlwaysListen">
         <span class="slider"></span>
       </label>
     </div>
@@ -1403,9 +1485,12 @@ object WebSettingsHtml {
       <input id="f-assistantLocalModelUrl" data-setting-key="assistantLocalModelUrl" type="url" placeholder="https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q4_K_M.gguf" autocomplete="off">
     </div>
     <div class="btn-row" style="margin-top:6px">
-      <button type="button" class="small" id="btnPresetLfm350">LFM2-350M (Stick)</button>
+      <button type="button" class="small" id="btnPresetLfm25Vl">LFM2.5-VL-450M (+Vision)</button>
+      <button type="button" class="small" id="btnPresetLfm25">LFM2.5-350M</button>
+      <button type="button" class="small" id="btnPresetLfm350">LFM2-350M (Legacy)</button>
       <button type="button" class="small" id="btnPresetLfm700">LFM2-700M (64-bit)</button>
       <button type="button" class="primary small" id="btnDownloadLocalLlm">Download GGUF</button>
+      <button type="button" class="small" id="btnDownloadMmproj">Download mmproj</button>
       <button type="button" class="small" id="btnTestLocalLlm">Test Local LLM</button>
       <button type="button" class="small" id="btnStopLocalLlm">Unload RAM</button>
       <button type="button" class="small danger" id="btnDeleteLocalLlm">Delete GGUF</button>
@@ -1606,7 +1691,7 @@ window.__INITIAL_STATE__ = $safeState;
   let draft = deepClone(appState.settings || {});
   const HANDLED_KEYS = new Set([
     "serverUrl", "username", "password", "tintColor", "sidebarName", "sidebarIcon", "streamFormat",
-    "catchUpFormat", "bufferProfile", "aiCaptionModel", "preloadAiCaptionEngine",
+    "catchUpFormat", "bufferProfile", "aiCaptionModel", "preloadAiCaptionEngine", "aiCcAlwaysListen",
     "commercialDetectionEnabled", "autoSkipCommercials", "autoMuteCommercials",
     "liveTimeshiftEnabled", "smartAudioProfile", "assistantFeedbackLogging",
     "otaGithubRepo", "otaGithubToken", "webSettingsPin",
@@ -1930,6 +2015,7 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-mutePreview").checked = Boolean(draft.mutePreview);
     document.getElementById("f-crunchTimeAlertsEnabled").checked = Boolean(draft.crunchTimeAlertsEnabled);
     document.getElementById("f-preloadAiCaptionEngine").checked = Boolean(draft.preloadAiCaptionEngine);
+    document.getElementById("f-aiCcAlwaysListen").checked = Boolean(draft.aiCcAlwaysListen);
     document.getElementById("f-commercialDetectionEnabled").checked = Boolean(draft.commercialDetectionEnabled);
     document.getElementById("f-autoSkipCommercials").checked = Boolean(draft.autoSkipCommercials);
     document.getElementById("f-autoMuteCommercials").checked = Boolean(draft.autoMuteCommercials);
@@ -2115,6 +2201,10 @@ window.__INITIAL_STATE__ = $safeState;
     draft.preloadAiCaptionEngine = e.target.checked;
     patchSettings({ preloadAiCaptionEngine: draft.preloadAiCaptionEngine });
   };
+  document.getElementById("f-aiCcAlwaysListen").onchange = (e) => {
+    draft.aiCcAlwaysListen = e.target.checked;
+    patchSettings({ aiCcAlwaysListen: draft.aiCcAlwaysListen });
+  };
   document.getElementById("f-commercialDetectionEnabled").onchange = (e) => {
     draft.commercialDetectionEnabled = e.target.checked;
     patchSettings({ commercialDetectionEnabled: draft.commercialDetectionEnabled });
@@ -2184,6 +2274,7 @@ window.__INITIAL_STATE__ = $safeState;
     draft.mutePreview = document.getElementById("f-mutePreview").checked;
     draft.crunchTimeAlertsEnabled = document.getElementById("f-crunchTimeAlertsEnabled").checked;
     draft.preloadAiCaptionEngine = document.getElementById("f-preloadAiCaptionEngine").checked;
+    draft.aiCcAlwaysListen = document.getElementById("f-aiCcAlwaysListen").checked;
     draft.commercialDetectionEnabled = document.getElementById("f-commercialDetectionEnabled").checked;
     draft.autoSkipCommercials = document.getElementById("f-autoSkipCommercials").checked;
     draft.autoMuteCommercials = document.getElementById("f-autoMuteCommercials").checked;
@@ -2758,6 +2849,9 @@ window.__INITIAL_STATE__ = $safeState;
       pollRemoteStatus();
       refreshAssistantPanel();
       refreshRoutines();
+      refreshAutomations();
+      refreshWebhooks();
+      refreshSoul();
       statusPollTimer = setInterval(pollRemoteStatus, 2500);
     } else if (activeTab === "channels") {
       loadChannels();
@@ -2823,6 +2917,233 @@ window.__INITIAL_STATE__ = $safeState;
     } catch (_e) {}
   }
 
+  async function refreshAutomations() {
+    const host = document.getElementById("automationsList");
+    if (!host) return;
+    try {
+      const res = await fetch("/api/harness/automations");
+      if (!res.ok) return;
+      const data = await res.json();
+      const rules = data.automations || [];
+      host.innerHTML = rules.length ? "" : '<p class="hint" style="margin:0">No watch automations configured yet.</p>';
+      rules.forEach(r => {
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border:1px solid rgba(255,255,255,0.1);border-radius:10px;flex-wrap:wrap";
+        const trig = r.triggerType === "cron" ? ("cron " + r.cronExpr)
+          : r.triggerType === "heartbeat" ? ("every " + r.intervalMinutes + "m")
+          : r.triggerType;
+        const meta = document.createElement("div");
+        meta.style.cssText = "font-size:12px;line-height:1.35";
+        meta.innerHTML = "<strong>" + esc(r.name) + "</strong> · <span>" + esc(trig) + " → " + esc(r.actionType) + (r.actionArg ? " (" + esc(r.actionArg) + ")" : "") + "</span>"
+          + (r.lastResult ? '<div style="opacity:.7">Last: ' + esc(r.lastResult) + '</div>' : "");
+        const btns = document.createElement("div");
+        btns.className = "btn-row";
+        const tog = document.createElement("button");
+        tog.type = "button";
+        tog.className = "small";
+        tog.textContent = r.enabled ? "Disable" : "Enable";
+        tog.onclick = async () => {
+          await fetch("/api/harness/automations/toggle", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: r.id, enabled: !r.enabled })
+          });
+          refreshAutomations();
+        };
+        const runBtn = document.createElement("button");
+        runBtn.type = "button";
+        runBtn.className = "small";
+        runBtn.textContent = "Run";
+        runBtn.onclick = async () => {
+          const rr = await fetch("/api/harness/automations/run", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: r.id })
+          });
+          const d = await rr.json();
+          setRemoteToast(d.message || d.error || "Done", rr.ok ? "ok" : "err");
+          refreshAutomations();
+        };
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "small";
+        del.textContent = "Del";
+        del.onclick = async () => {
+          await fetch("/api/harness/automations/delete", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: r.id })
+          });
+          refreshAutomations();
+        };
+        btns.append(tog, runBtn, del);
+        row.append(meta, btns);
+        host.appendChild(row);
+      });
+    } catch (_e) {}
+  }
+
+  async function refreshWebhooks() {
+    const host = document.getElementById("webhooksList");
+    if (!host) return;
+    try {
+      const res = await fetch("/api/harness/webhooks");
+      if (!res.ok) return;
+      const data = await res.json();
+      const hooks = data.webhooks || [];
+      host.innerHTML = hooks.length ? "" : '<p class="hint" style="margin:0">No smart-home webhooks saved yet.</p>';
+      hooks.forEach(wh => {
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border:1px solid rgba(255,255,255,0.1);border-radius:10px;flex-wrap:wrap";
+        const meta = document.createElement("div");
+        meta.style.cssText = "font-size:12px;line-height:1.35";
+        meta.innerHTML = "<strong>" + esc(wh.name) + "</strong> · <span>" + esc(wh.method) + " " + esc(wh.url) + "</span>";
+        const btns = document.createElement("div");
+        btns.className = "btn-row";
+        const testBtn = document.createElement("button");
+        testBtn.type = "button";
+        testBtn.className = "small";
+        testBtn.textContent = "Test";
+        testBtn.onclick = async () => {
+          const rr = await fetch("/api/harness/webhooks/run", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: wh.id, payload: "test" })
+          });
+          const d = await rr.json();
+          setRemoteToast(d.message || "Tested webhook", d.ok ? "ok" : "err");
+        };
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "small";
+        del.textContent = "Del";
+        del.onclick = async () => {
+          await fetch("/api/harness/webhooks/delete", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: wh.id })
+          });
+          refreshWebhooks();
+        };
+        btns.append(testBtn, del);
+        row.append(meta, btns);
+        host.appendChild(row);
+      });
+    } catch (_e) {}
+  }
+
+  function esc(s) {
+    return String(s || "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  }
+
+  function updateSoulStats(text) {
+    const el = document.getElementById("soulStats");
+    if (!el) return;
+    const len = (text || "").length;
+    el.textContent = len + " chars · ~" + Math.ceil(len / 4) + " tokens";
+  }
+
+  function renderSoulTeams(teams) {
+    const host = document.getElementById("soulTeamsBadges");
+    if (!host) return;
+    host.innerHTML = "";
+    (teams || []).forEach(t => {
+      const span = document.createElement("span");
+      span.style.cssText = "font-size:11px;padding:3px 8px;border-radius:999px;background:rgba(232,56,155,0.18);border:1px solid rgba(232,56,155,0.4)";
+      span.textContent = "★ " + t;
+      host.appendChild(span);
+    });
+  }
+
+  async function refreshSoul() {
+    const ta = document.getElementById("soulMarkdown");
+    if (!ta) return;
+    try {
+      const res = await fetch("/api/harness/soul");
+      if (!res.ok) return;
+      const d = await res.json();
+      ta.value = d.markdown || "";
+      updateSoulStats(ta.value);
+      renderSoulTeams((d.parsed && d.parsed.favoriteTeams) || []);
+    } catch (_e) {}
+  }
+
+  const soulTa = document.getElementById("soulMarkdown");
+  if (soulTa) soulTa.addEventListener("input", () => updateSoulStats(soulTa.value));
+  const btnSaveSoul = document.getElementById("btnSaveSoul");
+  if (btnSaveSoul) btnSaveSoul.onclick = async () => {
+    const md = document.getElementById("soulMarkdown").value;
+    const res = await fetch("/api/harness/soul", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markdown: md })
+    });
+    const d = await res.json();
+    if (res.ok) {
+      updateSoulStats(d.markdown || md);
+      renderSoulTeams(d.favoriteTeams || []);
+      setRemoteToast("Saved SOUL.md", "ok");
+    } else {
+      setRemoteToast(d.error || "Failed to save SOUL.md", "err");
+    }
+  };
+  const btnResetSoul = document.getElementById("btnResetSoul");
+  if (btnResetSoul) btnResetSoul.onclick = async () => {
+    const res = await fetch("/api/harness/soul", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reset: true })
+    });
+    const d = await res.json();
+    if (res.ok) {
+      document.getElementById("soulMarkdown").value = d.markdown || "";
+      updateSoulStats(d.markdown || "");
+      renderSoulTeams([]);
+      setRemoteToast("Reset SOUL.md to template", "ok");
+    }
+  };
+
+  const btnAddAuto = document.getElementById("btnAddAutomation");
+  if (btnAddAuto) btnAddAuto.onclick = async () => {
+    const triggerType = document.getElementById("autoTrigger").value;
+    const sched = document.getElementById("autoSchedule").value.trim();
+    const payload = {
+      name: document.getElementById("autoName").value.trim(),
+      triggerType,
+      cronExpr: triggerType === "cron" ? sched : "",
+      intervalMinutes: triggerType === "heartbeat" ? (parseInt(sched, 10) || 30) : 30,
+      teamOrLeague: document.getElementById("autoTeam").value.trim(),
+      actionType: document.getElementById("autoAction").value,
+      actionArg: document.getElementById("autoActionArg").value.trim(),
+      oneShot: document.getElementById("autoOneShot").checked
+    };
+    const res = await fetch("/api/harness/automations", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json();
+    setRemoteToast(res.ok ? ("Saved " + d.name) : (d.error || "Save failed"), res.ok ? "ok" : "err");
+    if (res.ok) {
+      document.getElementById("autoName").value = "";
+      refreshAutomations();
+    }
+  };
+
+  const btnAddWh = document.getElementById("btnAddWebhook");
+  if (btnAddWh) btnAddWh.onclick = async () => {
+    const payload = {
+      name: document.getElementById("whName").value.trim(),
+      method: document.getElementById("whMethod").value,
+      url: document.getElementById("whUrl").value.trim(),
+      bodyTemplate: document.getElementById("whBody").value.trim()
+    };
+    const res = await fetch("/api/harness/webhooks", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json();
+    setRemoteToast(res.ok ? ("Saved " + d.name) : (d.error || "Save failed"), res.ok ? "ok" : "err");
+    if (res.ok) {
+      document.getElementById("whName").value = "";
+      document.getElementById("whUrl").value = "";
+      document.getElementById("whBody").value = "";
+      refreshWebhooks();
+    }
+  };
+
   document.getElementById("tabBtnSettings").onclick = () => switchTab("settings");
   document.getElementById("tabBtnRemote").onclick = () => switchTab("remote");
   document.getElementById("tabBtnChannels").onclick = () => switchTab("channels");
@@ -2849,6 +3170,9 @@ window.__INITIAL_STATE__ = $safeState;
     });
   };
 
+  const LFM25_VL_URL = "https://huggingface.co/LiquidAI/LFM2.5-VL-450M-GGUF/resolve/main/LFM2.5-VL-450M-Q4_K_M.gguf";
+  const LFM25_VL_MMPROJ_URL = "https://huggingface.co/LiquidAI/LFM2.5-VL-450M-GGUF/resolve/main/mmproj-LFM2.5-VL-450m-Q8_0.gguf";
+  const LFM25_URL = "https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/main/LFM2.5-350M-Q4_K_M.gguf";
   const LFM350_URL = "https://huggingface.co/LiquidAI/LFM2-350M-GGUF/resolve/main/LFM2-350M-Q4_K_M.gguf";
   const LFM700_URL = "https://huggingface.co/LiquidAI/LFM2-700M-GGUF/resolve/main/LFM2-700M-Q4_K_M.gguf";
 
@@ -2858,7 +3182,8 @@ window.__INITIAL_STATE__ = $safeState;
     if (llm.status === "READY") {
       const mb = Math.max(1, Math.round((llm.totalBytes || 0) / (1024 * 1024)));
       const runTag = llm.serverRunning ? " · Running" : " · Idle";
-      el.textContent = (llm.fileName || "GGUF") + " (" + mb + " MB" + runTag + ")";
+      const visTag = llm.hasMmproj ? " · Vision ✓" : "";
+      el.textContent = (llm.fileName || "GGUF") + " (" + mb + " MB" + visTag + runTag + ")";
     } else if (llm.status === "DOWNLOADING") {
       el.textContent = (llm.stage || "Downloading…") + " " + (llm.progressPercent || 0) + "%";
     } else if (llm.status === "ERROR") {
@@ -2871,7 +3196,18 @@ window.__INITIAL_STATE__ = $safeState;
   document.getElementById("btnUseLocalLlm").onclick = async () => {
     document.getElementById("f-assistantChatModel").value = "on-device";
     await patchSettings({ assistantChatModel: "on-device" });
-    setToast("Using on-device LFM2 chat model", "ok");
+    setToast("Using on-device LFM2.5 chat model", "ok");
+  };
+
+  document.getElementById("btnPresetLfm25Vl").onclick = async () => {
+    document.getElementById("f-assistantLocalModelUrl").value = LFM25_VL_URL;
+    await patchSettings({ assistantLocalModelUrl: LFM25_VL_URL });
+    setToast("Selected LFM2.5-VL-450M (+ mmproj auto-download)", "ok");
+  };
+
+  document.getElementById("btnPresetLfm25").onclick = async () => {
+    document.getElementById("f-assistantLocalModelUrl").value = LFM25_URL;
+    await patchSettings({ assistantLocalModelUrl: LFM25_URL });
   };
 
   document.getElementById("btnPresetLfm350").onclick = async () => {
@@ -2882,6 +3218,20 @@ window.__INITIAL_STATE__ = $safeState;
   document.getElementById("btnPresetLfm700").onclick = async () => {
     document.getElementById("f-assistantLocalModelUrl").value = LFM700_URL;
     await patchSettings({ assistantLocalModelUrl: LFM700_URL });
+  };
+
+  const btnDlMmproj = document.getElementById("btnDownloadMmproj");
+  if (btnDlMmproj) btnDlMmproj.onclick = async () => {
+    const url = prompt("mmproj GGUF URL:", LFM25_VL_MMPROJ_URL);
+    if (!url) return;
+    setToast("Downloading mmproj vision projector…", "ok");
+    const res = await fetch("/api/assistant/local-llm/mmproj-download", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: url.trim() })
+    });
+    const d = await res.json();
+    if (d.localLlm) renderLocalLlmStatus(d.localLlm);
+    setToast(res.ok ? "Vision projector ready" : (d.error || "mmproj failed"), res.ok ? "ok" : "err");
   };
 
   document.getElementById("btnDownloadLocalLlm").onclick = async () => {

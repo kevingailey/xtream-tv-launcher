@@ -39,7 +39,7 @@ def main() -> None:
     py_names = set(TOOL_NAMES)
     kt_names = set(kt_tools.keys())
 
-    assert len(kt_names) == 26, f"Expected 26 Kotlin tools, found {len(kt_names)}: {sorted(kt_names)}"
+    assert len(kt_names) == 36, f"Expected 36 Kotlin tools, found {len(kt_names)}: {sorted(kt_names)}"
     assert py_names == kt_names, (
         f"Tool name mismatch!\n  missing in py: {sorted(kt_names - py_names)}\n  extra in py: {sorted(py_names - kt_names)}"
     )
@@ -57,7 +57,7 @@ def main() -> None:
         assert cell.get("cell_type") in ("code", "markdown"), f"Bad cell_type at {i}"
         assert isinstance(cell.get("source"), list), f"Cell {i} source must be list"
 
-    print(f"OK: {len(kt_names)}/26 tools match AssistantHarness.kt (names + required args).")
+    print(f"OK: {len(kt_names)}/36 tools match AssistantHarness.kt (names + required args).")
     print(f"OK: {NOTEBOOK.name} is valid nbformat v4 ({len(nb['cells'])} cells).")
 
 

@@ -41,6 +41,13 @@ object LocalVoiceIntentRouter {
     private val cancelSleepTimerRegex = Regex("""^cancel\s+(?:the\s+)?sleep\s+timer$""")
     private val favoriteRegex = Regex("""^(?:favorite|unfavorite|add\s+to\s+favorites?|remove\s+from\s+favorites?)(?:\s+(?:this|the|current)\s+channel)?$""")
     private val unpinScoresRegex = Regex("""^(?:unpin\s+(?:all\s+)?(?:scores?|games?)|clear\s+pinned\s+(?:scores?|games?))$""")
+    private val skipCommercialRegex = Regex("""^(?:skip\s+(?:this\s+|the\s+)?(?:commercials?|ads?|break))$""")
+    private val goLiveRegex = Regex("""^(?:go\s+live|jump\s+to\s+live|back\s+to\s+live|catch\s+up\s+to\s+live)$""")
+    private val seekRelativeRegex = Regex("""^(?:(go\s+back|rewind|skip\s+back|jump\s+back)|(skip\s+ahead|skip\s+forward|fast\s+forward|jump\s+ahead|jump\s+forward))\s+(\d+)\s*(s|sec|secs|seconds?|m|min|mins|minutes?)$""")
+    private val bookmarkMomentRegex = Regex("""^(?:bookmark(?:\s+(?:this|the))?(?:\s+moment)?|save\s+this\s+moment)$""")
+    private val nightAudioRegex = Regex("""^(?:(?:turn\s+on|enable|use|switch\s+to)\s+)?(?:late\s+night|night\s+mode)\s+audio$""")
+    private val smartAudioOnRegex = Regex("""^(?:(?:turn\s+on|enable|use|switch\s+to)\s+)?smart\s+(?:2\.1\s+)?audio$""")
+    private val smartAudioOffRegex = Regex("""^(?:turn\s+off|disable)\s+smart\s+(?:2\.1\s+)?audio$""")
     private val launchAppRegex = Regex("""^(?:open|launch|start)\s+(.+)$""")
     private val tuneChannelRegex = Regex("""^(?:(?:switch|change|tune|put|go|turn)(?:\s+the\s+tv)?\s+(?:to|on|over\s+to)|watch)\s+(.+)$""")
 
@@ -160,6 +167,37 @@ object LocalVoiceIntentRouter {
         // 9. Unpin scores
         if (unpinScoresRegex.matches(cleaned)) {
             return FastIntentMatch("pin_game_score", buildJsonObject { put("action", "clear") }.toString())
+        }
+
+        // 9b. Commercial skip, go live, relative seek, bookmark, and smart audio
+        if (skipCommercialRegex.matches(cleaned)) {
+            return FastIntentMatch("playback_control", buildJsonObject { put("action", "skip_commercial") }.toString())
+        }
+        if (goLiveRegex.matches(cleaned)) {
+            return FastIntentMatch("playback_control", buildJsonObject { put("action", "go_live") }.toString())
+        }
+        seekRelativeRegex.matchEntire(cleaned)?.let { m ->
+            val isBack = m.groupValues[1].isNotBlank()
+            val amount = m.groupValues[3].toIntOrNull() ?: return@let
+            val unit = m.groupValues[4]
+            val secs = (if (unit.startsWith("m")) amount * 60 else amount).coerceIn(5, 3600)
+            val delta = if (isBack) -secs else secs
+            return FastIntentMatch(
+                "playback_control",
+                buildJsonObject { put("action", "seek_relative"); put("seconds", delta) }.toString()
+            )
+        }
+        if (bookmarkMomentRegex.matches(cleaned)) {
+            return FastIntentMatch("jump_to_moment", buildJsonObject { put("action", "bookmark") }.toString())
+        }
+        if (nightAudioRegex.matches(cleaned)) {
+            return FastIntentMatch("player_settings", buildJsonObject { put("audio_profile", "night_mode") }.toString())
+        }
+        if (smartAudioOnRegex.matches(cleaned)) {
+            return FastIntentMatch("player_settings", buildJsonObject { put("audio_profile", "smart_tv_2_1") }.toString())
+        }
+        if (smartAudioOffRegex.matches(cleaned)) {
+            return FastIntentMatch("player_settings", buildJsonObject { put("audio_profile", "off") }.toString())
         }
 
         // 10. Launch installed app

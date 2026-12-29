@@ -133,7 +133,8 @@ class TvRoutineStore(private val storageFile: File?) {
             "mute",
             "launch_app",
             "run_shortcut",
-            "smart_audio"
+            "smart_audio",
+            "call_webhook"
         )
 
         fun defaultRoutines(): List<TvRoutine> = listOf(

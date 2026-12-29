@@ -44,6 +44,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
         val AI_CAPTION_MODEL = stringPreferencesKey("ai_caption_model")
         val PRELOAD_AI_CAPTION_ENGINE = booleanPreferencesKey("preload_ai_caption_engine")
+        val AI_CC_ALWAYS_LISTEN = booleanPreferencesKey("ai_cc_always_listen")
         val TINT_COLOR = stringPreferencesKey("tint_color")
         val SIDEBAR_NAME = stringPreferencesKey("sidebar_name")
         val SIDEBAR_ICON = stringPreferencesKey("sidebar_icon")
@@ -128,6 +129,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             bufferProfile = enumOrDefault(prefs[Keys.BUFFER_PROFILE], BufferProfile.FAST_ZAP),
             aiCaptionModel = enumOrDefault(prefs[Keys.AI_CAPTION_MODEL], AiCaptionModel.KROKO_65M),
             preloadAiCaptionEngine = prefs[Keys.PRELOAD_AI_CAPTION_ENGINE] ?: false,
+            aiCcAlwaysListen = prefs[Keys.AI_CC_ALWAYS_LISTEN] ?: true,
             tintColor = enumOrDefault(prefs[Keys.TINT_COLOR], AppTintColor.MAGENTA),
             sidebarName = prefs[Keys.SIDEBAR_NAME]?.trim()?.take(24)?.ifBlank { "xtream" } ?: "xtream",
             sidebarIcon = enumOrDefault(prefs[Keys.SIDEBAR_ICON], SidebarBrandIcon.LETTER),
@@ -195,6 +197,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.bufferProfile != null) prefs[Keys.BUFFER_PROFILE] = updated.bufferProfile.name
             if (patch.aiCaptionModel != null) prefs[Keys.AI_CAPTION_MODEL] = updated.aiCaptionModel.name
             if (patch.preloadAiCaptionEngine != null) prefs[Keys.PRELOAD_AI_CAPTION_ENGINE] = updated.preloadAiCaptionEngine
+            if (patch.aiCcAlwaysListen != null) prefs[Keys.AI_CC_ALWAYS_LISTEN] = updated.aiCcAlwaysListen
             if (patch.tintColor != null) prefs[Keys.TINT_COLOR] = updated.tintColor.name
             if (patch.sidebarName != null) prefs[Keys.SIDEBAR_NAME] = updated.sidebarName
             if (patch.sidebarIcon != null) prefs[Keys.SIDEBAR_ICON] = updated.sidebarIcon.name
@@ -270,6 +273,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updatePreloadAiCaptionEngine(enabled: Boolean) {
         applyPatch(SettingsPatch(preloadAiCaptionEngine = enabled))
+    }
+
+    suspend fun updateAiCcAlwaysListen(enabled: Boolean) {
+        applyPatch(SettingsPatch(aiCcAlwaysListen = enabled))
     }
 
     suspend fun updateSidebarName(name: String) {

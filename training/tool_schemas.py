@@ -1,4 +1,4 @@
-"""Exact 26-tool JSON schemas and system prompt builder mirroring AssistantHarness.kt."""
+"""Exact 36-tool JSON schemas and system prompt builder mirroring AssistantHarness.kt."""
 
 from __future__ import annotations
 
@@ -143,7 +143,7 @@ TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         name="playback_control",
-        description="Control playback or TV volume.",
+        description="Playback, seek, skip ad, or volume.",
         properties={
             "action": _enum_prop(
                 [
@@ -154,10 +154,13 @@ TOOLS: list[dict[str, Any]] = [
                     "mute",
                     "volume_up",
                     "volume_down",
-                ],
-                "Action",
+                    "skip_commercial",
+                    "go_live",
+                    "seek_relative",
+                ]
             ),
-            "steps": _int_prop("Repeat count (1-5)"),
+            "steps": _int_prop("1-5"),
+            "seconds": _int_prop("+/-s"),
         },
         required=["action"],
     ),
@@ -221,7 +224,7 @@ TOOLS: list[dict[str, Any]] = [
     _tool(
         name="what_did_they_say",
         description="Read recent AI CC captions.",
-        properties={"seconds": _int_prop("Lookback seconds (10-600)")},
+        properties={"seconds": _int_prop("Lookback seconds (10-1800)")},
     ),
     _tool(
         name="get_game_stats",
@@ -254,6 +257,130 @@ TOOLS: list[dict[str, Any]] = [
             "action": _enum_prop(["toggle", "pin", "unpin", "clear"]),
         },
     ),
+    _tool(
+        name="jump_to_moment",
+        description="Search quote, jump highlight, or bookmark.",
+        properties={
+            "action": _enum_prop(
+                ["search_quote", "next_highlight", "prev_highlight", "bookmark", "list"]
+            ),
+            "query": _str_prop("Keyword/label"),
+        },
+        required=["action"],
+    ),
+    _tool(
+        name="player_settings",
+        description="Audio, CC style, or track language.",
+        properties={
+            "audio_profile": _enum_prop(["off", "smart_tv_2_1", "night_mode"]),
+            "native_cc": {"type": "boolean"},
+            "caption_size": _enum_prop(["small", "medium", "large", "extra_large"]),
+            "caption_color": _enum_prop(["white", "yellow", "cyan", "green", "amber", "magenta"]),
+            "caption_position": _enum_prop(["bottom", "bottom_high", "top_lower", "top"]),
+            "audio_language": _str_prop("e.g. en/es"),
+            "subtitle_language": _str_prop("e.g. en/es"),
+        },
+    ),
+    _tool(
+        name="tv_intelligence",
+        description="Live X-Ray or Tonight picks.",
+        properties={
+            "mode": _enum_prop(["xray", "curate"]),
+            "mood": _str_prop("Mood"),
+            "open_ui": {"type": "boolean"},
+        },
+        required=["mode"],
+    ),
+    _tool(
+        name="device_network",
+        description="Diagnostics, Wi-Fi, Tailscale, or free RAM.",
+        properties={
+            "action": _enum_prop(
+                [
+                    "diagnostics",
+                    "wifi_status",
+                    "wifi_connect",
+                    "tailscale_status",
+                    "tailscale_connect",
+                    "tailscale_disconnect",
+                    "tailscale_exit_node",
+                    "free_memory",
+                ]
+            ),
+            "arg": _str_prop("SSID/node"),
+        },
+        required=["action"],
+    ),
+    _tool(
+        name="play_in_app",
+        description="Search or open streaming app.",
+        properties={
+            "app": _str_prop("App"),
+            "query": _str_prop("Title/ch"),
+            "mode": _enum_prop(["search", "open", "live"]),
+        },
+        required=["app"],
+    ),
+    _tool(
+        name="watch_automation",
+        description="Alerts, heartbeats, and cron rules.",
+        properties={
+            "action": _enum_prop(["create", "list", "delete", "toggle", "run_now"]),
+            "rule_id": _str_prop("ID/name"),
+            "name": _str_prop("Name"),
+            "trigger_type": _enum_prop(["close_game", "commercial_end", "game_start", "cron", "heartbeat"]),
+            "cron_expr": _str_prop("5-field"),
+            "interval_minutes": _int_prop("5-1440"),
+            "team_or_league": _str_prop("Team/lg"),
+            "point_margin": _int_prop("1-30"),
+            "action_type": _enum_prop(
+                ["notify", "tune_channel", "tune_game", "run_routine", "call_webhook", "ask_assistant", "curate_tonight"]
+            ),
+            "action_arg": _str_prop("Target"),
+            "one_shot": {"type": "boolean"},
+        },
+        required=["action"],
+    ),
+    _tool(
+        name="call_webhook",
+        description="Trigger saved webhook.",
+        properties={
+            "name": _str_prop("Name/ID"),
+            "payload": _str_prop("Payload"),
+        },
+        required=["name"],
+    ),
+    _tool(
+        name="web_lookup",
+        description="Weather or fact lookup.",
+        properties={
+            "query": _str_prop("Query"),
+            "kind": _enum_prop(["auto", "weather", "fact"]),
+        },
+        required=["query"],
+    ),
+    _tool(
+        name="update_soul",
+        description="Save or remove a preference in SOUL.md (teams, leagues, taste, vibe).",
+        properties={
+            "section": _enum_prop(
+                ["favorite_teams", "favorite_leagues", "viewing_taste", "spoilers_alerts", "curator_guidance", "vibe", "notes"]
+            ),
+            "entry": _str_prop("Preference"),
+            "mode": _enum_prop(["add", "remove"]),
+        },
+        required=["section", "entry"],
+    ),
+    _tool(
+        name="recall_history",
+        description="Search quotes across channels or recall recent channels/actions.",
+        properties={
+            "kind": _enum_prop(["quote", "channels", "interactions"]),
+            "query": _str_prop("Quote/keyword"),
+            "minutes": _int_prop("Lookback min"),
+        },
+        required=["kind"],
+    ),
 ]
 
 TOOL_NAMES: list[str] = [t["function"]["name"] for t in TOOLS]
@@ -262,8 +389,10 @@ TOOLS_BY_NAME: dict[str, dict[str, Any]] = {t["function"]["name"]: t for t in TO
 BASE_SYSTEM_PROMPT = (
     "You are a concise living-room TV voice assistant inside an Android TV IPTV launcher. "
     "Use the provided tools to control channels, guide, reminders, sports scores/stats/recaps, "
-    "pinned score bugs, routines, VOD, playback/volume, sleep timer, AI captions, HDMI-CEC power, "
-    "apps, deep links, shortcuts, and tailnet TVs. "
+    "pinned score bugs, routines, VOD, playback/volume/seeking, moments/bookmarks, audio/caption settings, "
+    "Live X-Ray/Tonight curation, device/network diagnostics, AI captions, HDMI-CEC power, apps, "
+    "in-app search, deep links, shortcuts, watch automations/cron schedules, smart-home webhooks, "
+    "web/weather lookup, SOUL.md preferences, session/quote history, and tailnet TVs. "
     "Keep replies short (1-2 sentences) for TV display and speech."
 )
 
@@ -274,11 +403,17 @@ def build_system_prompt(
     apps: list[str] | None = None,
     shortcuts: list[str] | None = None,
     routines: list[str] | None = None,
+    webhooks: list[str] | None = None,
     peers: list[str] | None = None,
     custom_note: str | None = None,
+    soul_digest: str | None = None,
+    ambient_context: str | None = None,
+    live_captions_tail: str | None = None,
 ) -> str:
-    """Build a system prompt matching AssistantHarness.buildSystemPrompt()."""
+    """Build a KV-cache-friendly system prompt matching AssistantHarness.buildSystemPrompt()."""
     parts = [BASE_SYSTEM_PROMPT]
+    if soul_digest:
+        parts.append(f"\nViewer profile (SOUL.md):\n{soul_digest}")
     if custom_note:
         parts.append(f"\nUser preferences: {custom_note}")
     if apps:
@@ -287,6 +422,10 @@ def build_system_prompt(
         parts.append(f"\nSaved deep-link shortcuts: {', '.join(shortcuts)}.")
     if routines:
         parts.append(f"\nSaved routines: {', '.join(routines)}.")
+    if webhooks:
+        parts.append(f"\nSaved webhooks: {', '.join(webhooks)}.")
+    ambient_line = f"\n{ambient_context}" if ambient_context else ""
+    cap_line = f"\nLive captions (last 25s): {live_captions_tail}" if live_captions_tail else ""
     peer_line = f"\nOther online TVs on tailnet: {', '.join(peers)}." if peers else ""
-    parts.append(f"\n\nContext:\nLocal time: {local_time}\n{playing_line}{peer_line}")
+    parts.append(f"\n\nContext:\nLocal time: {local_time}\n{playing_line}{ambient_line}{cap_line}{peer_line}")
     return "".join(parts)

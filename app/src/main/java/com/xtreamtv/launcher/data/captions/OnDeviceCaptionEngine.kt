@@ -149,7 +149,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
             synchronized(poolLock) { freeSlots.addLast(stale) }
         }
         formatter.clear()
-        CaptionTranscriptBuffer.clear()
+        CaptionTranscriptBuffer.clearPartial()
         _captionLines.value = emptyList()
     }
 
@@ -357,7 +357,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                             if (text.isNotEmpty()) {
                                 Log.i(TAG, "Caption: $text")
                                 formatter.commitEndpoint(text)
-                                CaptionTranscriptBuffer.recordFinal(text)
+                                CaptionTranscriptBuffer.recordFinal(text, mediaPosMs = chunkMediaPosMs)
                                 onSpeechCueForDetector?.invoke(text, chunkMediaPosMs)
                                 if (utteranceStartPosMs >= 0L) {
                                     onTimedCueCommitted?.invoke(
@@ -377,7 +377,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                     } else if (lastText.isNotEmpty()) {
                         Log.i(TAG, "Caption: $lastText")
                         formatter.commitEndpoint(lastText)
-                        CaptionTranscriptBuffer.recordFinal(lastText)
+                        CaptionTranscriptBuffer.recordFinal(lastText, mediaPosMs = chunkMediaPosMs)
                         onSpeechCueForDetector?.invoke(lastText, chunkMediaPosMs)
                         if (utteranceStartPosMs >= 0L) {
                             onTimedCueCommitted?.invoke(

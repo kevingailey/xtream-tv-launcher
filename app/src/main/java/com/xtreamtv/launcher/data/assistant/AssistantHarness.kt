@@ -5,8 +5,12 @@ import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
 import com.xtreamtv.launcher.data.harness.GameStatsSummary
 import com.xtreamtv.launcher.data.harness.RoutineRunResult
+import com.xtreamtv.launcher.data.harness.SoulProfile
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.harness.TvRoutine
+import com.xtreamtv.launcher.data.harness.TvWebhook
+import com.xtreamtv.launcher.data.harness.WebLookupResult
+import com.xtreamtv.launcher.data.harness.WebhookExecutionResult
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.TailscaleTvPeer
@@ -63,6 +67,43 @@ class AssistantHarness(
     private val onListRoutines: (() -> List<TvRoutine>)? = null,
     private val onRunRoutine: (suspend (query: String) -> RoutineRunResult)? = null,
     private val onPinGameScore: (suspend (query: String, action: String) -> Result<String>)? = null,
+    private val onSeekRelative: ((deltaSeconds: Int) -> Result<String>)? = null,
+    private val onJumpToMoment: ((action: String, query: String) -> Result<String>)? = null,
+    private val onPlayerSettings: (suspend (
+        audioProfile: String?,
+        nativeCc: Boolean?,
+        captionSize: String?,
+        captionColor: String?,
+        captionPosition: String?,
+        audioLang: String?,
+        subtitleLang: String?
+    ) -> Result<String>)? = null,
+    private val onTvIntelligence: (suspend (mode: String, mood: String, openUi: Boolean) -> Result<JsonObject>)? = null,
+    private val onDeviceNetwork: (suspend (action: String, arg: String) -> Result<JsonObject>)? = null,
+    private val onPlayInApp: (suspend (app: String, query: String, mode: String) -> DeepLinkLaunchResult)? = null,
+    private val onWatchAutomation: (suspend (
+        action: String,
+        ruleId: String,
+        name: String,
+        triggerType: String,
+        cronExpr: String,
+        intervalMinutes: Int?,
+        teamOrLeague: String,
+        pointMargin: Int?,
+        actionType: String,
+        actionArg: String,
+        oneShot: Boolean?
+    ) -> Result<JsonObject>)? = null,
+    private val onListWebhooks: (() -> List<TvWebhook>)? = null,
+    private val onCallWebhook: (suspend (name: String, payload: String) -> WebhookExecutionResult)? = null,
+    private val onWebLookup: (suspend (query: String, kind: String) -> WebLookupResult)? = null,
+    private val soulProfileProvider: (() -> SoulProfile)? = null,
+    private val onUpdateSoul: ((section: String, entry: String, mode: String) -> Result<String>)? = null,
+    private val ambientContextProvider: (() -> String)? = null,
+    private val onRecallHistory: ((kind: String, query: String, minutes: Int) -> Result<JsonObject>)? = null,
+    private val isLocalVisionReadyProvider: () -> Boolean = { false },
+    private val onCaptureLocalVisionFrame: (suspend () -> String?)? = null,
+    private val onGetRecentVisionFrames: ((maxFrames: Int, lookbackQuery: Boolean) -> List<Pair<String, String>>)? = null,
     private val enableLocalFastPath: Boolean = true,
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
@@ -143,7 +184,10 @@ class AssistantHarness(
         val baseUrl = settings.assistantBaseUrl
         val apiKey = settings.assistantApiKey
         val chatModel = settings.assistantChatModel
-        val wantsVision = includeScreen || com.xtreamtv.launcher.data.player.VideoFrameGrabber.isVisualIntentQuery(cleanInput)
+        val wantsVisualLookback = com.xtreamtv.launcher.data.player.VideoFrameGrabber.isRecentVisualLookbackQuery(cleanInput)
+        val wantsVision = includeScreen ||
+            com.xtreamtv.launcher.data.player.VideoFrameGrabber.isVisualIntentQuery(cleanInput) ||
+            wantsVisualLookback
         val effectiveChatModel = if (wantsVision && settings.assistantVisionModel.isNotBlank()) {
             settings.assistantVisionModel.trim()
         } else {
@@ -152,8 +196,12 @@ class AssistantHarness(
         val useLocalLlm = effectiveChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
         val nowMs = nowMsProvider()
         val nowPlaying = nowPlayingProvider()
+        val localVisionReady = useLocalLlm && isLocalVisionReadyProvider()
+        val wantsLocalSupplementalVision = localVisionReady && (nowPlaying.isPlaying || wantsVisualLookback) && (
+            wantsVision || com.xtreamtv.launcher.data.player.VideoFrameGrabber.isScreenContextSupplementalQuery(cleanInput)
+        )
 
-        if (enableLocalFastPath && !wantsVision) {
+        if (enableLocalFastPath && !wantsVision && !wantsLocalSupplementalVision) {
             val fastMatch = LocalVoiceIntentRouter.match(
                 rawInput = cleanInput,
                 channels = channelsProvider(),
@@ -162,7 +210,8 @@ class AssistantHarness(
             )
             if (fastMatch != null) {
                 val (_, fastSummary) = executeTool(
-                    ChatToolCall("local_fast", fastMatch.toolName, fastMatch.argumentsJson)
+                    ChatToolCall("local_fast", fastMatch.toolName, fastMatch.argumentsJson),
+                    useLocalLlm = useLocalLlm
                 )
                 if (fastSummary != null) {
                     val replyText = fastSummary.trimEnd('.') + "."
@@ -208,7 +257,7 @@ class AssistantHarness(
         conversation.add(
             buildJsonObject {
                 put("role", "system")
-                put("content", buildSystemPrompt(nowMs, nowPlaying))
+                put("content", buildSystemPrompt(nowMs, nowPlaying, useLocalLlm = useLocalLlm))
             }
         )
         synchronized(historyLock) {
@@ -222,14 +271,34 @@ class AssistantHarness(
                 )
             }
         }
-        val attachedFrameUrl = if (wantsVision && !useLocalLlm) {
-            runCatching { onCaptureScreenFrame?.invoke() }.getOrNull()
+        val recentFramesProvider = onGetRecentVisionFrames
+        val lookbackFrames: List<Pair<String, String>> = if (wantsVisualLookback && recentFramesProvider != null) {
+            when {
+                !useLocalLlm -> runCatching { recentFramesProvider.invoke(3, true) }.getOrDefault(emptyList())
+                localVisionReady -> runCatching { recentFramesProvider.invoke(1, true) }.getOrDefault(emptyList())
+                else -> emptyList()
+            }
         } else {
-            null
+            emptyList()
+        }
+        val userPromptText: String
+        val attachedFrameUrls: List<String>
+        if (lookbackFrames.isNotEmpty()) {
+            val labels = lookbackFrames.joinToString(", ") { it.first }
+            userPromptText = "[Recent TV frames: $labels] $cleanInput"
+            attachedFrameUrls = lookbackFrames.map { it.second }
+        } else {
+            val singleFrameUrl = when {
+                wantsVision && !useLocalLlm -> runCatching { onCaptureScreenFrame?.invoke() }.getOrNull()
+                wantsLocalSupplementalVision -> runCatching { (onCaptureLocalVisionFrame ?: onCaptureScreenFrame)?.invoke() }.getOrNull()
+                else -> null
+            }
+            userPromptText = cleanInput
+            attachedFrameUrls = if (singleFrameUrl.isNullOrBlank()) emptyList() else listOf(singleFrameUrl)
         }
         val userMessageIdx = conversation.size
         conversation.add(
-            OpenAiAssistantClient.buildUserMessage(cleanInput, attachedFrameUrl, detail = "low")
+            OpenAiAssistantClient.buildUserMessage(userPromptText, attachedFrameUrls, detail = "low")
         )
 
         val tools = cachedToolsSchema
@@ -258,7 +327,7 @@ class AssistantHarness(
                     tools = tools
                 )
             }
-            if (!useLocalLlm && round == 0 && !triedVisionFallback && attachedFrameUrl != null &&
+            if (!useLocalLlm && round == 0 && !triedVisionFallback && attachedFrameUrls.isNotEmpty() &&
                 OpenAiAssistantClient.isUnsupportedVisionError(result.exceptionOrNull())
             ) {
                 triedVisionFallback = true
@@ -294,7 +363,7 @@ class AssistantHarness(
             var allDirectActions = true
             for (tc in choice.toolCalls) {
                 recordedCalls.add(RecordedToolCall(tc.name, tc.argumentsJson))
-                val (toolOutput, actionSummary) = executeTool(tc)
+                val (toolOutput, actionSummary) = executeTool(tc, useLocalLlm = useLocalLlm)
                 if (actionSummary != null) {
                     actions.add(AssistantActionResult(tool = tc.name, summary = actionSummary))
                     if (tc.name in DIRECT_ACTION_TOOLS) {
@@ -379,7 +448,7 @@ class AssistantHarness(
         }
     }
 
-    private suspend fun executeTool(call: ChatToolCall): Pair<String, String?> {
+    private suspend fun executeTool(call: ChatToolCall, useLocalLlm: Boolean = false): Pair<String, String?> {
         val args = runCatching { json.parseToJsonElement(call.argumentsJson).jsonObject }
             .getOrElse { buildJsonObject {} }
         return when (call.name) {
@@ -576,10 +645,16 @@ class AssistantHarness(
             "toggle_ai_cc" -> {
                 val enabled = args["enabled"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
                 onToggleAiCc?.invoke(enabled)
-                val summary = if (enabled) "Turned AI captions on" else "Turned AI captions off"
+                val alwaysListen = settingsProvider().aiCcAlwaysListen
+                val summary = when {
+                    enabled -> "AI subtitles shown"
+                    alwaysListen -> "AI subtitles hidden (background listening still on)"
+                    else -> "Turned AI captions off"
+                }
                 buildJsonObject {
                     put("ok", onToggleAiCc != null)
                     put("aiCcEnabled", enabled)
+                    put("aiCcListening", enabled || alwaysListen)
                 }.toString() to if (onToggleAiCc != null) summary else null
             }
 
@@ -736,21 +811,38 @@ class AssistantHarness(
             "playback_control" -> {
                 val action = args.str("action").trim().lowercase()
                 val steps = (args.int("steps") ?: 1).coerceIn(1, 5)
-                val handler = onPlaybackControl
-                if (handler == null) {
-                    buildJsonObject {
-                        put("ok", false)
-                        put("error", "Playback control unavailable")
-                    }.toString() to null
+                val seconds = args.int("seconds")
+                if (action == "seek_relative" && seconds != null) {
+                    val seekHandler = onSeekRelative
+                    if (seekHandler != null) {
+                        seekHandler.invoke(seconds).fold(
+                            onSuccess = { msg ->
+                                buildJsonObject { put("ok", true); put("message", msg) }.toString() to msg
+                            },
+                            onFailure = { err ->
+                                buildJsonObject { put("ok", false); put("error", err.message ?: "Seek failed") }.toString() to null
+                            }
+                        )
+                    } else {
+                        buildJsonObject { put("ok", false); put("error", "Relative seek unavailable") }.toString() to null
+                    }
                 } else {
-                    handler.invoke(action, steps).fold(
-                        onSuccess = { msg ->
-                            buildJsonObject { put("ok", true); put("message", msg) }.toString() to msg
-                        },
-                        onFailure = { err ->
-                            buildJsonObject { put("ok", false); put("error", err.message ?: "Control failed") }.toString() to null
-                        }
-                    )
+                    val handler = onPlaybackControl
+                    if (handler == null) {
+                        buildJsonObject {
+                            put("ok", false)
+                            put("error", "Playback control unavailable")
+                        }.toString() to null
+                    } else {
+                        handler.invoke(action, steps).fold(
+                            onSuccess = { msg ->
+                                buildJsonObject { put("ok", true); put("message", msg) }.toString() to msg
+                            },
+                            onFailure = { err ->
+                                buildJsonObject { put("ok", false); put("error", err.message ?: "Control failed") }.toString() to null
+                            }
+                        )
+                    }
                 }
             }
 
@@ -968,8 +1060,16 @@ class AssistantHarness(
             }
 
             "what_did_they_say" -> {
-                val seconds = (args.int("seconds") ?: 60).coerceIn(10, 90)
-                val (enabled, transcript) = onGetRecentCaptions?.invoke(seconds) ?: (false to "")
+                val seconds = (args.int("seconds") ?: 60).coerceIn(10, 1_800)
+                val (enabled, rawTranscript) = onGetRecentCaptions?.invoke(seconds) ?: (false to "")
+                val cap = if (useLocalLlm) 900 else 2_800
+                val transcript = if (rawTranscript.length > cap) {
+                    val sliced = rawTranscript.takeLast(cap)
+                    val sp = sliced.indexOf(' ')
+                    if (sp in 1 until (sliced.length / 2)) "…" + sliced.substring(sp + 1) else "…$sliced"
+                } else {
+                    rawTranscript
+                }
                 buildJsonObject {
                     put("ok", true)
                     put("aiCcEnabled", enabled)
@@ -1075,6 +1175,268 @@ class AssistantHarness(
                 }
             }
 
+            "jump_to_moment" -> {
+                val action = args.str("action").trim().lowercase().ifBlank { "list" }
+                val query = args.str("query")
+                val handler = onJumpToMoment
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Moments jump unavailable")
+                    }.toString() to null
+                } else {
+                    handler.invoke(action, query).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject {
+                                put("ok", true)
+                                put("action", action)
+                                put("message", msg)
+                            }.toString() to if (action == "list") null else msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "Moment action failed")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "player_settings" -> {
+                val handler = onPlayerSettings
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Player settings unavailable")
+                    }.toString() to null
+                } else {
+                    val nativeCc = args["native_cc"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
+                    handler.invoke(
+                        args.str("audio_profile").takeIf { it.isNotBlank() },
+                        nativeCc,
+                        args.str("caption_size").takeIf { it.isNotBlank() },
+                        args.str("caption_color").takeIf { it.isNotBlank() },
+                        args.str("caption_position").takeIf { it.isNotBlank() },
+                        args.str("audio_language").takeIf { it.isNotBlank() },
+                        args.str("subtitle_language").takeIf { it.isNotBlank() }
+                    ).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                            }.toString() to msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "Failed to update player settings")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "tv_intelligence" -> {
+                val mode = args.str("mode").trim().lowercase().ifBlank { "curate" }
+                val mood = args.str("mood")
+                val openUi = args["open_ui"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+                val handler = onTvIntelligence
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "TV intelligence unavailable")
+                    }.toString() to null
+                } else {
+                    handler.invoke(mode, mood, openUi).fold(
+                        onSuccess = { obj -> obj.toString() to null },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "TV intelligence failed")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "device_network" -> {
+                val action = args.str("action").trim().lowercase().ifBlank { "diagnostics" }
+                val arg = args.str("arg")
+                val handler = onDeviceNetwork
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Device/network controls unavailable")
+                    }.toString() to null
+                } else {
+                    handler.invoke(action, arg).fold(
+                        onSuccess = { obj -> obj.toString() to null },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "Device/network action failed")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "play_in_app" -> {
+                val app = args.str("app")
+                val query = args.str("query")
+                val mode = args.str("mode").trim().lowercase().ifBlank {
+                    if (query.isNotBlank()) "search" else "open"
+                }
+                val handler = onPlayInApp
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "In-app search launcher unavailable")
+                    }.toString() to null
+                } else {
+                    val res = handler.invoke(app, query, mode)
+                    buildJsonObject {
+                        put("ok", res.ok)
+                        put("resolvedUri", res.resolvedUri)
+                        put("packageName", res.packageName)
+                        put("message", res.message)
+                    }.toString() to if (res.ok) res.message else null
+                }
+            }
+
+            "watch_automation" -> {
+                val handler = onWatchAutomation
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Watch automations unavailable")
+                    }.toString() to null
+                } else {
+                    val oneShot = args["one_shot"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
+                    handler.invoke(
+                        args.str("action").trim().lowercase().ifBlank { "list" },
+                        args.str("rule_id"),
+                        args.str("name"),
+                        args.str("trigger_type"),
+                        args.str("cron_expr"),
+                        args.int("interval_minutes"),
+                        args.str("team_or_league"),
+                        args.int("point_margin"),
+                        args.str("action_type"),
+                        args.str("action_arg"),
+                        oneShot
+                    ).fold(
+                        onSuccess = { obj -> obj.toString() to null },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "Watch automation failed")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "call_webhook" -> {
+                val name = args.str("name")
+                val payload = args.str("payload")
+                val handler = onCallWebhook
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Webhooks unavailable")
+                    }.toString() to null
+                } else {
+                    val res = handler.invoke(name, payload)
+                    buildJsonObject {
+                        put("ok", res.ok)
+                        put("webhookId", res.webhookId)
+                        put("webhookName", res.webhookName)
+                        put("httpCode", res.httpCode)
+                        put("message", res.message)
+                        if (res.responsePreview.isNotBlank()) put("response", res.responsePreview)
+                    }.toString() to if (res.ok) res.message else null
+                }
+            }
+
+            "web_lookup" -> {
+                val query = args.str("query")
+                val kind = args.str("kind").trim().lowercase().ifBlank { "auto" }
+                val handler = onWebLookup
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Web lookup unavailable")
+                    }.toString() to null
+                } else {
+                    val res = handler.invoke(query, kind)
+                    buildJsonObject {
+                        put("ok", res.ok)
+                        put("kind", res.kind)
+                        put("title", res.title)
+                        put("summary", res.summary)
+                        put("source", res.source)
+                        if (res.details.isNotEmpty()) {
+                            put("details", buildJsonObject {
+                                res.details.forEach { (k, v) -> put(k, v) }
+                            })
+                        }
+                    }.toString() to null
+                }
+            }
+
+            "update_soul" -> {
+                val section = args.str("section")
+                val entry = args.str("entry")
+                val mode = args.str("mode").trim().lowercase().ifBlank { "add" }
+                val handler = onUpdateSoul
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "SOUL.md profile unavailable")
+                    }.toString() to null
+                } else {
+                    handler.invoke(section, entry, mode).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                            }.toString() to msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "Failed to update SOUL.md")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
+            "recall_history" -> {
+                val kind = args.str("kind").trim().lowercase().ifBlank { "channels" }
+                val query = args.str("query")
+                val minutes = (args.int("minutes") ?: 60).coerceIn(5, 360)
+                val handler = onRecallHistory
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Session history unavailable")
+                    }.toString() to null
+                } else {
+                    handler.invoke(kind, query, minutes).fold(
+                        onSuccess = { obj -> obj.toString() to null },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "History lookup failed")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
             else -> buildJsonObject {
                 put("ok", false)
                 put("error", "Unknown tool '${call.name}'")
@@ -1105,7 +1467,11 @@ class AssistantHarness(
         return (matched + channels.filterNot { it in matched }).take(15)
     }
 
-    private fun buildSystemPrompt(nowMs: Long, nowPlaying: RemoteNowPlaying): String {
+    private fun buildSystemPrompt(
+        nowMs: Long,
+        nowPlaying: RemoteNowPlaying,
+        useLocalLlm: Boolean = false
+    ): String {
         val nowStr = SimpleDateFormat("EEE, MMM d, yyyy h:mm a", Locale.getDefault()).format(Date(nowMs))
         val playingLine = if (nowPlaying.isPlaying) {
             "Currently playing: ${nowPlaying.title} (${nowPlaying.subtitle})."
@@ -1115,18 +1481,38 @@ class AssistantHarness(
         val appNames = onListApps?.invoke().orEmpty().take(20).map { it.label }
         val shortcutNames = onListShortcuts?.invoke().orEmpty().take(25).map { it.name }
         val routineNames = onListRoutines?.invoke().orEmpty().take(15).map { it.name }
+        val webhookNames = onListWebhooks?.invoke().orEmpty().take(20).map { it.name }
         val tvPeerNames = onListTvPeers?.invoke().orEmpty().filter { it.online }.take(10).map { it.hostName }
         val appsLine = if (appNames.isNotEmpty()) "\nInstalled apps: ${appNames.joinToString(", ")}." else ""
         val shortcutsLine = if (shortcutNames.isNotEmpty()) "\nSaved deep-link shortcuts: ${shortcutNames.joinToString(", ")}." else ""
         val routinesLine = if (routineNames.isNotEmpty()) "\nSaved routines: ${routineNames.joinToString(", ")}." else ""
+        val webhooksLine = if (webhookNames.isNotEmpty()) "\nSaved webhooks: ${webhookNames.joinToString(", ")}." else ""
         val peersLine = if (tvPeerNames.isNotEmpty()) "\nOther online TVs on tailnet: ${tvPeerNames.joinToString(", ")}." else ""
         val customNote = settingsProvider().assistantCustomPrompt.trim()
         val customLine = if (customNote.isNotBlank()) "\nUser preferences: $customNote" else ""
+        val soul = soulProfileProvider?.invoke()
+        val soulText = if (soul != null && !soul.isEmpty) {
+            if (useLocalLlm) soul.toCompactDigest(340) else soul.toCloudContext(2_000)
+        } else ""
+        val soulLine = if (soulText.isNotBlank()) "\nViewer profile (SOUL.md):\n$soulText" else ""
+        val ambientLineRaw = ambientContextProvider?.invoke()?.trim().orEmpty()
+        val ambientLine = if (ambientLineRaw.isNotBlank()) "\n$ambientLineRaw" else ""
+        val liveTailRaw = if (nowPlaying.aiCcListening || nowPlaying.aiCcEnabled) {
+            onGetRecentCaptions?.invoke(25)?.second.orEmpty().trim()
+        } else ""
+        val tailMax = if (useLocalLlm) 120 else 240
+        val liveTail = if (liveTailRaw.length > tailMax) {
+            val s = liveTailRaw.takeLast(tailMax)
+            val sp = s.indexOf(' ')
+            if (sp in 1 until (s.length / 2)) s.substring(sp + 1).trim() else s.trim()
+        } else liveTailRaw
+        val captionsLine = if (liveTail.isNotBlank()) "\nLive captions (last 25s): $liveTail" else ""
+        // Layer 1 (stable prefix for KV cache reuse) -> Layer 2 (compact volatile footer)
         return "You are a concise living-room TV voice assistant inside an Android TV IPTV launcher. " +
-            "Use the provided tools to control channels, guide, reminders, sports scores/stats/recaps, pinned score bugs, routines, VOD, playback/volume, sleep timer, AI captions, HDMI-CEC power, apps, deep links, shortcuts, and tailnet TVs. " +
+            "Use the provided tools to control channels, guide, reminders, sports scores/stats/recaps, pinned score bugs, routines, VOD, playback/volume/seeking, moments/bookmarks, audio/caption settings, Live X-Ray/Tonight curation, device/network diagnostics, AI captions, HDMI-CEC power, apps, in-app search, deep links, shortcuts, watch automations/cron schedules, smart-home webhooks, web/weather lookup, SOUL.md preferences, session/quote history, and tailnet TVs. " +
             "Keep replies short (1-2 sentences) for TV display and speech." +
-            customLine + appsLine + shortcutsLine + routinesLine +
-            "\n\nContext:\nLocal time: $nowStr\n$playingLine$peersLine"
+            soulLine + customLine + appsLine + shortcutsLine + routinesLine + webhooksLine +
+            "\n\nContext:\nLocal time: $nowStr\n$playingLine$ambientLine$captionsLine$peersLine"
     }
 
     private fun buildToolsSchema(): JsonArray = buildJsonArray {
@@ -1252,18 +1638,29 @@ class AssistantHarness(
         ))
         add(toolDef(
             name = "playback_control",
-            description = "Control playback or TV volume.",
+            description = "Playback, seek, skip ad, or volume.",
             properties = buildJsonObject {
                 put("action", buildJsonObject {
                     put("type", "string")
                     put("enum", buildJsonArray {
-                        listOf("play_pause", "rewind", "fast_forward", "stop", "mute", "volume_up", "volume_down").forEach {
+                        listOf(
+                            "play_pause",
+                            "rewind",
+                            "fast_forward",
+                            "stop",
+                            "mute",
+                            "volume_up",
+                            "volume_down",
+                            "skip_commercial",
+                            "go_live",
+                            "seek_relative"
+                        ).forEach {
                             add(kotlinx.serialization.json.JsonPrimitive(it))
                         }
                     })
-                    put("description", "Action")
                 })
-                put("steps", propInt("Repeat count (1-5)"))
+                put("steps", propInt("1-5"))
+                put("seconds", propInt("+/-s"))
             },
             required = listOf("action")
         ))
@@ -1363,7 +1760,7 @@ class AssistantHarness(
             name = "what_did_they_say",
             description = "Read recent AI CC captions.",
             properties = buildJsonObject {
-                put("seconds", propInt("Lookback seconds (10-600)"))
+                put("seconds", propInt("Lookback seconds (10-1800)"))
             },
             required = emptyList()
         ))
@@ -1407,6 +1804,223 @@ class AssistantHarness(
                 })
             },
             required = emptyList()
+        ))
+        add(toolDef(
+            name = "jump_to_moment",
+            description = "Search quote, jump highlight, or bookmark.",
+            properties = buildJsonObject {
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("search_quote", "next_highlight", "prev_highlight", "bookmark", "list").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                })
+                put("query", propString("Keyword/label"))
+            },
+            required = listOf("action")
+        ))
+        add(toolDef(
+            name = "player_settings",
+            description = "Audio, CC style, or track language.",
+            properties = buildJsonObject {
+                put("audio_profile", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("off", "smart_tv_2_1", "night_mode").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                })
+                put("native_cc", buildJsonObject {
+                    put("type", "boolean")
+                })
+                put("caption_size", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("small", "medium", "large", "extra_large").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                })
+                put("caption_color", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("white", "yellow", "cyan", "green", "amber", "magenta").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                })
+                put("caption_position", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("bottom", "bottom_high", "top_lower", "top").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                })
+                put("audio_language", propString("e.g. en/es"))
+                put("subtitle_language", propString("e.g. en/es"))
+            },
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "tv_intelligence",
+            description = "Live X-Ray or Tonight picks.",
+            properties = buildJsonObject {
+                put("mode", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("xray", "curate").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                })
+                put("mood", propString("Mood"))
+                put("open_ui", buildJsonObject {
+                    put("type", "boolean")
+                })
+            },
+            required = listOf("mode")
+        ))
+        add(toolDef(
+            name = "device_network",
+            description = "Diagnostics, Wi-Fi, Tailscale, or free RAM.",
+            properties = buildJsonObject {
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf(
+                            "diagnostics",
+                            "wifi_status",
+                            "wifi_connect",
+                            "tailscale_status",
+                            "tailscale_connect",
+                            "tailscale_disconnect",
+                            "tailscale_exit_node",
+                            "free_memory"
+                        ).forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                })
+                put("arg", propString("SSID/node"))
+            },
+            required = listOf("action")
+        ))
+        add(toolDef(
+            name = "play_in_app",
+            description = "Search or open streaming app.",
+            properties = buildJsonObject {
+                put("app", propString("App"))
+                put("query", propString("Title/ch"))
+                put("mode", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("search", "open", "live").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                })
+            },
+            required = listOf("app")
+        ))
+        add(toolDef(
+            name = "watch_automation",
+            description = "Alerts, heartbeats, and cron rules.",
+            properties = buildJsonObject {
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("create", "list", "delete", "toggle", "run_now").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                })
+                put("rule_id", propString("ID/name"))
+                put("name", propString("Name"))
+                put("trigger_type", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("close_game", "commercial_end", "game_start", "cron", "heartbeat").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                })
+                put("cron_expr", propString("5-field"))
+                put("interval_minutes", propInt("5-1440"))
+                put("team_or_league", propString("Team/lg"))
+                put("point_margin", propInt("1-30"))
+                put("action_type", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("notify", "tune_channel", "tune_game", "run_routine", "call_webhook", "ask_assistant", "curate_tonight").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                })
+                put("action_arg", propString("Target"))
+                put("one_shot", buildJsonObject {
+                    put("type", "boolean")
+                })
+            },
+            required = listOf("action")
+        ))
+        add(toolDef(
+            name = "call_webhook",
+            description = "Trigger saved webhook.",
+            properties = buildJsonObject {
+                put("name", propString("Name/ID"))
+                put("payload", propString("Payload"))
+            },
+            required = listOf("name")
+        ))
+        add(toolDef(
+            name = "web_lookup",
+            description = "Weather or fact lookup.",
+            properties = buildJsonObject {
+                put("query", propString("Query"))
+                put("kind", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("auto", "weather", "fact").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                })
+            },
+            required = listOf("query")
+        ))
+        add(toolDef(
+            name = "update_soul",
+            description = "Save or remove a preference in SOUL.md (teams, leagues, taste, vibe).",
+            properties = buildJsonObject {
+                put("section", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("favorite_teams", "favorite_leagues", "viewing_taste", "spoilers_alerts", "curator_guidance", "vibe", "notes")
+                            .forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                })
+                put("entry", propString("Preference"))
+                put("mode", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("add", "remove").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                })
+            },
+            required = listOf("section", "entry")
+        ))
+        add(toolDef(
+            name = "recall_history",
+            description = "Search quotes across channels or recall recent channels/actions.",
+            properties = buildJsonObject {
+                put("kind", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("quote", "channels", "interactions").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                })
+                put("query", propString("Quote/keyword"))
+                put("minutes", propInt("Lookback min"))
+            },
+            required = listOf("kind")
         ))
     }
 
@@ -1531,7 +2145,11 @@ class AssistantHarness(
             "control_other_tv",
             "play_vod",
             "run_routine",
-            "pin_game_score"
+            "pin_game_score",
+            "player_settings",
+            "play_in_app",
+            "call_webhook",
+            "update_soul"
         )
 
         fun formatLocalTime(epochMs: Long): String {

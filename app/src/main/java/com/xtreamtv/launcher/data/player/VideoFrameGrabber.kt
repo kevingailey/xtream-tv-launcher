@@ -15,6 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
@@ -27,9 +28,14 @@ object VideoFrameGrabber {
     const val DEFAULT_WIDTH = 640
     const val DEFAULT_HEIGHT = 360
     const val DEFAULT_JPEG_QUALITY = 72
+    const val RING_WIDTH = 512
+    const val RING_HEIGHT = 288
+    const val RING_JPEG_QUALITY = 65
+    private const val MAX_RING_STORE_BYTES = 128 * 1024
 
     @Volatile
     private var surfaceRef: WeakReference<SurfaceView>? = null
+    private val captureInFlight = AtomicBoolean(false)
 
     private val VISUAL_PHRASES = listOf(
         "who is that",
@@ -79,15 +85,72 @@ object VideoFrameGrabber {
         return VISUAL_PHRASES.any { lower.contains(it) }
     }
 
+    suspend fun sampleIntoRingBuffer(
+        mediaKey: String,
+        channelOrTitle: String,
+        mediaPosMs: Long
+    ): Boolean {
+        if (mediaKey.isBlank()) return false
+        if (!captureInFlight.compareAndSet(false, true)) return false
+        return try {
+            val jpegBytes = captureViaPixelCopy(RING_WIDTH, RING_HEIGHT, RING_JPEG_QUALITY) ?: return false
+            VideoFrameRingBuffer.record(
+                BufferedVideoFrame(
+                    timestampMs = System.currentTimeMillis(),
+                    mediaKey = mediaKey,
+                    channelOrTitle = channelOrTitle,
+                    mediaPosMs = mediaPosMs.coerceAtLeast(0L),
+                    width = RING_WIDTH,
+                    height = RING_HEIGHT,
+                    jpegBytes = jpegBytes
+                )
+            )
+        } finally {
+            captureInFlight.set(false)
+        }
+    }
+
     suspend fun captureFrameJpegDataUrl(
         width: Int = DEFAULT_WIDTH,
         height: Int = DEFAULT_HEIGHT,
         quality: Int = DEFAULT_JPEG_QUALITY,
+        preferFreshRingMs: Long = 0L,
+        mediaKey: String? = null,
+        channelOrTitle: String = "",
+        allowRingFallback: Boolean = true,
         rootFallbackPng: (suspend () -> Result<ByteArray>)? = null
     ): String? {
-        val pixelCopyJpeg = captureViaPixelCopy(width, height, quality)
+        if (preferFreshRingMs > 0L) {
+            VideoFrameRingBuffer.latest(mediaKey = mediaKey, maxAgeMs = preferFreshRingMs)?.let { fresh ->
+                return encodeJpegDataUrl(fresh.jpegBytes)
+            }
+        }
+        val acquired = captureInFlight.compareAndSet(false, true)
+        val pixelCopyJpeg = try {
+            captureViaPixelCopy(width, height, quality)
+        } finally {
+            if (acquired) captureInFlight.set(false)
+        }
         if (pixelCopyJpeg != null) {
+            if (!mediaKey.isNullOrBlank() && pixelCopyJpeg.size <= MAX_RING_STORE_BYTES) {
+                VideoFrameRingBuffer.record(
+                    BufferedVideoFrame(
+                        timestampMs = System.currentTimeMillis(),
+                        mediaKey = mediaKey,
+                        channelOrTitle = channelOrTitle,
+                        mediaPosMs = 0L,
+                        width = width,
+                        height = height,
+                        jpegBytes = pixelCopyJpeg
+                    )
+                )
+            }
             return encodeJpegDataUrl(pixelCopyJpeg)
+        }
+        if (allowRingFallback) {
+            VideoFrameRingBuffer.latest(mediaKey = mediaKey, maxAgeMs = 45_000L)?.let { cached ->
+                return encodeJpegDataUrl(cached.jpegBytes)
+            }
         }
         if (rootFallbackPng != null) {
             val pngBytes = rootFallbackPng().getOrNull() ?: return null
@@ -176,5 +239,25 @@ object VideoFrameGrabber {
             if (scaled != null && scaled !== decoded) scaled?.recycle()
             decoded?.recycle()
         }
+    }
+
+    private val supplementalContextRegex = Regex(
+        """(?i)\b(?:what(?:'s| is)\s+happening|what\s+did\s+i\s+miss|catch\s+me\s+up|who(?:'s| is)\s+winning|what(?:'s| is)\s+the\s+score|what\s+score|what\s+(?:ad|commercial)|what\s+(?:show|game|movie|channel)\s+is\s+this|read\s+(?:the\s+)?screen|what\s+does\s+(?:it|the\s+screen|that)\s+say)\b"""
+    )
+
+    private val recentVisualLookbackRegex = Regex(
+        """(?i)\b(?:what\s+was\s+(?:just\s+)?on\s+(?:the\s+)?screen|what\s+did\s+they\s+just\s+show|earlier\s+on\s+(?:the\s+)?screen|a\s+minute\s+ago|a\s+moment\s+ago|seconds\s+ago|before\s+the\s+commercial|what\s+was\s+that\s+(?:graphic|ad|commercial|replay|logo|score|number|chyron|stat|stats|player|jersey|car|product))\b"""
+    )
+
+    fun isScreenContextSupplementalQuery(query: String): Boolean {
+        val clean = query.trim()
+        if (clean.isBlank()) return false
+        return supplementalContextRegex.containsMatchIn(clean)
+    }
+
+    fun isRecentVisualLookbackQuery(query: String): Boolean {
+        val clean = query.trim()
+        if (clean.isBlank()) return false
+        return recentVisualLookbackRegex.containsMatchIn(clean)
     }
 }

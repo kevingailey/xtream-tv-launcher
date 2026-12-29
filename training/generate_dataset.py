@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic synthetic dataset generator for fine-tuning LFM2 on the 26 Xtream TV tools.
+"""Deterministic synthetic dataset generator for fine-tuning LFM2.5-VL on the 36 Xtream TV tools.
 
 Pure Python stdlib — zero external dependencies.
 """
@@ -134,6 +134,25 @@ ROUTINES = [
     ("news_brief", "News Brief"),
 ]
 
+WEBHOOKS = [
+    ("movie_lights", "Movie Lights"),
+    ("dim_living_room", "Dim Living Room"),
+    ("porch_lights", "Porch Lights"),
+    ("bedtime_scene", "Bedtime Scene"),
+    ("ntfy_phone", "Notify Phone"),
+]
+
+CITIES = [
+    "Denver",
+    "Seattle",
+    "Boston",
+    "Austin",
+    "Chicago",
+    "Miami",
+    "Phoenix",
+    "Atlanta",
+]
+
 PEERS = [
     "bedroom-tv",
     "office-tv",
@@ -229,16 +248,44 @@ def _random_system_prompt(rng: random.Random) -> str:
     apps = rng.sample(APPS, k=rng.randint(5, 8))
     shortcuts = [name for _, name in rng.sample(SHORTCUTS, k=rng.randint(2, 4))]
     routines = [name for _, name in rng.sample(ROUTINES, k=rng.randint(3, 5))]
+    webhooks = [name for _, name in rng.sample(WEBHOOKS, k=rng.randint(0, 3))]
     peers = rng.sample(PEERS, k=rng.randint(0, 3))
     custom = rng.choice([None, None, None, "Prefer MLB or ESPN for live sports."])
+    soul_digest = rng.choice([
+        None,
+        None,
+        "Teams: Broncos, Nuggets, Cubs. Leagues: NFL, NBA, MLB.",
+        "Teams: Lakers, Dodgers. Leagues: NBA, MLB. Likes: sci-fi, comedy.",
+        "Teams: Chiefs, Royals. Vibe: concise sports-fan tone.",
+        "Teams: Arsenal, Bruins. Rules: avoid spoilers.",
+    ])
+    ambient_ctx = rng.choice([
+        None,
+        None,
+        "Playback: 14m left · Timeshift on · AI CC on\nRecent: FS1 (18m ago) → TNT (6m ago) → ESPN (now)",
+        "Playback: 22m left · AI CC on\nGame: LAL 98-99 BOS (Q4 1:42)\nState: Audio: Night Mode",
+        "Recent: NBC (12m ago) → CBS (now)\nState: In commercial · Sleep: 32m",
+    ])
+    live_tail = rng.choice([
+        None,
+        None,
+        None,
+        "Third and four from the 38, shotgun formation, pressure coming off the edge.",
+        "And that brings up a big story out of Los Angeles ahead of the trade deadline.",
+        "Coming up next after the break we have highlights from tonight's matchup.",
+    ])
     return build_system_prompt(
         local_time=rng.choice(LOCAL_TIMES),
         playing_line=rng.choice(PLAYING_STATES),
         apps=apps,
         shortcuts=shortcuts,
         routines=routines,
+        webhooks=webhooks or None,
         peers=peers or None,
         custom_note=custom,
+        soul_digest=soul_digest,
+        ambient_context=ambient_ctx,
+        live_captions_tail=live_tail,
     )
 
 
@@ -468,7 +515,18 @@ def _gen_single_tool(rng: random.Random, tool_name: str) -> dict[str, Any]:
 
     elif tool_name == "playback_control":
         action = rng.choice(
-            ["play_pause", "rewind", "fast_forward", "stop", "mute", "volume_up", "volume_down"]
+            [
+                "play_pause",
+                "rewind",
+                "fast_forward",
+                "stop",
+                "mute",
+                "volume_up",
+                "volume_down",
+                "skip_commercial",
+                "go_live",
+                "seek_relative",
+            ]
         )
         args = {"action": action}
         if action == "play_pause":
@@ -477,6 +535,18 @@ def _gen_single_tool(rng: random.Random, tool_name: str) -> dict[str, Any]:
             user = rng.choice(["stop the stream", "stop watching", "stop playback"])
         elif action == "mute":
             user = rng.choice(["mute the tv", "unmute", "silence the audio"])
+        elif action == "skip_commercial":
+            user = rng.choice(["skip this commercial", "skip the ad break", "skip commercial"])
+        elif action == "go_live":
+            user = rng.choice(["go live", "jump to live", "catch up to live"])
+        elif action == "seek_relative":
+            delta = rng.choice([-120, -60, -30, 30, 60, 120, 300])
+            args["seconds"] = delta
+            if delta < 0:
+                secs = -delta
+                user = f"go back {secs // 60} minutes" if secs >= 60 and secs % 60 == 0 else f"go back {secs} seconds"
+            else:
+                user = f"skip ahead {delta // 60} minutes" if delta >= 60 and delta % 60 == 0 else f"jump forward {delta} seconds"
         elif action == "volume_up":
             if rng.random() < 0.5:
                 steps = rng.randint(1, 5)
@@ -668,8 +738,13 @@ def _gen_single_tool(rng: random.Random, tool_name: str) -> dict[str, Any]:
 
     elif tool_name == "what_did_they_say":
         if rng.random() < 0.5:
-            secs = rng.choice([20, 30, 45, 60, 90, 120])
-            user = f"what did they say in the last {secs} seconds?"
+            secs = rng.choice([120, 300, 600, 900, 1200])
+            mins = secs // 60
+            user = rng.choice([
+                f"what did they say in the last {mins} minutes?",
+                f"recap the last {mins} minutes of dialogue",
+                f"what was talked about {mins} minutes ago?",
+            ])
             args = {"seconds": secs}
         else:
             user = rng.choice([
@@ -759,6 +834,261 @@ def _gen_single_tool(rng: random.Random, tool_name: str) -> dict[str, Any]:
                 args = {"action": "pin"}
         user = _maybe_asr_style(rng, user)
 
+    elif tool_name == "jump_to_moment":
+        action = rng.choice(["search_quote", "next_highlight", "prev_highlight", "bookmark", "list"])
+        if action == "search_quote":
+            kw = rng.choice(["trade", "injury", "touchdown", "overtime", "contract", "election"])
+            user = rng.choice([f"jump to when they mentioned {kw}", f"find where they talked about {kw}"])
+            args = {"action": "search_quote", "query": kw}
+        elif action == "next_highlight":
+            user = rng.choice(["jump to the next highlight", "skip to next moment"])
+            args = {"action": "next_highlight"}
+        elif action == "prev_highlight":
+            user = rng.choice(["go back to the last highlight", "previous big play"])
+            args = {"action": "prev_highlight"}
+        elif action == "bookmark":
+            if rng.random() < 0.5:
+                lbl = rng.choice(["great play", "funny line", "halftime"])
+                user = f"bookmark this moment as {lbl}"
+                args = {"action": "bookmark", "query": lbl}
+            else:
+                user = rng.choice(["bookmark this moment", "save this moment"])
+                args = {"action": "bookmark"}
+        else:
+            user = rng.choice(["list my bookmarks", "what highlights are saved?"])
+            args = {"action": "list"}
+        user = _maybe_asr_style(rng, user)
+
+    elif tool_name == "player_settings":
+        variant = rng.randrange(5)
+        if variant == 0:
+            prof = rng.choice(["night_mode", "smart_tv_2_1", "off"])
+            user = {
+                "night_mode": "turn on late night audio",
+                "smart_tv_2_1": "turn on smart 2.1 dialogue boost",
+                "off": "turn off smart audio processing",
+            }[prof]
+            args = {"audio_profile": prof}
+        elif variant == 1:
+            size = rng.choice(["small", "medium", "large", "extra_large"])
+            user = f"make captions {size.replace('_', ' ')}"
+            args = {"caption_size": size}
+        elif variant == 2:
+            color = rng.choice(["yellow", "white", "cyan", "amber"])
+            user = f"change caption color to {color}"
+            args = {"caption_color": color}
+        elif variant == 3:
+            pos = rng.choice(["top", "bottom", "bottom_high"])
+            user = f"move captions to the {pos.replace('_', ' ')}"
+            args = {"caption_position": pos}
+        else:
+            lang = rng.choice(["es", "en", "fr"])
+            lang_word = {"es": "Spanish", "en": "English", "fr": "French"}[lang]
+            if rng.random() < 0.5:
+                user = f"switch audio language to {lang_word}"
+                args = {"audio_language": lang}
+            else:
+                user = f"turn on {lang_word} subtitles"
+                args = {"native_cc": True, "subtitle_language": lang}
+        user = _maybe_asr_style(rng, user)
+
+    elif tool_name == "tv_intelligence":
+        if rng.random() < 0.5:
+            user = rng.choice(["pop up X-Ray", "show X-Ray for this scene", "run live X-Ray"])
+            args = {"mode": "xray", "open_ui": True}
+        else:
+            mood = rng.choice(["Live Sports", "Comedy", "Action", "Chill"])
+            if rng.random() < 0.6:
+                user = f"what should I watch tonight? feeling like {mood}"
+                args = {"mode": "curate", "mood": mood, "open_ui": True}
+            else:
+                user = "what should I watch tonight?"
+                args = {"mode": "curate", "open_ui": True}
+        user = _maybe_asr_style(rng, user)
+
+    elif tool_name == "device_network":
+        action = rng.choice([
+            "diagnostics",
+            "wifi_status",
+            "tailscale_status",
+            "tailscale_connect",
+            "tailscale_disconnect",
+            "tailscale_exit_node",
+            "free_memory",
+        ])
+        if action == "diagnostics":
+            user = rng.choice(["why is it buffering?", "run network diagnostics", "check connection health"])
+            args = {"action": "diagnostics"}
+        elif action == "wifi_status":
+            user = rng.choice(["check wifi status", "what wifi am I connected to?"])
+            args = {"action": "wifi_status"}
+        elif action == "tailscale_status":
+            user = rng.choice(["is tailscale connected?", "check tailscale status"])
+            args = {"action": "tailscale_status"}
+        elif action == "tailscale_connect":
+            user = "connect tailscale"
+            args = {"action": "tailscale_connect"}
+        elif action == "tailscale_disconnect":
+            user = "disconnect tailscale"
+            args = {"action": "tailscale_disconnect"}
+        elif action == "tailscale_exit_node":
+            node = rng.choice(["home-router", "exit-us", "off"])
+            user = "turn off tailscale exit node" if node == "off" else f"use tailscale exit node {node}"
+            args = {"action": "tailscale_exit_node", "arg": "" if node == "off" else node}
+        else:
+            user = rng.choice(["free up memory", "kill background apps", "clear RAM"])
+            args = {"action": "free_memory"}
+        user = _maybe_asr_style(rng, user)
+
+    elif tool_name == "play_in_app":
+        app_pair = rng.choice([
+            ("YouTube", "NBA highlights"),
+            ("Prime Video", "Severance"),
+            ("Netflix", "Breaking Bad"),
+            ("HBO Max", "The Last of Us"),
+            ("Disney+", "Andor"),
+            ("Paramount+", "Champions League"),
+            ("Channels DVR", "101"),
+        ])
+        app, q = app_pair
+        if rng.random() < 0.75:
+            user = f"search {app} for {q}"
+            args = {"app": app, "query": q, "mode": "search"}
+        else:
+            user = f"open {app} live"
+            args = {"app": app, "mode": "live"}
+        user = _maybe_asr_style(rng, user)
+
+    elif tool_name == "watch_automation":
+        variant = rng.randrange(5)
+        if variant == 0:
+            _, team_a, _, _, _ = rng.choice(LEAGUES_AND_TEAMS)
+            margin = rng.choice([3, 5, 6, 8])
+            user = f"switch to the {team_a} game if it's within {margin} points late"
+            args = {
+                "action": "create",
+                "name": f"Close {team_a} Game",
+                "trigger_type": "close_game",
+                "team_or_league": team_a,
+                "point_margin": margin,
+                "action_type": "tune_game",
+                "one_shot": True,
+            }
+        elif variant == 1:
+            user = "alert me when this commercial break ends"
+            args = {
+                "action": "create",
+                "name": "Commercial End Alert",
+                "trigger_type": "commercial_end",
+                "action_type": "notify",
+                "action_arg": "Commercial break is over!",
+                "one_shot": True,
+            }
+        elif variant == 2:
+            user = "run the bedtime routine every night at 10pm"
+            args = {
+                "action": "create",
+                "name": "Nightly Bedtime",
+                "trigger_type": "cron",
+                "cron_expr": "0 22 * * *",
+                "action_type": "run_routine",
+                "action_arg": "bedtime",
+            }
+        elif variant == 3:
+            mins = rng.choice([15, 30, 60])
+            user = f"check close games every {mins} minutes"
+            args = {
+                "action": "create",
+                "name": f"Heartbeat {mins}m",
+                "trigger_type": "heartbeat",
+                "interval_minutes": mins,
+                "action_type": "ask_assistant",
+                "action_arg": "Are there any close live games right now?",
+            }
+        else:
+            user = rng.choice(["list my watch automations", "show my cron schedules"])
+            args = {"action": "list"}
+        user = _maybe_asr_style(rng, user)
+
+    elif tool_name == "call_webhook":
+        wh_id, wh_name = rng.choice(WEBHOOKS)
+        user = rng.choice([f"trigger {wh_name}", f"run {wh_name} webhook", wh_name.lower()])
+        args = {"name": wh_name if rng.random() < 0.7 else wh_id}
+        user = _maybe_asr_style(rng, user)
+
+    elif tool_name == "web_lookup":
+        if rng.random() < 0.55:
+            city = rng.choice(CITIES)
+            user = rng.choice([f"what's the weather in {city}?", f"forecast for {city} tomorrow"])
+            args = {"query": f"weather in {city}", "kind": "weather"}
+        else:
+            q = rng.choice([
+                "who directed Dune Part Two?",
+                "who won the NBA Finals in 2024?",
+                "what year did The Wire premiere?",
+                "how tall is Mount Rainier?",
+            ])
+            user = q
+            args = {"query": q, "kind": "fact"}
+        user = _maybe_asr_style(rng, user)
+
+    elif tool_name == "update_soul":
+        variant = rng.randrange(4)
+        if variant == 0:
+            lg, team_a, _, _, _ = rng.choice(LEAGUES_AND_TEAMS)
+            if rng.random() < 0.75:
+                user = rng.choice([
+                    f"remember I'm a {team_a} fan",
+                    f"add the {team_a} to my favorite teams",
+                    f"save {team_a} as one of my teams",
+                ])
+                args = {"section": "favorite_teams", "entry": f"{team_a} ({lg.upper()})", "mode": "add"}
+            else:
+                user = f"remove {team_a} from my favorite teams"
+                args = {"section": "favorite_teams", "entry": team_a, "mode": "remove"}
+        elif variant == 1:
+            lg = rng.choice(["NFL", "NBA", "MLB", "NHL", "EPL", "NCAAF"])
+            user = f"add {lg} to my favorite leagues"
+            args = {"section": "favorite_leagues", "entry": lg, "mode": "add"}
+        elif variant == 2:
+            genre = rng.choice(["sci-fi", "horror", "stand-up comedy", "documentaries", "prestige drama"])
+            if genre == "horror":
+                user = "remember I'm not into horror"
+                args = {"section": "viewing_taste", "entry": "avoid horror", "mode": "add"}
+            else:
+                user = f"remember I like {genre}"
+                args = {"section": "viewing_taste", "entry": genre, "mode": "add"}
+        else:
+            user = rng.choice(["keep replies extra short", "use a concise sports fan tone"])
+            args = {"section": "vibe", "entry": user, "mode": "add"}
+        user = _maybe_asr_style(rng, user)
+
+    elif tool_name == "recall_history":
+        variant = rng.randrange(3)
+        if variant == 0:
+            kw = rng.choice(["trade deadline", "Lakers injury", "touchdown", "overtime", "contract", "interest rates"])
+            user = rng.choice([
+                f"what channel was I watching when they said {kw}?",
+                f"which channel talked about {kw}?",
+                f"where did I hear {kw} earlier?",
+            ])
+            args = {"kind": "quote", "query": kw, "minutes": 60}
+        elif variant == 1:
+            user = rng.choice([
+                "what channels have I watched tonight?",
+                "show my recent channel history",
+                "what was I watching before this?",
+            ])
+            args = {"kind": "channels", "minutes": 180}
+        else:
+            user = rng.choice([
+                "what apps did I open earlier?",
+                "what did I ask you to change?",
+                "show my recent TV actions",
+            ])
+            args = {"kind": "interactions", "minutes": 120}
+        user = _maybe_asr_style(rng, user)
+
     else:
         raise ValueError(f"Unhandled tool: {tool_name}")
 
@@ -783,6 +1113,10 @@ def _gen_round2_reply(rng: random.Random) -> dict[str, Any]:
         "list_apps",
         "search_vod",
         "sleep_timer",
+        "web_lookup",
+        "device_network",
+        "watch_automation",
+        "recall_history",
     ])
 
     if kind == "search_guide":
@@ -914,6 +1248,35 @@ def _gen_round2_reply(rng: random.Random) -> dict[str, Any]:
         tool_out = {"ok": True, "count": 1, "results": [{"kind": "movie", "title": title, "year": yr}]}
         reply = f"Yes, {title} ({yr}) is available in your movies. Want me to play it?"
 
+    elif kind == "web_lookup":
+        city = rng.choice(CITIES)
+        temp = rng.randint(42, 88)
+        user = f"what's the weather in {city}?"
+        tc = _tc(0, "web_lookup", {"query": f"weather in {city}", "kind": "weather"})
+        tool_out = {"ok": True, "kind": "weather", "title": f"Weather · {city}", "summary": f"Currently {temp}°F and partly cloudy.", "source": "Open-Meteo"}
+        reply = f"It's currently {temp} degrees and partly cloudy in {city}."
+
+    elif kind == "device_network":
+        user = "why is it buffering?"
+        tc = _tc(0, "device_network", {"action": "diagnostics"})
+        tool_out = {"ok": True, "summary": "Wi-Fi strong, Xtream reachable", "wifiRssiDbm": -52, "memAvailableMb": 590}
+        reply = "Wi-Fi signal is strong (-52 dBm) and you have 590 MB of RAM free, so the stream server may be congested."
+
+    elif kind == "watch_automation":
+        user = "list my watch automations"
+        tc = _tc(0, "watch_automation", {"action": "list"})
+        tool_out = {"ok": True, "count": 1, "rules": [{"name": "Nightly Bedtime", "triggerType": "cron", "cronExpr": "0 22 * * *", "actionType": "run_routine"}]}
+        reply = "You have 1 automation: Nightly Bedtime, which runs every night at 10 PM."
+
+    elif kind == "recall_history":
+        ch, _ = rng.choice(CHANNELS)
+        kw = rng.choice(["trade deadline", "Lakers injury", "fourth down"])
+        mins = rng.choice([8, 14, 22])
+        user = f"what channel was I watching when they said {kw}?"
+        tc = _tc(0, "recall_history", {"kind": "quote", "query": kw, "minutes": 60})
+        tool_out = {"ok": True, "kind": "quote", "count": 1, "hits": [{"channelName": ch, "minutesAgo": mins, "text": f"Big update on the {kw}."}]}
+        reply = f"You were watching {ch} about {mins} minutes ago when they mentioned {kw}."
+
     else:
         user = "check the sleep timer"
         tc = _tc(0, "sleep_timer", {"action": "status"})
@@ -1019,7 +1382,7 @@ def generate_split(rng: random.Random, count: int) -> list[dict[str, Any]]:
     n_no_tool = max(1, count - n_single - n_round2 - n_multi)
 
     records: list[dict[str, Any]] = []
-    # Guarantee balanced coverage across all 26 tools
+    # Guarantee balanced coverage across all 36 tools
     for i in range(n_single):
         tool_name = TOOL_NAMES[i % len(TOOL_NAMES)]
         records.append(_gen_single_tool(rng, tool_name))
@@ -1044,9 +1407,9 @@ def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate Xtream TV LFM2 tool-calling dataset.")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--train-size", type=int, default=3600)
-    parser.add_argument("--val-size", type=int, default=300)
-    parser.add_argument("--test-size", type=int, default=300)
+    parser.add_argument("--train-size", type=int, default=4800)
+    parser.add_argument("--val-size", type=int, default=400)
+    parser.add_argument("--test-size", type=int, default=400)
     parser.add_argument("--out-dir", type=Path, default=Path("training/data"))
     parser.add_argument("--write-preview", type=Path, default=None)
     args = parser.parse_args()
