@@ -8,6 +8,10 @@ Fine-tune **Liquid AI `LFM2.5-VL-450M`** (default — tool calling + frozen SigL
 - `eval_harness.py` — Evaluator supporting both OpenAI `tool_calls` and raw LFM2 `<|tool_call_start|>[...]<|tool_call_end|>` / `<tool_call>{...}</tool_call>` output.
 - `validate_training_suite.py` — Asserts 36/36 parity with `AssistantHarness.kt`, `LOCAL_CORE_TOOLS` parity with `LocalToolShortlister.kt`, zero-hint shortlist recall (`>= 98%`) on `test.jsonl`, and nbformat v4 + Python AST validity across all 4 notebooks.
 
+## Recommended: One-Click All-in-One Pipeline (Set It & Forget It)
+- **`master_all_in_one_colab.ipynb`** — Mounts Google Drive upfront, auto-resumes completed stages if disconnected, isolates errors, and runs **all 8 stages** in order (`Qwen4-35B-A3B` distillation → `LFM2-2.6B` teacher SFT → same-tokenizer JSD logit KD → GRPO RL → CUDA `llama-imatrix` + live `llama-server` Quant Arena → Chromium TV Vision polish → `<500 KB` Multimodal INT8 ONNX classifier → `Zipformer-20M` TV/sports corpus & WER bench).
+- **[Open Master All-in-One in Colab](https://colab.research.google.com/github/kevingailey/xtream-tv-launcher/blob/main/training/master_all_in_one_colab.ipynb)**
+
 ## Colab Notebooks (Use Extra Credits for Maximum On-Device Performance)
 | Notebook | Purpose | GPU | Outputs | Launch |
 |---|---|---|---|---|

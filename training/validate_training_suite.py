@@ -15,6 +15,7 @@ HARNESS_KT = ROOT / "app/src/main/java/com/xtreamtv/launcher/data/assistant/Assi
 SHORTLISTER_KT = ROOT / "app/src/main/java/com/xtreamtv/launcher/data/assistant/LocalToolShortlister.kt"
 TEST_JSONL = ROOT / "training/data/test.jsonl"
 NOTEBOOKS = [
+    ROOT / "training/master_all_in_one_colab.ipynb",
     ROOT / "training/finetune_lfm2_colab.ipynb",
     ROOT / "training/moonshot_distill_grpo_lfm2_colab.ipynb",
     ROOT / "training/distill_dataset_and_vision_colab.ipynb",
