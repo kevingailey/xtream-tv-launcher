@@ -292,6 +292,16 @@ object CaptionEnginePool {
         created
     }
 
+    fun preload(paths: AiCaptionModelPaths) = synchronized(lock) {
+        val existing = cached
+        if (existing != null && existing.model == paths.model && !existing.isReleased) {
+            return
+        }
+        existing?.release()
+        Log.i("XtreamAiCC", "Preloading OnDeviceCaptionEngine (${paths.model.name})")
+        cached = OnDeviceCaptionEngine(paths)
+    }
+
     fun releaseIfMatching(model: AiCaptionModel) = synchronized(lock) {
         val existing = cached
         if (existing != null && existing.model == model) {

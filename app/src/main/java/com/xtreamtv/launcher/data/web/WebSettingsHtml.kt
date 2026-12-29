@@ -779,6 +779,16 @@ object WebSettingsHtml {
       <label class="lbl">AI Caption Model</label>
       <div class="pills" id="f-aiCaptionModel" data-setting-key="aiCaptionModel"></div>
     </div>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">Preload AI Caption Engine on Launch</div>
+        <div class="list-meta">Warm the downloaded AI CC model in the background at startup so AI CC starts instantly (~100 MB RAM)</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-preloadAiCaptionEngine" data-setting-key="preloadAiCaptionEngine">
+        <span class="slider"></span>
+      </label>
+    </div>
     <div class="field">
       <label class="lbl">Hero Preview Dwell Delay</label>
       <div class="pills" id="f-previewDwellMs" data-setting-key="previewDwellMs"></div>
@@ -914,7 +924,7 @@ window.__INITIAL_STATE__ = $safeState;
   let draft = deepClone(appState.settings || {});
   const HANDLED_KEYS = new Set([
     "serverUrl", "username", "password", "tintColor", "streamFormat",
-    "catchUpFormat", "bufferProfile", "aiCaptionModel", "previewDwellMs", "mutePreview", "rowOrder",
+    "catchUpFormat", "bufferProfile", "aiCaptionModel", "preloadAiCaptionEngine", "previewDwellMs", "mutePreview", "rowOrder",
     "hiddenRowIds", "favoriteChannelIds", "demoMode",
     "autoStartTailscale", "bootToLastChannel", "travelWifiPriority"
   ]);
@@ -1223,6 +1233,7 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-username").value = draft.username || "";
     document.getElementById("f-password").value = draft.password || "";
     document.getElementById("f-mutePreview").checked = Boolean(draft.mutePreview);
+    document.getElementById("f-preloadAiCaptionEngine").checked = Boolean(draft.preloadAiCaptionEngine);
     document.getElementById("f-demoMode").checked = Boolean(draft.demoMode);
     document.getElementById("f-autoStartTailscale").checked = Boolean(draft.autoStartTailscale);
     document.getElementById("f-bootToLastChannel").checked = Boolean(draft.bootToLastChannel);
@@ -1338,6 +1349,11 @@ window.__INITIAL_STATE__ = $safeState;
     patchSettings({ mutePreview: draft.mutePreview });
   };
 
+  document.getElementById("f-preloadAiCaptionEngine").onchange = (e) => {
+    draft.preloadAiCaptionEngine = e.target.checked;
+    patchSettings({ preloadAiCaptionEngine: draft.preloadAiCaptionEngine });
+  };
+
   document.getElementById("f-demoMode").onchange = (e) => {
     draft.demoMode = e.target.checked;
     patchSettings({ demoMode: draft.demoMode });
@@ -1383,6 +1399,7 @@ window.__INITIAL_STATE__ = $safeState;
     draft.username = document.getElementById("f-username").value;
     draft.password = document.getElementById("f-password").value;
     draft.mutePreview = document.getElementById("f-mutePreview").checked;
+    draft.preloadAiCaptionEngine = document.getElementById("f-preloadAiCaptionEngine").checked;
     draft.demoMode = document.getElementById("f-demoMode").checked;
     draft.autoStartTailscale = document.getElementById("f-autoStartTailscale").checked;
     draft.bootToLastChannel = document.getElementById("f-bootToLastChannel").checked;

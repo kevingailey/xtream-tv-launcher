@@ -107,6 +107,7 @@ class SettingsParityTest {
             SettingKey.CATCH_UP_FORMAT to (settingsOverlay.contains("state.settings.catchUpFormat") && settingsOverlay.contains("onSelectCatchUpFormat")),
             SettingKey.BUFFER_PROFILE to (settingsOverlay.contains("state.settings.bufferProfile") && settingsOverlay.contains("BufferProfile.entries") && settingsOverlay.contains("onSelectBufferProfile")),
             SettingKey.AI_CAPTION_MODEL to (settingsOverlay.contains("state.settings.aiCaptionModel") && settingsOverlay.contains("AiCaptionModel.entries") && settingsOverlay.contains("onSelectAiCaptionModel")),
+            SettingKey.PRELOAD_AI_CAPTION_ENGINE to (settingsOverlay.contains("state.settings.preloadAiCaptionEngine") && settingsOverlay.contains("onTogglePreloadAiCaptionEngine")),
             SettingKey.TINT_COLOR to (settingsOverlay.contains("state.settings.tintColor") && settingsOverlay.contains("AppTintColor.entries") && settingsOverlay.contains("onSelectTintColor")),
             SettingKey.PREVIEW_DWELL_MS to (settingsOverlay.contains("state.settings.previewDwellMs") && settingsOverlay.contains("SettingsSchema.PREVIEW_DWELL_OPTIONS") && settingsOverlay.contains("onSelectPreviewDwellMs")),
             SettingKey.MUTE_PREVIEW to (settingsOverlay.contains("state.settings.mutePreview") && settingsOverlay.contains("onToggleMutePreview")),
@@ -193,6 +194,7 @@ class SettingsParityTest {
                 put(SettingKey.CATCH_UP_FORMAT.jsonKey, StreamFormat.HLS.name)
                 put(SettingKey.BUFFER_PROFILE.jsonKey, BufferProfile.TRAVEL_HIGH.name)
                 put(SettingKey.AI_CAPTION_MODEL.jsonKey, AiCaptionModel.ZIPFORMER_20M.name)
+                put(SettingKey.PRELOAD_AI_CAPTION_ENGINE.jsonKey, true)
                 put(SettingKey.TINT_COLOR.jsonKey, AppTintColor.ELECTRIC_BLUE.name)
                 put(SettingKey.PREVIEW_DWELL_MS.jsonKey, 1200L)
                 put(SettingKey.MUTE_PREVIEW.jsonKey, false)
@@ -227,6 +229,7 @@ class SettingsParityTest {
                 catchUpFormat = StreamFormat.HLS,
                 bufferProfile = BufferProfile.TRAVEL_HIGH,
                 aiCaptionModel = AiCaptionModel.ZIPFORMER_20M,
+                preloadAiCaptionEngine = true,
                 tintColor = AppTintColor.ELECTRIC_BLUE,
                 previewDwellMs = 1200L,
                 mutePreview = false,
@@ -251,6 +254,7 @@ class SettingsParityTest {
             assertEquals(expected.catchUpFormat.name, afterSettings.getValue("catchUpFormat").jsonPrimitive.content)
             assertEquals(expected.bufferProfile.name, afterSettings.getValue("bufferProfile").jsonPrimitive.content)
             assertEquals(expected.aiCaptionModel.name, afterSettings.getValue("aiCaptionModel").jsonPrimitive.content)
+            assertEquals(expected.preloadAiCaptionEngine, afterSettings.getValue("preloadAiCaptionEngine").jsonPrimitive.boolean)
             assertEquals(expected.tintColor.name, afterSettings.getValue("tintColor").jsonPrimitive.content)
             assertEquals(expected.previewDwellMs, afterSettings.getValue("previewDwellMs").jsonPrimitive.long)
             assertEquals(expected.mutePreview, afterSettings.getValue("mutePreview").jsonPrimitive.boolean)

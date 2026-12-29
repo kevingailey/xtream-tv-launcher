@@ -42,6 +42,7 @@ enum class SettingKey(
     CATCH_UP_FORMAT("catchUpFormat", "Catch-Up / Restart Format", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     BUFFER_PROFILE("bufferProfile", "Stream Buffer Profile", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     AI_CAPTION_MODEL("aiCaptionModel", "AI Caption Model", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
+    PRELOAD_AI_CAPTION_ENGINE("preloadAiCaptionEngine", "Preload AI Caption Engine on Launch", "Playback & Catch-Up", SettingInputType.TOGGLE),
     TINT_COLOR("tintColor", "Tint Color", "Appearance & Tint Color", SettingInputType.COLOR_SELECT),
     PREVIEW_DWELL_MS("previewDwellMs", "Hero Preview Dwell Delay", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     MUTE_PREVIEW("mutePreview", "Mute Hero Preview", "Playback & Catch-Up", SettingInputType.TOGGLE),
@@ -78,6 +79,7 @@ data class SettingsPatch(
     val catchUpFormat: StreamFormat? = null,
     val bufferProfile: BufferProfile? = null,
     val aiCaptionModel: AiCaptionModel? = null,
+    val preloadAiCaptionEngine: Boolean? = null,
     val tintColor: AppTintColor? = null,
     val previewDwellMs: Long? = null,
     val mutePreview: Boolean? = null,
@@ -147,6 +149,7 @@ object SettingsSchema {
         put(SettingKey.CATCH_UP_FORMAT.jsonKey, settings.catchUpFormat.name)
         put(SettingKey.BUFFER_PROFILE.jsonKey, settings.bufferProfile.name)
         put(SettingKey.AI_CAPTION_MODEL.jsonKey, settings.aiCaptionModel.name)
+        put(SettingKey.PRELOAD_AI_CAPTION_ENGINE.jsonKey, settings.preloadAiCaptionEngine)
         put(SettingKey.TINT_COLOR.jsonKey, settings.tintColor.name)
         put(SettingKey.PREVIEW_DWELL_MS.jsonKey, settings.previewDwellMs)
         put(SettingKey.MUTE_PREVIEW.jsonKey, settings.mutePreview)
@@ -188,6 +191,9 @@ object SettingsSchema {
         }
         val aiCaptionModel = body[SettingKey.AI_CAPTION_MODEL.jsonKey]?.let {
             requireEnum(SettingKey.AI_CAPTION_MODEL, it, AiCaptionModel.entries)
+        }
+        val preloadAiCaptionEngine = body[SettingKey.PRELOAD_AI_CAPTION_ENGINE.jsonKey]?.let {
+            requireBoolean(SettingKey.PRELOAD_AI_CAPTION_ENGINE, it)
         }
         val tintColor = body[SettingKey.TINT_COLOR.jsonKey]?.let {
             requireEnum(SettingKey.TINT_COLOR, it, AppTintColor.entries)
@@ -234,6 +240,7 @@ object SettingsSchema {
             catchUpFormat = catchUpFormat,
             bufferProfile = bufferProfile,
             aiCaptionModel = aiCaptionModel,
+            preloadAiCaptionEngine = preloadAiCaptionEngine,
             tintColor = tintColor,
             previewDwellMs = previewDwellMs,
             mutePreview = mutePreview,
@@ -263,6 +270,7 @@ object SettingsSchema {
             catchUpFormat = patch.catchUpFormat ?: current.catchUpFormat,
             bufferProfile = patch.bufferProfile ?: current.bufferProfile,
             aiCaptionModel = patch.aiCaptionModel ?: current.aiCaptionModel,
+            preloadAiCaptionEngine = patch.preloadAiCaptionEngine ?: current.preloadAiCaptionEngine,
             tintColor = patch.tintColor ?: current.tintColor,
             previewDwellMs = patch.previewDwellMs ?: current.previewDwellMs,
             mutePreview = patch.mutePreview ?: current.mutePreview,
@@ -365,6 +373,7 @@ object SettingsUiManifest {
         SettingKey.CATCH_UP_FORMAT to "SettingsOverlay.kt",
         SettingKey.BUFFER_PROFILE to "SettingsOverlay.kt",
         SettingKey.AI_CAPTION_MODEL to "SettingsOverlay.kt",
+        SettingKey.PRELOAD_AI_CAPTION_ENGINE to "SettingsOverlay.kt",
         SettingKey.TINT_COLOR to "SettingsOverlay.kt",
         SettingKey.PREVIEW_DWELL_MS to "SettingsOverlay.kt",
         SettingKey.MUTE_PREVIEW to "SettingsOverlay.kt",

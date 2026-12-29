@@ -31,6 +31,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val CATCHUP_FORMAT = stringPreferencesKey("catchup_format")
         val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
         val AI_CAPTION_MODEL = stringPreferencesKey("ai_caption_model")
+        val PRELOAD_AI_CAPTION_ENGINE = booleanPreferencesKey("preload_ai_caption_engine")
         val TINT_COLOR = stringPreferencesKey("tint_color")
         val PREVIEW_DWELL_MS = longPreferencesKey("preview_dwell_ms")
         val MUTE_PREVIEW = booleanPreferencesKey("mute_preview")
@@ -72,6 +73,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             catchUpFormat = enumOrDefault(prefs[Keys.CATCHUP_FORMAT], StreamFormat.MPEG_TS),
             bufferProfile = enumOrDefault(prefs[Keys.BUFFER_PROFILE], BufferProfile.FAST_ZAP),
             aiCaptionModel = enumOrDefault(prefs[Keys.AI_CAPTION_MODEL], AiCaptionModel.KROKO_65M),
+            preloadAiCaptionEngine = prefs[Keys.PRELOAD_AI_CAPTION_ENGINE] ?: false,
             tintColor = enumOrDefault(prefs[Keys.TINT_COLOR], AppTintColor.MAGENTA),
             previewDwellMs = prefs[Keys.PREVIEW_DWELL_MS] ?: 700L,
             mutePreview = prefs[Keys.MUTE_PREVIEW] ?: true,
@@ -101,6 +103,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.catchUpFormat != null) prefs[Keys.CATCHUP_FORMAT] = updated.catchUpFormat.name
             if (patch.bufferProfile != null) prefs[Keys.BUFFER_PROFILE] = updated.bufferProfile.name
             if (patch.aiCaptionModel != null) prefs[Keys.AI_CAPTION_MODEL] = updated.aiCaptionModel.name
+            if (patch.preloadAiCaptionEngine != null) prefs[Keys.PRELOAD_AI_CAPTION_ENGINE] = updated.preloadAiCaptionEngine
             if (patch.tintColor != null) prefs[Keys.TINT_COLOR] = updated.tintColor.name
             if (patch.previewDwellMs != null) prefs[Keys.PREVIEW_DWELL_MS] = updated.previewDwellMs
             if (patch.mutePreview != null) prefs[Keys.MUTE_PREVIEW] = updated.mutePreview
@@ -135,6 +138,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateAiCaptionModel(model: AiCaptionModel) {
         applyPatch(SettingsPatch(aiCaptionModel = model))
+    }
+
+    suspend fun updatePreloadAiCaptionEngine(enabled: Boolean) {
+        applyPatch(SettingsPatch(preloadAiCaptionEngine = enabled))
     }
 
     suspend fun updateAutoStartTailscale(enabled: Boolean) {

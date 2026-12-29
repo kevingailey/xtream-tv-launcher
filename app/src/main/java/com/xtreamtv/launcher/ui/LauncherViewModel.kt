@@ -1736,6 +1736,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepository.updateAiCaptionModel(model) }
     }
 
+    fun setPreloadAiCaptionEngine(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.updatePreloadAiCaptionEngine(enabled) }
+    }
+
     fun toggleBufferProfile() {
         val next = if (_uiState.value.settings.bufferProfile == BufferProfile.FAST_ZAP) {
             BufferProfile.TRAVEL_HIGH

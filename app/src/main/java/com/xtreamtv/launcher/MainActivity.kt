@@ -26,6 +26,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
+import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import kotlinx.coroutines.launch
 import com.xtreamtv.launcher.ui.LauncherViewModel
 import com.xtreamtv.launcher.ui.RemoteUiEvent
@@ -69,6 +70,19 @@ class MainActivity : ComponentActivity() {
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
+            val aiModelManager = remember { AiCaptionModelManager.forContext(applicationContext) }
+            val selectedAiModel = uiState.settings.aiCaptionModel
+            val aiModelState by remember(aiModelManager, selectedAiModel) {
+                aiModelManager.stateFor(selectedAiModel)
+            }.collectAsState()
+
+            LaunchedEffect(uiState.settings.preloadAiCaptionEngine, selectedAiModel, aiModelState) {
+                if (uiState.settings.preloadAiCaptionEngine) {
+                    val ready = aiModelState as? ModelDownloadState.Ready ?: return@LaunchedEffect
+                    kotlinx.coroutines.delay(3_500L)
+                    CaptionEnginePool.preload(ready.paths)
+                }
+            }
 
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -227,11 +241,6 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (uiState.isSettingsOpen) {
-                        val aiModelManager = remember { AiCaptionModelManager.forContext(applicationContext) }
-                        val selectedAiModel = uiState.settings.aiCaptionModel
-                        val aiModelState by remember(aiModelManager, selectedAiModel) {
-                            aiModelManager.stateFor(selectedAiModel)
-                        }.collectAsState()
                         val coroutineScope = rememberCoroutineScope()
                         SettingsOverlay(
                             state = uiState,
@@ -253,6 +262,7 @@ class MainActivity : ComponentActivity() {
                             onClearFavorites = viewModel::clearFavoriteChannels,
                             aiCaptionModelState = aiModelState,
                             onSelectAiCaptionModel = viewModel::setAiCaptionModel,
+                            onTogglePreloadAiCaptionEngine = viewModel::setPreloadAiCaptionEngine,
                             onDownloadAiCaptionModel = { coroutineScope.launch { aiModelManager.downloadModels(selectedAiModel) } },
                             onDeleteAiCaptionModel = { coroutineScope.launch { aiModelManager.deleteModels(selectedAiModel) } },
                             onOpenTailscaleLogin = viewModel::openTailscaleOverlay,

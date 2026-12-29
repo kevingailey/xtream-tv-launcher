@@ -267,6 +267,7 @@ data class LauncherSettings(
     val catchUpFormat: StreamFormat = StreamFormat.MPEG_TS,
     val bufferProfile: BufferProfile = BufferProfile.FAST_ZAP,
     val aiCaptionModel: AiCaptionModel = AiCaptionModel.KROKO_65M,
+    val preloadAiCaptionEngine: Boolean = false,
     val tintColor: AppTintColor = AppTintColor.MAGENTA,
     val previewDwellMs: Long = 700L,
     val mutePreview: Boolean = true,

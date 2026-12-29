@@ -78,6 +78,7 @@ fun SettingsOverlay(
     onClearFavorites: () -> Unit,
     aiCaptionModelState: ModelDownloadState = ModelDownloadState.NotDownloaded,
     onSelectAiCaptionModel: (AiCaptionModel) -> Unit = {},
+    onTogglePreloadAiCaptionEngine: (Boolean) -> Unit = {},
     onDownloadAiCaptionModel: () -> Unit = {},
     onDeleteAiCaptionModel: () -> Unit = {},
     onOpenTailscaleLogin: () -> Unit,
@@ -273,6 +274,10 @@ fun SettingsOverlay(
                             Text(aiCaptionModelState.message, color = TvColors.ErrorRed, fontSize = 11.sp)
                         }
                     }
+                    SettingsPill(
+                        if (state.settings.preloadAiCaptionEngine) "Preload on Launch: ON" else "Preload on Launch: OFF",
+                        state.settings.preloadAiCaptionEngine
+                    ) { onTogglePreloadAiCaptionEngine(!state.settings.preloadAiCaptionEngine) }
                 }
             }
 
