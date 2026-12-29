@@ -67,12 +67,15 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.xtreamtv.launcher.data.harness.ChannelSportsBadge
+import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.model.EpgProgram
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.MediaCategory
 import com.xtreamtv.launcher.ui.GuideCellStatus
 import com.xtreamtv.launcher.ui.GuideProgramCell
 import com.xtreamtv.launcher.ui.LiveGuideEngine
+import com.xtreamtv.launcher.ui.components.SportsScoreTicker
 import com.xtreamtv.launcher.ui.theme.TvColors
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -98,7 +101,10 @@ fun LiveTvGuidePane(
     onToggleFavorite: (String) -> Unit,
     onHydrateGuideChannels: (List<LiveChannel>) -> Unit,
     onShowBanner: (String) -> Unit,
-    onSwitchToGridView: () -> Unit
+    onSwitchToGridView: () -> Unit,
+    sportsGames: List<LiveSportsGame> = emptyList(),
+    sportsByChannelId: Map<String, ChannelSportsBadge> = emptyMap(),
+    onSportsGameClick: (LiveSportsGame) -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     val firstCellFocus = remember { FocusRequester() }
@@ -175,6 +181,7 @@ fun LiveTvGuidePane(
             channel = activeChannel,
             cell = activeCell,
             isFavorite = activeChannel?.streamId in favoriteIds,
+            sportsBadge = activeChannel?.let { sportsByChannelId[it.streamId] },
             nowMs = nowMs,
             timeFmt = timeFmt,
             onWatchLive = { activeChannel?.let(onWatchLive) },
@@ -183,6 +190,15 @@ fun LiveTvGuidePane(
             onToggleFavorite = { activeChannel?.let { onToggleFavorite(it.streamId) } },
             onSwitchToGridView = onSwitchToGridView
         )
+
+        if (sportsGames.any { it.state == "in" || it.state == "pre" }) {
+            SportsScoreTicker(
+                games = sportsGames,
+                onGameClick = onSportsGameClick,
+                contentPadding = PaddingValues(horizontal = 24.dp),
+                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+            )
+        }
 
         // 2. Category filter pills + time window controls
         Row(
@@ -199,6 +215,13 @@ fun LiveTvGuidePane(
                 item {
                     GuideFilterPill("All Channels", selectedCategoryId == "all") {
                         onSelectCategory("all")
+                    }
+                }
+                if (sportsByChannelId.isNotEmpty()) {
+                    item {
+                        GuideFilterPill("● Live Sports", selectedCategoryId == "sports") {
+                            onSelectCategory("sports")
+                        }
                     }
                 }
                 item {
@@ -379,6 +402,7 @@ fun LiveTvGuidePane(
                                 GuideProgramCellCard(
                                     cell = cell,
                                     channel = channel,
+                                    sportsBadge = if (cell.status == GuideCellStatus.LIVE) sportsByChannelId[channel.streamId] else null,
                                     nowMs = nowMs,
                                     timeFmt = timeFmt,
                                     onFocused = {
@@ -427,6 +451,7 @@ private fun GuideDetailHeader(
     channel: LiveChannel?,
     cell: GuideProgramCell?,
     isFavorite: Boolean,
+    sportsBadge: ChannelSportsBadge?,
     nowMs: Long,
     timeFmt: SimpleDateFormat,
     onWatchLive: () -> Unit,
@@ -520,6 +545,9 @@ private fun GuideDetailHeader(
                             GuideCellStatus.PAST_CATCHUP -> StatusChip("↺ CATCH-UP", TvColors.CatchUpBlue)
                             GuideCellStatus.UPCOMING -> StatusChip("UPCOMING", TvColors.TextMuted)
                             else -> Unit
+                        }
+                        if (sportsBadge != null) {
+                            StatusChip(sportsBadge.badgeText, if (sportsBadge.isLive) Color(0xFFEF4444) else TvColors.WarningAmber)
                         }
                     }
 
@@ -714,6 +742,7 @@ private fun GuideChannelCell(
 private fun GuideProgramCellCard(
     cell: GuideProgramCell,
     channel: LiveChannel,
+    sportsBadge: ChannelSportsBadge?,
     nowMs: Long,
     timeFmt: SimpleDateFormat,
     onFocused: () -> Unit,
@@ -794,8 +823,12 @@ private fun GuideProgramCellCard(
 
                 val subtitle = when (cell.status) {
                     GuideCellStatus.LIVE -> {
-                        val rem = cell.program?.remainingMinutes(nowMs)
-                        if (rem != null) "${rem}m left" else "On Now"
+                        if (sportsBadge != null) {
+                            sportsBadge.badgeText
+                        } else {
+                            val rem = cell.program?.remainingMinutes(nowMs)
+                            if (rem != null) "${rem}m left" else "On Now"
+                        }
                     }
                     GuideCellStatus.PAST_CATCHUP -> "Catch-Up · ${timeFmt.format(Date(cell.startTimeMs))}"
                     GuideCellStatus.UPCOMING -> timeFmt.format(Date(cell.startTimeMs))
@@ -805,7 +838,12 @@ private fun GuideProgramCellCard(
                 Text(
                     text = subtitle,
                     fontSize = 10.sp,
-                    color = if (isCatchUp) TvColors.CatchUpBlue.copy(alpha = 0.85f) else TvColors.TextMuted,
+                    color = when {
+                        isLive && sportsBadge != null -> TvColors.Accent
+                        isCatchUp -> TvColors.CatchUpBlue.copy(alpha = 0.85f)
+                        else -> TvColors.TextMuted
+                    },
+                    fontWeight = if (isLive && sportsBadge != null) FontWeight.Bold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

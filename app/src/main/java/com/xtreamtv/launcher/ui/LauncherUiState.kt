@@ -2,6 +2,8 @@ package com.xtreamtv.launcher.ui
 
 import com.xtreamtv.launcher.data.assistant.AssistantUiState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
+import com.xtreamtv.launcher.data.harness.ChannelSportsBadge
+import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
@@ -92,6 +94,9 @@ data class LauncherUiState(
     val diagnosticsReport: ConnectionDiagnosticsReport? = null,
     val isRunningDiagnostics: Boolean = false,
     val systemHealth: SystemHealthSnapshot = SystemHealthSnapshot(),
+    val sportsGames: List<LiveSportsGame> = emptyList(),
+    val sportsByChannelId: Map<String, ChannelSportsBadge> = emptyMap(),
+    val sportsUpdatedAtMs: Long = 0L,
     val embeddedTailscaleState: EmbeddedTailscaleState = EmbeddedTailscaleState(),
     val webSettingsUrl: String = "",
     val isRefreshing: Boolean = false,
@@ -117,6 +122,7 @@ data class LauncherUiState(
     val filteredLiveChannels: List<LiveChannel>
         get() = when (selectedLiveCategoryId) {
             "all" -> liveChannels
+            "sports" -> liveChannels.filter { it.streamId in sportsByChannelId }
             "favorites" -> favoriteChannels
             "catchup" -> liveChannels.filter { it.hasCatchUp }
             else -> channelsByCategoryId[selectedLiveCategoryId].orEmpty()

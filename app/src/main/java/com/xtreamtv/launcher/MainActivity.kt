@@ -153,6 +153,7 @@ class MainActivity : ComponentActivity() {
                         onOpenSettings = viewModel::openSettings,
                         onEnableDemoMode = { viewModel.setDemoMode(true) },
                         onCancelAutoTune = viewModel::cancelPendingAutoTune,
+                        onSportsGameClick = viewModel::openSportsGame,
                         onDismissBanner = viewModel::dismissBanner
                     )
 

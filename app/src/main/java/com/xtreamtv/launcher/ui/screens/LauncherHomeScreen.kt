@@ -47,6 +47,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.apps.AppArtwork
+import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.model.EpgProgram
 import com.xtreamtv.launcher.data.model.HomeNavSection
 import com.xtreamtv.launcher.data.model.HomeRowKind
@@ -65,6 +66,7 @@ import com.xtreamtv.launcher.ui.components.HuluNavRail
 import com.xtreamtv.launcher.ui.components.LiveChannelCard
 import com.xtreamtv.launcher.ui.components.MoviePosterCard
 import com.xtreamtv.launcher.ui.components.SeriesPosterCard
+import com.xtreamtv.launcher.ui.components.SportsScoreTicker
 import com.xtreamtv.launcher.ui.components.TvAppCard
 import com.xtreamtv.launcher.ui.theme.TvColors
 import kotlinx.coroutines.delay
@@ -107,6 +109,7 @@ fun LauncherHomeScreen(
     onOpenSettings: () -> Unit,
     onEnableDemoMode: () -> Unit,
     onCancelAutoTune: () -> Unit = {},
+    onSportsGameClick: (LiveSportsGame) -> Unit = {},
     onDismissBanner: () -> Unit
 ) {
     val rowsListState = rememberLazyListState()
@@ -199,6 +202,15 @@ fun LauncherHomeScreen(
 
                         val visibleRows = remember(state.allRows) { state.visibleHomeRows }
                         val firstRowId = visibleRows.firstOrNull()?.id
+
+                        if (state.sportsGames.any { it.state == "in" || it.state == "pre" }) {
+                            SportsScoreTicker(
+                                games = state.sportsGames,
+                                onGameClick = onSportsGameClick,
+                                contentPadding = PaddingValues(horizontal = 28.dp),
+                                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                            )
+                        }
 
                         LazyColumn(
                             state = rowsListState,
@@ -309,7 +321,8 @@ fun LauncherHomeScreen(
                         state.selectedLiveCategoryId,
                         state.liveChannels,
                         state.channelsByCategoryId,
-                        state.settings.favoriteChannelIds
+                        state.settings.favoriteChannelIds,
+                        state.sportsByChannelId
                     ) { state.filteredLiveChannels }
                     if (liveTvUseGridView) {
                         LiveTvBrowserPane(
@@ -338,7 +351,10 @@ fun LauncherHomeScreen(
                             onToggleFavorite = onToggleFavorite,
                             onHydrateGuideChannels = onHydrateGuideChannels,
                             onShowBanner = onShowBanner,
-                            onSwitchToGridView = { liveTvUseGridView = true }
+                            onSwitchToGridView = { liveTvUseGridView = true },
+                            sportsGames = state.sportsGames,
+                            sportsByChannelId = state.sportsByChannelId,
+                            onSportsGameClick = onSportsGameClick
                         )
                     }
                 }

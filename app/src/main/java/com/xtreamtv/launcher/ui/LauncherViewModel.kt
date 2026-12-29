@@ -35,6 +35,9 @@ import com.xtreamtv.launcher.data.harness.DeepLinkExecutor
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.HarnessShortcutStore
 import com.xtreamtv.launcher.data.harness.LiveSportsClient
+import com.xtreamtv.launcher.data.harness.LiveSportsGame
+import com.xtreamtv.launcher.data.harness.LiveSportsRepository
+import com.xtreamtv.launcher.data.harness.SportsEpgEnricher
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.assistant.ShowReminderStore
@@ -122,7 +125,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val buttonRemapper = RemoteButtonRemapper(rootTools)
     private val shortcutStore = HarnessShortcutStore(File(application.filesDir, "harness_shortcuts.json"))
     private val deepLinkExecutor = DeepLinkExecutor(application, appsRepository, rootTools)
-    private val liveSportsClient = LiveSportsClient()
+    private val sportsRepository = LiveSportsRepository(
+        cacheFile = File(application.filesDir, "sports_scoreboard_cache.json")
+    )
     private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
     private val assistantClient = OpenAiAssistantClient(
         tailnetProxyProvider = { embeddedTailscale.state.value.forwardProxyAddr.takeIf { it.isNotBlank() } },
@@ -252,7 +257,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onFindLiveSports = { league, team, liveOnly -> findLiveSportsForHarness(league, team, liveOnly) },
         onGetRecentCaptions = { seconds -> getRecentCaptionsForHarness(seconds) },
         onSleepTimer = { action, minutes, whenShowEnds -> handleSleepTimer(action, minutes, whenShowEnds) },
-        onSleepTimerInfo = { sleepTimerEndsAtMs to sleepTimerLabel }
+        onSleepTimerInfo = { sleepTimerEndsAtMs to sleepTimerLabel },
+        onSportsUpdatedAtMs = { sportsRepository.snapshot.value.updatedAtMs },
+        onRefreshLiveSports = {
+            val snap = sportsRepository.refreshDefaultLeagues(force = true)
+            snap.games.size
+        }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -273,6 +283,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var autoTuneJob: Job? = null
     private var travelFallbackJob: Job? = null
     private var reminderTickerJob: Job? = null
+    private var sportsRefreshJob: Job? = null
     private var sleepTimerJob: Job? = null
     @Volatile
     private var sleepTimerEndsAtMs: Long? = null
@@ -336,6 +347,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         observeMicLevel()
         observeLocalTts()
         startReminderTicker()
+        observeSportsBoard()
+        startSportsRefresher()
     }
 
     private fun registerNetworkCallback() {
@@ -2708,9 +2721,73 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         team: String,
         liveOnly: Boolean
     ): List<SportsMatchSuggestion> {
-        val games = liveSportsClient.fetchGames(league = league, teamQuery = team, liveOnly = liveOnly)
+        val games = sportsRepository.getGamesFast(league = league, teamQuery = team, liveOnly = liveOnly)
         val channels = _uiState.value.liveChannels
         return games.map { LiveSportsClient.matchGameToChannelsAndApps(it, channels) }
+    }
+
+    fun openSportsGame(game: LiveSportsGame) {
+        viewModelScope.launch {
+            val match = LiveSportsClient.matchGameToChannelsAndApps(game, _uiState.value.liveChannels)
+            val firstChannelId = match.matchedChannels.firstOrNull()?.first
+            if (firstChannelId != null) {
+                val ch = _uiState.value.liveChannels.firstOrNull { it.streamId == firstChannelId }
+                if (ch != null) {
+                    closeTransientOverlays()
+                    playLiveChannel(ch)
+                    return@launch
+                }
+            }
+            val firstApp = match.suggestedApps.firstOrNull()
+            if (firstApp != null) {
+                val launchRes = launchExternalAppForHarness(firstApp)
+                if (launchRes.ok) {
+                    showTemporaryBanner(launchRes.message)
+                    return@launch
+                }
+            }
+            val bc = game.broadcasts.joinToString(", ").ifBlank { "no broadcast listed" }
+            showTemporaryBanner("${SportsEpgEnricher.formatTickerPill(game)} · $bc")
+        }
+    }
+
+    private fun observeSportsBoard() {
+        viewModelScope.launch {
+            sportsRepository.snapshot.collectLatest { snap ->
+                _uiState.update { state ->
+                    val enriched = SportsEpgEnricher.buildChannelSportsMap(snap.games, state.liveChannels)
+                    state.copy(
+                        sportsGames = snap.games,
+                        sportsByChannelId = enriched,
+                        sportsUpdatedAtMs = snap.updatedAtMs
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            _uiState.collectLatest { state ->
+                if (state.liveChannels.isNotEmpty() && state.sportsGames.isNotEmpty() && state.sportsByChannelId.isEmpty()) {
+                    val enriched = SportsEpgEnricher.buildChannelSportsMap(state.sportsGames, state.liveChannels)
+                    if (enriched.isNotEmpty()) {
+                        _uiState.update { it.copy(sportsByChannelId = enriched) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startSportsRefresher() {
+        sportsRefreshJob?.cancel()
+        sportsRefreshJob = viewModelScope.launch {
+            delay(3_000L)
+            while (true) {
+                if (isForeground && _uiState.value.fullscreenPlayback == null) {
+                    runCatching { sportsRepository.refreshDefaultLeagues(force = false) }
+                }
+                val intervalMs = if (sportsRepository.hasLiveGames()) 60_000L else 600_000L
+                delay(intervalMs)
+            }
+        }
     }
 
     private fun getRecentCaptionsForHarness(seconds: Int): Pair<Boolean, String> =
@@ -3158,6 +3235,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         autoTuneJob?.cancel()
         travelFallbackJob?.cancel()
         reminderTickerJob?.cancel()
+        sportsRefreshJob?.cancel()
         sleepTimerJob?.cancel()
         voiceRecorder.cancel()
         systemStt.cancel()

@@ -184,6 +184,8 @@ class LocalWebSettingsServer(
         Result.failure(UnsupportedOperationException("Taildrop unavailable"))
     },
     private val onFindLiveSports: suspend (league: String, team: String, liveOnly: Boolean) -> List<SportsMatchSuggestion> = { _, _, _ -> emptyList() },
+    private val onSportsUpdatedAtMs: () -> Long = { 0L },
+    private val onRefreshLiveSports: suspend () -> Int = { 0 },
     private val onGetRecentCaptions: (seconds: Int) -> Pair<Boolean, String> = { false to "" },
     private val onSleepTimer: suspend (action: String, minutes: Int?, whenShowEnds: Boolean) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Sleep timer unavailable"))
@@ -1108,6 +1110,7 @@ class LocalWebSettingsServer(
                         val body = buildJsonObject {
                             put("ok", true)
                             put("count", matches.size)
+                            put("cachedAtMs", onSportsUpdatedAtMs())
                             put("games", buildJsonArray {
                                 matches.forEach { s ->
                                     val g = s.game
@@ -1137,6 +1140,16 @@ class LocalWebSettingsServer(
                             })
                         }.toString()
                         writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/harness/sports/refresh" -> {
+                        val count = onRefreshLiveSports()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("count", count)
+                            put("cachedAtMs", onSportsUpdatedAtMs())
+                        }.toString()
+                        writeJson(output, 200, "OK", body)
                     }
 
                     routeMethod == "GET" && path == "/api/harness/captions" -> {
