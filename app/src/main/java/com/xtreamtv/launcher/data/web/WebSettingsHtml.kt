@@ -2819,7 +2819,10 @@ window.__INITIAL_STATE__ = $safeState;
   };
 
   document.getElementById("btnTestLocalLlm").onclick = async () => {
+    const btn = document.getElementById("btnTestLocalLlm");
+    if (btn && btn.disabled) return;
     const el = document.getElementById("localLlmStatus");
+    if (btn) btn.disabled = true;
     if (el) el.textContent = "Testing LFM2 on TV…";
     try {
       const res = await fetch("/api/assistant/llm/test", { method: "POST" });
@@ -2829,6 +2832,8 @@ window.__INITIAL_STATE__ = $safeState;
       if (el) el.textContent = "OK in " + data.durationMs + "ms: " + detail;
     } catch (err) {
       if (el) el.textContent = "Error: " + err.message;
+    } finally {
+      if (btn) btn.disabled = false;
     }
   };
 

@@ -3927,8 +3927,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         showTemporaryBanner("Unloaded on-device LLM from RAM")
     }
 
+    private var localLlmTestJob: Job? = null
+
     fun testLocalLlm() {
-        viewModelScope.launch {
+        if (localLlmTestJob?.isActive == true) {
+            showTemporaryBanner("Local LLM test already running…")
+            return
+        }
+        localLlmTestJob = viewModelScope.launch {
             showTemporaryBanner("Testing on-device LFM2…")
             testLocalLlmInternal().onSuccess { res ->
                 val summary = if (res.toolCalls.isNotEmpty()) {

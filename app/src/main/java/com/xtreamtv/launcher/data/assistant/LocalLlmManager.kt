@@ -8,12 +8,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import okhttp3.OkHttpClient
@@ -28,7 +30,6 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
 import java.util.Locale
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 sealed interface LocalLlmState {
@@ -85,9 +86,7 @@ class LocalLlmManager private constructor(
         .readTimeout(2, TimeUnit.SECONDS)
         .build()
 
-    private val llmDispatcher = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "XtreamLocalLLM").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
+    private val serverMutex = Mutex()
     private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val _state = MutableStateFlow(inspectCurrentState())
@@ -95,6 +94,8 @@ class LocalLlmManager private constructor(
 
     @Volatile
     private var serverProcess: Process? = null
+    @Volatile
+    private var serverReady: Boolean = false
     @Volatile
     private var activePort: Int = 0
     @Volatile
@@ -216,141 +217,166 @@ class LocalLlmManager private constructor(
         Log.i(TAG, "Local LLM model deleted")
     }
 
-    suspend fun ensureServerRunning(): Result<String> = withContext(llmDispatcher) {
-        runCatching {
-            val bin = serverBinaryFile()
-            if (!bin.exists()) {
-                throw IllegalStateException("libllama_server.so missing from native library dir")
-            }
-            if (!bin.canExecute()) {
-                runCatching { bin.setExecutable(true) }
-            }
-            val modelFile = locateGgufFile()
-                ?: throw IllegalStateException("No local GGUF model downloaded. Open Settings → Voice Assistant to download LFM2-350M.")
+    suspend fun ensureServerRunning(): Result<String> = serverMutex.withLock {
+        runCatching { ensureServerRunningLocked() }
+    }
 
-            val existing = serverProcess
-            if (existing != null && existing.isAlive && activePort > 0 && activeModelPath == modelFile.absolutePath) {
-                scheduleIdleRelease()
-                return@runCatching "http://127.0.0.1:$activePort/v1"
-            }
+    private suspend fun ensureServerRunningLocked(): String = withContext(Dispatchers.IO) {
+        val bin = serverBinaryFile()
+        if (!bin.exists()) {
+            throw IllegalStateException("libllama_server.so missing from native library dir")
+        }
+        if (!bin.canExecute()) {
+            runCatching { bin.setExecutable(true) }
+        }
+        val modelFile = locateGgufFile()
+            ?: throw IllegalStateException("No local GGUF model downloaded. Open Settings → Voice Assistant to download LFM2-350M.")
 
-            destroyProcessLocked()
+        val existing = serverProcess
+        if (existing != null && existing.isAlive && serverReady && activePort > 0 && activeModelPath == modelFile.absolutePath) {
+            scheduleIdleRelease()
+            return@withContext "http://127.0.0.1:$activePort/v1"
+        }
 
-            val port = findFreeLocalPort()
-            val cmd = listOf(
-                bin.absolutePath,
-                "--host", "127.0.0.1",
-                "--port", port.toString(),
-                "-m", modelFile.absolutePath,
-                "-c", CONTEXT_SIZE.toString(),
-                "-t", INFERENCE_THREADS.toString(),
-                "-tb", BATCH_THREADS.toString(),
-                "-b", BATCH_SIZE.toString(),
-                "-ub", UBATCH_SIZE.toString(),
-                "--parallel", "1",
-                "--jinja",
-                "--no-webui",
-                "--no-warmup",
-                "--flash-attn", "on",
-                "--cache-type-k", "q8_0",
-                "--cache-type-v", "q8_0",
-                "--cache-reuse", "64"
-            )
-            synchronized(logLock) { stderrTail.clear() }
-            Log.i(TAG, "Starting llama-server on 127.0.0.1:$port with ${modelFile.name}")
-            val startMs = System.currentTimeMillis()
-            val pb = ProcessBuilder(cmd)
-                .directory(modelDir.takeIf { it.exists() })
-                .redirectErrorStream(true)
-            pb.environment()["LD_LIBRARY_PATH"] = nativeLibDir.absolutePath
-            val proc = pb.start()
-            serverProcess = proc
-            activePort = port
-            activeModelPath = modelFile.absolutePath
-            startLogDrainThread(proc)
+        destroyProcessLocked()
+        serverReady = false
 
-            val healthUrl = "http://127.0.0.1:$port/health"
-            val deadlineMs = startMs + STARTUP_TIMEOUT_MS
-            var healthy = false
-            while (System.currentTimeMillis() < deadlineMs) {
-                if (!proc.isAlive) {
-                    val exit = runCatching { proc.exitValue() }.getOrDefault(-1)
-                    val tail = recentStderr()
-                    destroyProcessLocked()
-                    throw IOException("llama-server exited early (code=$exit): $tail")
-                }
-                val ok = runCatching {
-                    healthClient.newCall(Request.Builder().url(healthUrl).get().build()).execute().use { r ->
-                        r.code == 200
-                    }
-                }.getOrDefault(false)
-                if (ok) {
-                    healthy = true
-                    break
-                }
-                delay(250L)
-            }
-            if (!healthy) {
+        val port = findFreeLocalPort()
+        val cmd = listOf(
+            bin.absolutePath,
+            "--host", "127.0.0.1",
+            "--port", port.toString(),
+            "-m", modelFile.absolutePath,
+            "-c", CONTEXT_SIZE.toString(),
+            "-t", INFERENCE_THREADS.toString(),
+            "-tb", BATCH_THREADS.toString(),
+            "-b", BATCH_SIZE.toString(),
+            "-ub", UBATCH_SIZE.toString(),
+            "--parallel", "1",
+            "--jinja",
+            "--no-webui",
+            "--no-warmup",
+            "--flash-attn", "on",
+            "--cache-type-k", "q8_0",
+            "--cache-type-v", "q8_0",
+            "--cache-reuse", "64"
+        )
+        synchronized(logLock) { stderrTail.clear() }
+        Log.i(TAG, "Starting llama-server on 127.0.0.1:$port with ${modelFile.name}")
+        val startMs = System.currentTimeMillis()
+        val pb = ProcessBuilder(cmd)
+            .directory(modelDir.takeIf { it.exists() })
+            .redirectErrorStream(true)
+        pb.environment()["LD_LIBRARY_PATH"] = nativeLibDir.absolutePath
+        val proc = pb.start()
+        serverProcess = proc
+        activePort = port
+        activeModelPath = modelFile.absolutePath
+        startLogDrainThread(proc)
+
+        val healthUrl = "http://127.0.0.1:$port/health"
+        val deadlineMs = startMs + STARTUP_TIMEOUT_MS
+        var healthy = false
+        while (System.currentTimeMillis() < deadlineMs) {
+            if (!proc.isAlive) {
+                val exit = runCatching { proc.exitValue() }.getOrDefault(-1)
                 val tail = recentStderr()
                 destroyProcessLocked()
-                throw IOException("llama-server failed to become healthy within ${STARTUP_TIMEOUT_MS / 1000}s: $tail")
+                throw IOException("llama-server exited early (code=$exit): $tail")
             }
-
-            val bootMs = System.currentTimeMillis() - startMs
-            Log.i(TAG, "llama-server ready in ${bootMs}ms on port $port")
-            _state.value = LocalLlmState.Ready(
-                totalBytes = modelFile.length(),
-                fileName = modelFile.name,
-                serverRunning = true
-            )
-            scheduleIdleRelease()
-            "http://127.0.0.1:$port/v1"
+            val ok = runCatching {
+                healthClient.newCall(Request.Builder().url(healthUrl).get().build()).execute().use { r ->
+                    r.code == 200 && !r.body?.string().orEmpty().contains("loading", ignoreCase = true)
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                healthy = true
+                break
+            }
+            delay(250L)
         }
+        if (!healthy) {
+            val tail = recentStderr()
+            destroyProcessLocked()
+            throw IOException("llama-server failed to become healthy within ${STARTUP_TIMEOUT_MS / 1000}s: $tail")
+        }
+
+        serverReady = true
+        val bootMs = System.currentTimeMillis() - startMs
+        Log.i(TAG, "llama-server ready in ${bootMs}ms on port $port")
+        _state.value = LocalLlmState.Ready(
+            totalBytes = modelFile.length(),
+            fileName = modelFile.name,
+            serverRunning = true
+        )
+        scheduleIdleRelease()
+        "http://127.0.0.1:$port/v1"
     }
 
     suspend fun completeWithLocalServer(
         client: OpenAiAssistantClient,
         messages: JsonArray,
         tools: JsonArray
-    ): Result<ChatCompletionChoice> = withContext(llmDispatcher) {
+    ): Result<ChatCompletionChoice> {
         idleReleaseJob?.cancel()
-        CaptionEnginePool.setPausedForAssistantSpeech(true)
-        try {
-            val baseUrl = ensureServerRunning().getOrElse { return@withContext Result.failure(it) }
-            val t0 = System.currentTimeMillis()
-            val result = client.chatCompletion(
-                baseUrl = baseUrl,
-                apiKey = "",
-                model = "lfm2",
-                messages = messages,
-                tools = tools,
-                temperature = 0.1,
-                maxTokens = 256
-            )
-            val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
-            lastInferenceMs = elapsed
-            Log.i(
-                TAG,
-                String.format(
-                    Locale.US,
-                    "Local LLM round completed in %dms (ok=%s, toolCalls=%d)",
-                    elapsed,
-                    result.isSuccess,
-                    result.getOrNull()?.toolCalls?.size ?: 0
+        return serverMutex.withLock {
+            idleReleaseJob?.cancel()
+            CaptionEnginePool.setPausedForAssistantSpeech(true)
+            try {
+                val baseUrl = runCatching { ensureServerRunningLocked() }
+                    .getOrElse { return@withLock Result.failure(it) }
+                val t0 = System.currentTimeMillis()
+                var result = client.chatCompletion(
+                    baseUrl = baseUrl,
+                    apiKey = "",
+                    model = "lfm2",
+                    messages = messages,
+                    tools = tools,
+                    temperature = 0.1,
+                    maxTokens = 256
                 )
-            )
-            result
-        } finally {
-            CaptionEnginePool.setPausedForAssistantSpeech(false)
-            scheduleIdleRelease()
+                var retry = 0
+                while (retry < 2 && result.exceptionOrNull()?.message?.contains("HTTP 503") == true) {
+                    retry++
+                    Log.w(TAG, "llama-server returned HTTP 503; retrying ($retry/2) after 500ms")
+                    delay(500L)
+                    result = client.chatCompletion(
+                        baseUrl = baseUrl,
+                        apiKey = "",
+                        model = "lfm2",
+                        messages = messages,
+                        tools = tools,
+                        temperature = 0.1,
+                        maxTokens = 256
+                    )
+                }
+                val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                lastInferenceMs = elapsed
+                Log.i(
+                    TAG,
+                    String.format(
+                        Locale.US,
+                        "Local LLM round completed in %dms (ok=%s, toolCalls=%d)",
+                        elapsed,
+                        result.isSuccess,
+                        result.getOrNull()?.toolCalls?.size ?: 0
+                    )
+                )
+                result
+            } finally {
+                CaptionEnginePool.setPausedForAssistantSpeech(false)
+                scheduleIdleRelease()
+            }
         }
     }
 
     suspend fun stopServerAwait() {
         idleReleaseJob?.cancel()
         idleReleaseJob = null
-        withContext(llmDispatcher) {
-            destroyProcessLocked()
+        serverMutex.withLock {
+            withContext(Dispatchers.IO) {
+                destroyProcessLocked()
+            }
             val file = locateGgufFile()
             if (file != null && _state.value !is LocalLlmState.Downloading) {
                 _state.value = LocalLlmState.Ready(
@@ -365,16 +391,8 @@ class LocalLlmManager private constructor(
     fun stopServer() {
         idleReleaseJob?.cancel()
         idleReleaseJob = null
-        runtimeScope.launch(llmDispatcher) {
-            destroyProcessLocked()
-            val file = locateGgufFile()
-            if (file != null && _state.value !is LocalLlmState.Downloading) {
-                _state.value = LocalLlmState.Ready(
-                    totalBytes = file.length(),
-                    fileName = file.name,
-                    serverRunning = false
-                )
-            }
+        runtimeScope.launch {
+            stopServerAwait()
         }
     }
 
@@ -386,10 +404,12 @@ class LocalLlmManager private constructor(
         idleReleaseJob?.cancel()
         idleReleaseJob = runtimeScope.launch {
             delay(IDLE_RELEASE_MS)
-            withContext(llmDispatcher) {
-                if (serverProcess != null) {
+            serverMutex.withLock {
+                if (isActive && serverProcess != null) {
                     Log.i(TAG, "Stopping llama-server after idle timeout to reclaim RAM")
-                    destroyProcessLocked()
+                    withContext(Dispatchers.IO) {
+                        destroyProcessLocked()
+                    }
                     val file = locateGgufFile()
                     if (file != null && _state.value !is LocalLlmState.Downloading) {
                         _state.value = LocalLlmState.Ready(
@@ -406,6 +426,7 @@ class LocalLlmManager private constructor(
     private fun destroyProcessLocked() {
         val proc = serverProcess
         serverProcess = null
+        serverReady = false
         activePort = 0
         activeModelPath = ""
         if (proc != null) {
@@ -455,7 +476,7 @@ class LocalLlmManager private constructor(
 
     private fun inspectCurrentState(): LocalLlmState {
         val file = locateGgufFile() ?: return LocalLlmState.NotDownloaded
-        val running = serverProcess?.isAlive == true && activePort > 0
+        val running = serverProcess?.isAlive == true && serverReady && activePort > 0
         return LocalLlmState.Ready(totalBytes = file.length(), fileName = file.name, serverRunning = running)
     }
 
