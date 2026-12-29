@@ -259,6 +259,24 @@ enum class AppTintColor(
     WHITE("White", 0xFFF8FAFCL, 0xFF1B202BL, 0xFF0B0C0FL)
 }
 
+enum class SidebarBrandIcon(val label: String) {
+    LETTER("Initial Letter"),
+    LIVE_TV("Live TV"),
+    TV("Television"),
+    MOVIE("Movie"),
+    THEATERS("Cinema"),
+    PLAY("Play"),
+    BOLT("Bolt"),
+    STAR("Star"),
+    FAVORITE("Heart"),
+    ROCKET("Rocket"),
+    FLIGHT("Travel"),
+    HOME("Home"),
+    SPORTS("Sports"),
+    SATELLITE("Satellite"),
+    DIAMOND("Diamond")
+}
+
 data class LauncherSettings(
     val serverUrl: String = "",
     val username: String = "",
@@ -269,6 +287,8 @@ data class LauncherSettings(
     val aiCaptionModel: AiCaptionModel = AiCaptionModel.KROKO_65M,
     val preloadAiCaptionEngine: Boolean = false,
     val tintColor: AppTintColor = AppTintColor.MAGENTA,
+    val sidebarName: String = "xtream",
+    val sidebarIcon: SidebarBrandIcon = SidebarBrandIcon.LETTER,
     val previewDwellMs: Long = 700L,
     val mutePreview: Boolean = true,
     val demoMode: Boolean = false,

@@ -154,6 +154,8 @@ fun LauncherHomeScreen(
             activeSection = state.activeSection,
             tailscaleStatus = state.embeddedTailscaleState.status,
             isWifiConnected = state.wifiState.status.isConnected,
+            brandName = state.settings.sidebarName,
+            brandIcon = state.settings.sidebarIcon,
             onSelectSection = onSelectSection,
             onOpenWifi = onOpenWifi,
             onOpenTailscale = onOpenTailscale,

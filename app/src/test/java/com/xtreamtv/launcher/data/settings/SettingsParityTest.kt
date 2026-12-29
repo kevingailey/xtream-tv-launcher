@@ -8,6 +8,7 @@ import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
 import com.xtreamtv.launcher.data.model.HomeRowConfig
 import com.xtreamtv.launcher.data.model.HomeRowKind
 import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.web.LocalWebSettingsServer
 import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
@@ -68,6 +69,12 @@ class SettingsParityTest {
             tintDesc.options.map { it.colorHex }
         )
 
+        val sidebarIconDesc = descriptors.getValue(SettingKey.SIDEBAR_ICON.jsonKey)
+        assertEquals(
+            SidebarBrandIcon.entries.map { it.name },
+            sidebarIconDesc.options.map { it.value }
+        )
+
         val streamDesc = descriptors.getValue(SettingKey.STREAM_FORMAT.jsonKey)
         assertEquals(StreamFormat.entries.map { it.name }, streamDesc.options.map { it.value })
 
@@ -109,6 +116,8 @@ class SettingsParityTest {
             SettingKey.AI_CAPTION_MODEL to (settingsOverlay.contains("state.settings.aiCaptionModel") && settingsOverlay.contains("AiCaptionModel.entries") && settingsOverlay.contains("onSelectAiCaptionModel")),
             SettingKey.PRELOAD_AI_CAPTION_ENGINE to (settingsOverlay.contains("state.settings.preloadAiCaptionEngine") && settingsOverlay.contains("onTogglePreloadAiCaptionEngine")),
             SettingKey.TINT_COLOR to (settingsOverlay.contains("state.settings.tintColor") && settingsOverlay.contains("AppTintColor.entries") && settingsOverlay.contains("onSelectTintColor")),
+            SettingKey.SIDEBAR_NAME to (settingsOverlay.contains("state.settings.sidebarName") && settingsOverlay.contains("onSaveSidebarName")),
+            SettingKey.SIDEBAR_ICON to (settingsOverlay.contains("state.settings.sidebarIcon") && settingsOverlay.contains("SidebarBrandIcon.entries") && settingsOverlay.contains("onSelectSidebarIcon")),
             SettingKey.PREVIEW_DWELL_MS to (settingsOverlay.contains("state.settings.previewDwellMs") && settingsOverlay.contains("SettingsSchema.PREVIEW_DWELL_OPTIONS") && settingsOverlay.contains("onSelectPreviewDwellMs")),
             SettingKey.MUTE_PREVIEW to (settingsOverlay.contains("state.settings.mutePreview") && settingsOverlay.contains("onToggleMutePreview")),
             SettingKey.DEMO_MODE to (settingsOverlay.contains("state.settings.demoMode") && settingsOverlay.contains("onToggleDemoMode")),
@@ -196,6 +205,8 @@ class SettingsParityTest {
                 put(SettingKey.AI_CAPTION_MODEL.jsonKey, AiCaptionModel.ZIPFORMER_20M.name)
                 put(SettingKey.PRELOAD_AI_CAPTION_ENGINE.jsonKey, true)
                 put(SettingKey.TINT_COLOR.jsonKey, AppTintColor.ELECTRIC_BLUE.name)
+                put(SettingKey.SIDEBAR_NAME.jsonKey, "  KG TV  ")
+                put(SettingKey.SIDEBAR_ICON.jsonKey, SidebarBrandIcon.ROCKET.name)
                 put(SettingKey.PREVIEW_DWELL_MS.jsonKey, 1200L)
                 put(SettingKey.MUTE_PREVIEW.jsonKey, false)
                 put(SettingKey.DEMO_MODE.jsonKey, true)
@@ -231,6 +242,8 @@ class SettingsParityTest {
                 aiCaptionModel = AiCaptionModel.ZIPFORMER_20M,
                 preloadAiCaptionEngine = true,
                 tintColor = AppTintColor.ELECTRIC_BLUE,
+                sidebarName = "KG TV",
+                sidebarIcon = SidebarBrandIcon.ROCKET,
                 previewDwellMs = 1200L,
                 mutePreview = false,
                 demoMode = true,
@@ -256,6 +269,8 @@ class SettingsParityTest {
             assertEquals(expected.aiCaptionModel.name, afterSettings.getValue("aiCaptionModel").jsonPrimitive.content)
             assertEquals(expected.preloadAiCaptionEngine, afterSettings.getValue("preloadAiCaptionEngine").jsonPrimitive.boolean)
             assertEquals(expected.tintColor.name, afterSettings.getValue("tintColor").jsonPrimitive.content)
+            assertEquals(expected.sidebarName, afterSettings.getValue("sidebarName").jsonPrimitive.content)
+            assertEquals(expected.sidebarIcon.name, afterSettings.getValue("sidebarIcon").jsonPrimitive.content)
             assertEquals(expected.previewDwellMs, afterSettings.getValue("previewDwellMs").jsonPrimitive.long)
             assertEquals(expected.mutePreview, afterSettings.getValue("mutePreview").jsonPrimitive.boolean)
             assertEquals(expected.demoMode, afterSettings.getValue("demoMode").jsonPrimitive.boolean)

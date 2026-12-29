@@ -4,6 +4,7 @@ import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.sync.Mutex
@@ -44,6 +45,8 @@ enum class SettingKey(
     AI_CAPTION_MODEL("aiCaptionModel", "AI Caption Model", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     PRELOAD_AI_CAPTION_ENGINE("preloadAiCaptionEngine", "Preload AI Caption Engine on Launch", "Playback & Catch-Up", SettingInputType.TOGGLE),
     TINT_COLOR("tintColor", "Tint Color", "Appearance & Tint Color", SettingInputType.COLOR_SELECT),
+    SIDEBAR_NAME("sidebarName", "Sidebar Name", "Appearance & Tint Color", SettingInputType.TEXT),
+    SIDEBAR_ICON("sidebarIcon", "Sidebar Icon", "Appearance & Tint Color", SettingInputType.SINGLE_SELECT),
     PREVIEW_DWELL_MS("previewDwellMs", "Hero Preview Dwell Delay", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     MUTE_PREVIEW("mutePreview", "Mute Hero Preview", "Playback & Catch-Up", SettingInputType.TOGGLE),
     DEMO_MODE("demoMode", "Demo Mode", "Tailscale, Rows & Launcher", SettingInputType.TOGGLE),
@@ -81,6 +84,8 @@ data class SettingsPatch(
     val aiCaptionModel: AiCaptionModel? = null,
     val preloadAiCaptionEngine: Boolean? = null,
     val tintColor: AppTintColor? = null,
+    val sidebarName: String? = null,
+    val sidebarIcon: SidebarBrandIcon? = null,
     val previewDwellMs: Long? = null,
     val mutePreview: Boolean? = null,
     val demoMode: Boolean? = null,
@@ -126,6 +131,10 @@ object SettingsSchema {
                 )
             }
 
+            SettingKey.SIDEBAR_ICON -> SidebarBrandIcon.entries.map {
+                SettingOption(value = it.name, label = it.label)
+            }
+
             SettingKey.PREVIEW_DWELL_MS -> PREVIEW_DWELL_OPTIONS.map { (ms, label) ->
                 SettingOption(value = ms.toString(), label = label)
             }
@@ -151,6 +160,8 @@ object SettingsSchema {
         put(SettingKey.AI_CAPTION_MODEL.jsonKey, settings.aiCaptionModel.name)
         put(SettingKey.PRELOAD_AI_CAPTION_ENGINE.jsonKey, settings.preloadAiCaptionEngine)
         put(SettingKey.TINT_COLOR.jsonKey, settings.tintColor.name)
+        put(SettingKey.SIDEBAR_NAME.jsonKey, settings.sidebarName)
+        put(SettingKey.SIDEBAR_ICON.jsonKey, settings.sidebarIcon.name)
         put(SettingKey.PREVIEW_DWELL_MS.jsonKey, settings.previewDwellMs)
         put(SettingKey.MUTE_PREVIEW.jsonKey, settings.mutePreview)
         put(SettingKey.DEMO_MODE.jsonKey, settings.demoMode)
@@ -198,6 +209,12 @@ object SettingsSchema {
         val tintColor = body[SettingKey.TINT_COLOR.jsonKey]?.let {
             requireEnum(SettingKey.TINT_COLOR, it, AppTintColor.entries)
         }
+        val sidebarName = body[SettingKey.SIDEBAR_NAME.jsonKey]?.let {
+            requireString(SettingKey.SIDEBAR_NAME, it)
+        }
+        val sidebarIcon = body[SettingKey.SIDEBAR_ICON.jsonKey]?.let {
+            requireEnum(SettingKey.SIDEBAR_ICON, it, SidebarBrandIcon.entries)
+        }
         val previewDwellMs = body[SettingKey.PREVIEW_DWELL_MS.jsonKey]?.let { elem ->
             val value = requireLong(SettingKey.PREVIEW_DWELL_MS, elem)
             if (value !in allowedDwellValues) {
@@ -242,6 +259,8 @@ object SettingsSchema {
             aiCaptionModel = aiCaptionModel,
             preloadAiCaptionEngine = preloadAiCaptionEngine,
             tintColor = tintColor,
+            sidebarName = sidebarName,
+            sidebarIcon = sidebarIcon,
             previewDwellMs = previewDwellMs,
             mutePreview = mutePreview,
             demoMode = demoMode,
@@ -272,6 +291,8 @@ object SettingsSchema {
             aiCaptionModel = patch.aiCaptionModel ?: current.aiCaptionModel,
             preloadAiCaptionEngine = patch.preloadAiCaptionEngine ?: current.preloadAiCaptionEngine,
             tintColor = patch.tintColor ?: current.tintColor,
+            sidebarName = patch.sidebarName?.trim()?.take(24)?.ifBlank { "xtream" } ?: current.sidebarName,
+            sidebarIcon = patch.sidebarIcon ?: current.sidebarIcon,
             previewDwellMs = patch.previewDwellMs ?: current.previewDwellMs,
             mutePreview = patch.mutePreview ?: current.mutePreview,
             demoMode = nextDemoMode,
@@ -375,6 +396,8 @@ object SettingsUiManifest {
         SettingKey.AI_CAPTION_MODEL to "SettingsOverlay.kt",
         SettingKey.PRELOAD_AI_CAPTION_ENGINE to "SettingsOverlay.kt",
         SettingKey.TINT_COLOR to "SettingsOverlay.kt",
+        SettingKey.SIDEBAR_NAME to "SettingsOverlay.kt",
+        SettingKey.SIDEBAR_ICON to "SettingsOverlay.kt",
         SettingKey.PREVIEW_DWELL_MS to "SettingsOverlay.kt",
         SettingKey.MUTE_PREVIEW to "SettingsOverlay.kt",
         SettingKey.DEMO_MODE to "SettingsOverlay.kt",

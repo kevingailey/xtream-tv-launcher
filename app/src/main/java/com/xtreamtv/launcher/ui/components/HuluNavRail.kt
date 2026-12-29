@@ -18,11 +18,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Flight
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.SatelliteAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SportsFootball
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Theaters
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VpnLock
@@ -51,7 +61,26 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleStatus
 import com.xtreamtv.launcher.data.model.HomeNavSection
+import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.ui.theme.TvColors
+
+fun SidebarBrandIcon.toImageVector(): ImageVector? = when (this) {
+    SidebarBrandIcon.LETTER -> null
+    SidebarBrandIcon.LIVE_TV -> Icons.Rounded.LiveTv
+    SidebarBrandIcon.TV -> Icons.Rounded.Tv
+    SidebarBrandIcon.MOVIE -> Icons.Rounded.Movie
+    SidebarBrandIcon.THEATERS -> Icons.Rounded.Theaters
+    SidebarBrandIcon.PLAY -> Icons.Rounded.PlayArrow
+    SidebarBrandIcon.BOLT -> Icons.Rounded.Bolt
+    SidebarBrandIcon.STAR -> Icons.Rounded.Star
+    SidebarBrandIcon.FAVORITE -> Icons.Rounded.Favorite
+    SidebarBrandIcon.ROCKET -> Icons.Rounded.RocketLaunch
+    SidebarBrandIcon.FLIGHT -> Icons.Rounded.Flight
+    SidebarBrandIcon.HOME -> Icons.Rounded.Home
+    SidebarBrandIcon.SPORTS -> Icons.Rounded.SportsFootball
+    SidebarBrandIcon.SATELLITE -> Icons.Rounded.SatelliteAlt
+    SidebarBrandIcon.DIAMOND -> Icons.Rounded.Diamond
+}
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -59,6 +88,8 @@ fun HuluNavRail(
     activeSection: HomeNavSection,
     tailscaleStatus: EmbeddedTailscaleStatus,
     isWifiConnected: Boolean,
+    brandName: String = "xtream",
+    brandIcon: SidebarBrandIcon = SidebarBrandIcon.LETTER,
     onSelectSection: (HomeNavSection) -> Unit,
     onOpenWifi: () -> Unit,
     onOpenTailscale: () -> Unit,
@@ -88,6 +119,8 @@ fun HuluNavRail(
             horizontalAlignment = if (hasFocusWithin) Alignment.Start else Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
+            val displayName = brandName.trim().ifBlank { "xtream" }
+            val brandVector = brandIcon.toImageVector()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (hasFocusWithin) Arrangement.Start else Arrangement.Center,
@@ -102,22 +135,32 @@ fun HuluNavRail(
                         .clip(RoundedCornerShape(10.dp))
                         .background(TvColors.HuluGreen)
                 ) {
-                    Text(
-                        text = "X",
-                        color = TvColors.OnAccent,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Black
-                    )
+                    if (brandVector != null) {
+                        Icon(
+                            imageVector = brandVector,
+                            contentDescription = displayName,
+                            tint = TvColors.OnAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    } else {
+                        Text(
+                            text = displayName.first().uppercaseChar().toString(),
+                            color = TvColors.OnAccent,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                 }
                 if (hasFocusWithin) {
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "xtream",
+                        text = displayName,
                         color = TvColors.HuluGreen,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.6.sp,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

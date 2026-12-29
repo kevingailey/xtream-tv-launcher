@@ -251,6 +251,8 @@ class MainActivity : ComponentActivity() {
                             onSelectCatchUpFormat = viewModel::setCatchUpFormat,
                             onSelectBufferProfile = viewModel::setBufferProfile,
                             onSelectTintColor = viewModel::setTintColor,
+                            onSaveSidebarName = viewModel::setSidebarName,
+                            onSelectSidebarIcon = viewModel::setSidebarIcon,
                             onSelectPreviewDwellMs = viewModel::setPreviewDwellMs,
                             onToggleMutePreview = viewModel::setMutePreview,
                             onToggleDemoMode = viewModel::setDemoMode,

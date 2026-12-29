@@ -1720,6 +1720,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsRepository.updateTintColor(color) }
     }
 
+    fun setSidebarName(name: String) {
+        viewModelScope.launch { settingsRepository.updateSidebarName(name) }
+    }
+
+    fun setSidebarIcon(icon: com.xtreamtv.launcher.data.model.SidebarBrandIcon) {
+        viewModelScope.launch { settingsRepository.updateSidebarIcon(icon) }
+    }
+
     fun setPreviewDwellMs(ms: Long) {
         viewModelScope.launch { settingsRepository.updatePreviewDwellMs(ms) }
     }

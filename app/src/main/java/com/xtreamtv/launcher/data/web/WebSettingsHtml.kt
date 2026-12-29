@@ -758,6 +758,17 @@ object WebSettingsHtml {
     <h2>Appearance &amp; Tint Color</h2>
     <p class="hint">Changes focus rings, badges, progress bars, and highlights across the TV UI and this page.</p>
     <div class="pills" id="f-tintColor" data-setting-key="tintColor"></div>
+    <div class="field" style="margin-top:14px">
+      <label class="lbl" for="f-sidebarName">Sidebar Name</label>
+      <div class="input-group">
+        <input id="f-sidebarName" data-setting-key="sidebarName" type="text" maxlength="24" placeholder="xtream" autocomplete="off">
+        <button type="button" class="small" id="btnSaveBrand">Save Name</button>
+      </div>
+    </div>
+    <div class="field">
+      <label class="lbl">Sidebar Icon</label>
+      <div class="pills" id="f-sidebarIcon" data-setting-key="sidebarIcon"></div>
+    </div>
   </section>
 
   <section class="card" id="card-playback">
@@ -923,7 +934,7 @@ window.__INITIAL_STATE__ = $safeState;
   let appState = window.__INITIAL_STATE__ || { settings: {}, rows: [], tailscale: {}, connection: {}, favoriteChannelNames: {} };
   let draft = deepClone(appState.settings || {});
   const HANDLED_KEYS = new Set([
-    "serverUrl", "username", "password", "tintColor", "streamFormat",
+    "serverUrl", "username", "password", "tintColor", "sidebarName", "sidebarIcon", "streamFormat",
     "catchUpFormat", "bufferProfile", "aiCaptionModel", "preloadAiCaptionEngine", "previewDwellMs", "mutePreview", "rowOrder",
     "hiddenRowIds", "favoriteChannelIds", "demoMode",
     "autoStartTailscale", "bootToLastChannel", "travelWifiPriority"
@@ -1232,12 +1243,14 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-serverUrl").value = draft.serverUrl || "";
     document.getElementById("f-username").value = draft.username || "";
     document.getElementById("f-password").value = draft.password || "";
+    document.getElementById("f-sidebarName").value = draft.sidebarName || "xtream";
     document.getElementById("f-mutePreview").checked = Boolean(draft.mutePreview);
     document.getElementById("f-preloadAiCaptionEngine").checked = Boolean(draft.preloadAiCaptionEngine);
     document.getElementById("f-demoMode").checked = Boolean(draft.demoMode);
     document.getElementById("f-autoStartTailscale").checked = Boolean(draft.autoStartTailscale);
     document.getElementById("f-bootToLastChannel").checked = Boolean(draft.bootToLastChannel);
     renderPills("f-tintColor", "tintColor");
+    renderPills("f-sidebarIcon", "sidebarIcon");
     renderPills("f-streamFormat", "streamFormat");
     renderPills("f-catchUpFormat", "catchUpFormat");
     renderPills("f-bufferProfile", "bufferProfile");
@@ -1292,6 +1305,11 @@ window.__INITIAL_STATE__ = $safeState;
     const btn = document.getElementById("btnTogglePw");
     if (el.type === "password") { el.type = "text"; btn.textContent = "Hide"; }
     else { el.type = "password"; btn.textContent = "Show"; }
+  };
+
+  document.getElementById("btnSaveBrand").onclick = () => {
+    draft.sidebarName = document.getElementById("f-sidebarName").value;
+    patchSettings({ sidebarName: draft.sidebarName });
   };
 
   document.getElementById("btnSaveCreds").onclick = () => {
@@ -1398,6 +1416,7 @@ window.__INITIAL_STATE__ = $safeState;
     draft.serverUrl = document.getElementById("f-serverUrl").value;
     draft.username = document.getElementById("f-username").value;
     draft.password = document.getElementById("f-password").value;
+    draft.sidebarName = document.getElementById("f-sidebarName").value;
     draft.mutePreview = document.getElementById("f-mutePreview").checked;
     draft.preloadAiCaptionEngine = document.getElementById("f-preloadAiCaptionEngine").checked;
     draft.demoMode = document.getElementById("f-demoMode").checked;

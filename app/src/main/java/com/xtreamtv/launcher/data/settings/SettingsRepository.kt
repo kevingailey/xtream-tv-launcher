@@ -13,6 +13,7 @@ import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.LauncherSettings
+import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.flow.Flow
@@ -33,6 +34,8 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val AI_CAPTION_MODEL = stringPreferencesKey("ai_caption_model")
         val PRELOAD_AI_CAPTION_ENGINE = booleanPreferencesKey("preload_ai_caption_engine")
         val TINT_COLOR = stringPreferencesKey("tint_color")
+        val SIDEBAR_NAME = stringPreferencesKey("sidebar_name")
+        val SIDEBAR_ICON = stringPreferencesKey("sidebar_icon")
         val PREVIEW_DWELL_MS = longPreferencesKey("preview_dwell_ms")
         val MUTE_PREVIEW = booleanPreferencesKey("mute_preview")
         val DEMO_MODE = booleanPreferencesKey("demo_mode")
@@ -75,6 +78,8 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             aiCaptionModel = enumOrDefault(prefs[Keys.AI_CAPTION_MODEL], AiCaptionModel.KROKO_65M),
             preloadAiCaptionEngine = prefs[Keys.PRELOAD_AI_CAPTION_ENGINE] ?: false,
             tintColor = enumOrDefault(prefs[Keys.TINT_COLOR], AppTintColor.MAGENTA),
+            sidebarName = prefs[Keys.SIDEBAR_NAME]?.trim()?.take(24)?.ifBlank { "xtream" } ?: "xtream",
+            sidebarIcon = enumOrDefault(prefs[Keys.SIDEBAR_ICON], SidebarBrandIcon.LETTER),
             previewDwellMs = prefs[Keys.PREVIEW_DWELL_MS] ?: 700L,
             mutePreview = prefs[Keys.MUTE_PREVIEW] ?: true,
             demoMode = prefs[Keys.DEMO_MODE] ?: false,
@@ -105,6 +110,8 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.aiCaptionModel != null) prefs[Keys.AI_CAPTION_MODEL] = updated.aiCaptionModel.name
             if (patch.preloadAiCaptionEngine != null) prefs[Keys.PRELOAD_AI_CAPTION_ENGINE] = updated.preloadAiCaptionEngine
             if (patch.tintColor != null) prefs[Keys.TINT_COLOR] = updated.tintColor.name
+            if (patch.sidebarName != null) prefs[Keys.SIDEBAR_NAME] = updated.sidebarName
+            if (patch.sidebarIcon != null) prefs[Keys.SIDEBAR_ICON] = updated.sidebarIcon.name
             if (patch.previewDwellMs != null) prefs[Keys.PREVIEW_DWELL_MS] = updated.previewDwellMs
             if (patch.mutePreview != null) prefs[Keys.MUTE_PREVIEW] = updated.mutePreview
             if (patch.demoMode != null || (patch.serverUrl != null || patch.username != null || patch.password != null)) {
@@ -142,6 +149,14 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updatePreloadAiCaptionEngine(enabled: Boolean) {
         applyPatch(SettingsPatch(preloadAiCaptionEngine = enabled))
+    }
+
+    suspend fun updateSidebarName(name: String) {
+        applyPatch(SettingsPatch(sidebarName = name))
+    }
+
+    suspend fun updateSidebarIcon(icon: SidebarBrandIcon) {
+        applyPatch(SettingsPatch(sidebarIcon = icon))
     }
 
     suspend fun updateAutoStartTailscale(enabled: Boolean) {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -50,10 +51,12 @@ import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
 import com.xtreamtv.launcher.data.model.BufferProfile
+import com.xtreamtv.launcher.data.model.SidebarBrandIcon
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.settings.SettingsSchema
 import com.xtreamtv.launcher.ui.LauncherUiState
 import com.xtreamtv.launcher.ui.components.QrCodeImage
+import com.xtreamtv.launcher.ui.components.toImageVector
 import com.xtreamtv.launcher.ui.theme.TvColors
 
 @kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalTvMaterial3Api::class)
@@ -67,6 +70,8 @@ fun SettingsOverlay(
     onSelectCatchUpFormat: (StreamFormat) -> Unit,
     onSelectBufferProfile: (BufferProfile) -> Unit,
     onSelectTintColor: (AppTintColor) -> Unit,
+    onSaveSidebarName: (String) -> Unit = {},
+    onSelectSidebarIcon: (SidebarBrandIcon) -> Unit = {},
     onSelectPreviewDwellMs: (Long) -> Unit,
     onToggleMutePreview: (Boolean) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
@@ -89,6 +94,7 @@ fun SettingsOverlay(
     var serverInput by remember(state.settings.serverUrl) { mutableStateOf(state.settings.serverUrl) }
     var userInput by remember(state.settings.username) { mutableStateOf(state.settings.username) }
     var passInput by remember(state.settings.password) { mutableStateOf(state.settings.password) }
+    var sidebarNameInput by remember(state.settings.sidebarName) { mutableStateOf(state.settings.sidebarName) }
     val initialFocus = remember { FocusRequester() }
 
     LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
@@ -323,6 +329,82 @@ fun SettingsOverlay(
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = tint.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("Sidebar Name", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = sidebarNameInput,
+                        onValueChange = { sidebarNameInput = it.take(24) },
+                        singleLine = true,
+                        label = { Text("Brand Name (default: xtream)", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    SettingsBtn("Save Name", primary = false) { onSaveSidebarName(sidebarNameInput) }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Sidebar Icon", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val previewInitial = state.settings.sidebarName.trim().ifBlank { "xtream" }.first().uppercaseChar().toString()
+                    SidebarBrandIcon.entries.forEach { icon ->
+                        val selected = state.settings.sidebarIcon == icon
+                        val vector = icon.toImageVector()
+                        Surface(
+                            onClick = { onSelectSidebarIcon(icon) },
+                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(999.dp)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = if (selected) TvColors.HuluGreen.copy(alpha = 0.22f) else TvColors.SurfaceElevated,
+                                contentColor = if (selected) TvColors.HuluGreen else TvColors.TextSecondary,
+                                focusedContainerColor = TvColors.FocusRing,
+                                focusedContentColor = TvColors.Background
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                border = Border(
+                                    BorderStroke(
+                                        1.dp,
+                                        if (selected) TvColors.HuluGreen.copy(alpha = 0.75f) else TvColors.CardBorder
+                                    )
+                                ),
+                                focusedBorder = Border(BorderStroke(2.dp, TvColors.FocusRing))
+                            )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                if (vector != null) {
+                                    Icon(
+                                        imageVector = vector,
+                                        contentDescription = null,
+                                        tint = if (selected) TvColors.HuluGreen else TvColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = previewInitial,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = icon.label,
                                     fontSize = 12.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                                 )
