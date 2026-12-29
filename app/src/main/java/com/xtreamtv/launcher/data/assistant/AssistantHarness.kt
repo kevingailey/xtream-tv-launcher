@@ -4,6 +4,7 @@ import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.LiveChannel
+import com.xtreamtv.launcher.data.model.TailscaleTvPeer
 import com.xtreamtv.launcher.data.model.TvAppInfo
 import com.xtreamtv.launcher.data.web.RemoteNowPlaying
 import kotlinx.serialization.json.Json
@@ -36,6 +37,8 @@ class AssistantHarness(
     private val onOpenDeepLink: (suspend (uri: String, packageName: String) -> DeepLinkLaunchResult)? = null,
     private val onListShortcuts: (() -> List<DeepLinkShortcut>)? = null,
     private val onRunShortcut: (suspend (query: String, param: String) -> DeepLinkLaunchResult)? = null,
+    private val onListTvPeers: (() -> List<TailscaleTvPeer>)? = null,
+    private val onControlTvPeer: (suspend (tvQuery: String, action: String, arg: String) -> Result<String>)? = null,
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
     private val onLocalStt: (suspend (audioBytes: ByteArray, mimeType: String) -> Result<String>)? = null,
@@ -541,6 +544,34 @@ class AssistantHarness(
                 }
             }
 
+            "control_other_tv" -> {
+                val tvQuery = args.str("tv")
+                val action = args.str("action").trim().lowercase()
+                val arg = args.str("arg")
+                val handler = onControlTvPeer
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Multi-room TV control unavailable")
+                    }.toString() to null
+                } else {
+                    handler.invoke(tvQuery, action, arg).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                            }.toString() to msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "Peer control failed")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
             else -> buildJsonObject {
                 put("ok", false)
                 put("error", "Unknown tool '${call.name}'")
@@ -580,8 +611,10 @@ class AssistantHarness(
         }
         val appNames = onListApps?.invoke().orEmpty().take(20).map { it.label }
         val shortcutNames = onListShortcuts?.invoke().orEmpty().take(25).map { it.name }
+        val tvPeerNames = onListTvPeers?.invoke().orEmpty().filter { it.online }.take(10).map { it.hostName }
         val appsLine = if (appNames.isNotEmpty()) "Installed apps: ${appNames.joinToString(", ")}." else ""
         val shortcutsLine = if (shortcutNames.isNotEmpty()) "Saved deep-link shortcuts: ${shortcutNames.joinToString(", ")}." else ""
+        val peersLine = if (tvPeerNames.isNotEmpty()) "Other online TVs on tailnet: ${tvPeerNames.joinToString(", ")}." else ""
         val customNote = settingsProvider().assistantCustomPrompt.trim()
         val customLine = if (customNote.isNotBlank()) "\nUser preferences: $customNote" else ""
         return """
@@ -590,7 +623,8 @@ class AssistantHarness(
             $playingLine
             $appsLine
             $shortcutsLine
-            Use the provided tools to change channels, search the live TV guide for upcoming showtimes, set/list/cancel show reminders, toggle AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, or open specific app deep links.
+            $peersLine
+            Use the provided tools to change channels, search the live TV guide for upcoming showtimes, set/list/cancel show reminders, toggle AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, open specific app deep links, or control other TVs on the tailnet.
             Keep replies short (1-2 sentences) so they read and speak naturally on a TV.$customLine
         """.trimIndent()
     }
@@ -697,6 +731,24 @@ class AssistantHarness(
                 put("param", propString("Optional single parameter for {id}, {channel}, or {query} placeholders"))
             },
             required = listOf("shortcut")
+        ))
+        add(toolDef(
+            name = "control_other_tv",
+            description = "Send a command to another Xtream TV stick on the Tailscale tailnet.",
+            properties = buildJsonObject {
+                put("tv", propString("Target TV hostname or DNS name (e.g. 'xtream-bedroom')"))
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("pause", "stop", "sleep", "wake", "tune_channel", "ask").forEach {
+                            add(kotlinx.serialization.json.JsonPrimitive(it))
+                        }
+                    })
+                    put("description", "Action to perform on the target TV")
+                })
+                put("arg", propString("Optional argument (channel ID for tune_channel, or prompt text for ask)"))
+            },
+            required = listOf("tv", "action")
         ))
     }
 

@@ -120,7 +120,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val shortcutStore = HarnessShortcutStore(File(application.filesDir, "harness_shortcuts.json"))
     private val deepLinkExecutor = DeepLinkExecutor(application, appsRepository, rootTools)
     private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
-    private val assistantClient = OpenAiAssistantClient()
+    private val assistantClient = OpenAiAssistantClient(
+        tailnetProxyProvider = { embeddedTailscale.state.value.forwardProxyAddr.takeIf { it.isNotBlank() } },
+        useProxyForAllProvider = { embeddedTailscale.state.value.activeExitNodeId.isNotBlank() }
+    )
     private val voiceRecorder = VoiceRecorder()
     private val assistantAudioPlayer = AssistantAudioPlayer(application)
     private val localTts = LocalTtsManager.forContext(application)
@@ -149,6 +152,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onOpenDeepLink = { uri, pkg -> openDeepLinkForHarness(uri, pkg) },
         onListShortcuts = { shortcutStore.listAll() },
         onRunShortcut = { query, param -> runShortcutForHarness(query, if (param.isNotBlank()) mapOf("param" to param) else emptyMap()) },
+        onListTvPeers = { embeddedTailscale.state.value.tvPeers },
+        onControlTvPeer = { tvQuery, action, arg -> controlTailscaleTvPeer(tvQuery, action, arg) },
         onLocalTts = { text ->
             if (localTts.refreshState() !is LocalTtsState.Ready) {
                 localTts.downloadModel().getOrElse { return@AssistantHarness Result.failure(it) }
@@ -221,7 +226,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onDeleteShortcut = { id -> shortcutStore.deleteCustom(id) },
         onRunShortcut = { idOrName, params -> runShortcutForHarness(idOrName, params) },
         onInspectAmazonBloat = { rootTools.inspectAmazonBloat() },
-        onAmazonBloatAction = { action -> handleAmazonBloatAction(action) }
+        onAmazonBloatAction = { action -> handleAmazonBloatAction(action) },
+        onTailscaleExitNode = { node -> setTailscaleExitNodeInternal(node) },
+        onTailscaleDiscover = { embeddedTailscale.discoverServices() },
+        onTailscaleRemoteAdb = { enabled -> setTailscaleRemoteAdbInternal(enabled) },
+        onTailscalePeerControl = { peer, action, arg -> controlTailscaleTvPeer(peer, action, arg) },
+        onTaildropList = { embeddedTailscale.refreshTaildropFiles() },
+        onTaildropReceive = { name, autoApply, installApk -> receiveTaildropInternal(name, autoApply, installApk) },
+        onTaildropDelete = { name -> embeddedTailscale.deleteTaildropFile(name) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -321,6 +333,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private fun startWebSettingsServer() {
         runCatching {
             val port = webSettingsServer.start()
+            embeddedTailscale.configureWebServerPort(port)
             refreshWebSettingsUrl(port = port)
             Log.i(TAG, "Web settings server started on port $port (${_uiState.value.webSettingsUrl})")
         }.onFailure { err ->
@@ -370,7 +383,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         return WebSettingsSnapshot(
             rows = state.allRows,
-            tailscale = state.embeddedTailscaleState,
+            tailscale = embeddedTailscale.state.value,
             connectionLabel = connLabel,
             activeBaseUrl = state.activeBaseUrl,
             favoriteChannelNames = favNames,
@@ -720,6 +733,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 refreshWebSettingsUrl(tailscaleIp = tsState.selfIp)
                 if (tsState.isConnected && !wasConnected) {
                     val s = _uiState.value
+                    if (s.settings.tailscaleExitNode.isNotBlank()) {
+                        viewModelScope.launch { embeddedTailscale.setExitNode(s.settings.tailscaleExitNode) }
+                    }
+                    if (s.settings.tailscaleRemoteAdb) {
+                        viewModelScope.launch { embeddedTailscale.setRemoteAdbEnabled(true) }
+                    }
                     if (!s.settings.demoMode &&
                         isTailscaleAddress(s.settings.serverUrl) &&
                         (s.liveChannels.isEmpty() || s.connectionState is ConnectionState.Error || loadedFromCacheOnly || s.activeBaseUrl.isBlank())
@@ -2365,6 +2384,129 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return DeepLinkLaunchResult(ok = false, message = err.message ?: "Missing shortcut parameter")
         }
         return openDeepLinkForHarness(rendered, sc.packageName, sc.action)
+    }
+
+    fun setTailscaleRemoteAdb(enabled: Boolean) {
+        viewModelScope.launch {
+            setTailscaleRemoteAdbInternal(enabled).fold(
+                onSuccess = { msg -> showTemporaryBanner(msg) },
+                onFailure = { err -> showTemporaryBanner("Remote ADB: ${err.message}") }
+            )
+        }
+    }
+
+    private suspend fun setTailscaleRemoteAdbInternal(enabled: Boolean): Result<String> {
+        settingsRepository.updateTailscaleRemoteAdb(enabled)
+        return if (embeddedTailscale.state.value.isConnected) {
+            embeddedTailscale.setRemoteAdbEnabled(enabled)
+        } else {
+            Result.success(if (enabled) "Remote ADB will enable when Tailscale connects" else "Remote ADB disabled")
+        }
+    }
+
+    fun setTailscaleExitNode(nodeIdOrIp: String) {
+        viewModelScope.launch {
+            setTailscaleExitNodeInternal(nodeIdOrIp).fold(
+                onSuccess = { msg -> showTemporaryBanner(msg) },
+                onFailure = { err -> showTemporaryBanner("Exit node error: ${err.message}") }
+            )
+        }
+    }
+
+    private suspend fun setTailscaleExitNodeInternal(nodeIdOrIp: String): Result<String> {
+        val clean = nodeIdOrIp.trim()
+        val effective = if (clean.equals("off", ignoreCase = true) || clean.equals("none", ignoreCase = true)) "" else clean
+        settingsRepository.updateTailscaleExitNode(effective)
+        return if (embeddedTailscale.state.value.isConnected) {
+            embeddedTailscale.setExitNode(effective)
+        } else {
+            Result.success(if (effective.isBlank()) "Exit node cleared" else "Exit node saved for next connect")
+        }
+    }
+
+    fun scanTailscaleServices() {
+        viewModelScope.launch {
+            val found = embeddedTailscale.discoverServices()
+            showTemporaryBanner(
+                if (found.isEmpty()) "No Tailnet media/LLM services found"
+                else "Discovered ${found.size} Tailnet service(s)"
+            )
+        }
+    }
+
+    fun refreshTaildropFiles() {
+        viewModelScope.launch {
+            val files = embeddedTailscale.refreshTaildropFiles()
+            showTemporaryBanner(
+                if (files.isEmpty()) "No waiting Taildrop files"
+                else "${files.size} Taildrop file(s) waiting"
+            )
+        }
+    }
+
+    private suspend fun receiveTaildropInternal(
+        name: String,
+        autoApply: Boolean,
+        installApk: Boolean
+    ): Result<String> {
+        val destDir = File(getApplication<Application>().filesDir, "taildrop")
+        val file = embeddedTailscale.receiveTaildropFile(name, destDir).getOrElse {
+            return Result.failure(it)
+        }
+        val lower = file.name.lowercase()
+        if (autoApply && lower.endsWith(".json")) {
+            val text = runCatching { file.readText() }.getOrElse { return Result.failure(it) }
+            val jsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+            val rootObj = runCatching { jsonParser.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject }.getOrNull()
+                ?: return Result.failure(IllegalArgumentException("Dropped JSON is not a valid settings object"))
+            val settingsObj = (rootObj["settings"] as? kotlinx.serialization.json.JsonObject) ?: rootObj
+            val patch = runCatching { com.xtreamtv.launcher.data.settings.SettingsSchema.parsePatch(settingsObj) }
+                .getOrElse { return Result.failure(it) }
+            settingsRepository.applyPatch(patch)
+            return Result.success("Received ${file.name} and applied settings backup")
+        }
+        if (installApk && lower.endsWith(".apk")) {
+            val safePath = com.xtreamtv.launcher.data.network.WifiNetworkParser.shellQuote(file.absolutePath)
+            val res = rootTools.runSu("pm install -r $safePath", timeoutSec = 60L)
+            return if (res != null && res.exitCode == 0) {
+                Result.success("Installed ${file.name} via root")
+            } else {
+                Result.failure(IllegalStateException(res?.output?.ifBlank { "APK install failed" } ?: "Root unavailable"))
+            }
+        }
+        return Result.success("Saved ${file.name} (${file.length()} bytes)")
+    }
+
+    private suspend fun controlTailscaleTvPeer(
+        peerQuery: String,
+        action: String,
+        arg: String
+    ): Result<String> {
+        val peers = embeddedTailscale.state.value.tvPeers
+        val q = peerQuery.trim().lowercase()
+        val peer = peers.firstOrNull { it.hostName.equals(q, ignoreCase = true) }
+            ?: peers.firstOrNull { it.dnsName.equals(q, ignoreCase = true) }
+            ?: peers.firstOrNull { it.ip == peerQuery.trim() }
+            ?: peers.firstOrNull { it.hostName.lowercase().contains(q) }
+            ?: return Result.failure(IllegalArgumentException("No Tailscale TV peer matched '$peerQuery'"))
+        val (path, body) = when (action.trim().lowercase()) {
+            "pause", "play_pause" -> "/api/remote" to """{"action":"play_pause"}"""
+            "stop" -> "/api/remote" to """{"action":"stop"}"""
+            "sleep" -> "/api/root/cec" to """{"action":"sleep"}"""
+            "wake" -> "/api/root/cec" to """{"action":"wake"}"""
+            "tune_channel" -> {
+                val safeId = arg.trim().replace("\"", "")
+                "/api/channels/tune" to """{"streamId":"$safeId","action":"live"}"""
+            }
+            "ask" -> {
+                val safeText = arg.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+                "/api/assistant/ask" to """{"text":"$safeText","speakOnTv":true}"""
+            }
+            else -> return Result.failure(IllegalArgumentException("Unsupported peer action '$action'"))
+        }
+        return embeddedTailscale.sendPeerHttpPost(peer, path, body).map {
+            "Sent '$action' to ${peer.hostName}"
+        }
     }
 
     fun openAssistantOverlay() {

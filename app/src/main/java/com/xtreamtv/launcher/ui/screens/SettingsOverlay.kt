@@ -120,6 +120,8 @@ fun SettingsOverlay(
     onTrimAmazonNow: () -> Unit = {},
     onDisableAmazonBloat: () -> Unit = {},
     onEnableAmazonBloat: () -> Unit = {},
+    onToggleTailscaleRemoteAdb: (Boolean) -> Unit = {},
+    onSaveTailscaleExitNode: (String) -> Unit = {},
     onClose: () -> Unit
 ) {
     var serverInput by remember(state.settings.serverUrl) { mutableStateOf(state.settings.serverUrl) }
@@ -133,6 +135,7 @@ fun SettingsOverlay(
     var asstTtsModelInput by remember(state.settings.assistantTtsModel) { mutableStateOf(state.settings.assistantTtsModel) }
     var asstTtsVoiceInput by remember(state.settings.assistantTtsVoice) { mutableStateOf(state.settings.assistantTtsVoice) }
     var asstCustomPromptInput by remember(state.settings.assistantCustomPrompt) { mutableStateOf(state.settings.assistantCustomPrompt) }
+    var tsExitNodeInput by remember(state.settings.tailscaleExitNode) { mutableStateOf(state.settings.tailscaleExitNode) }
     var dnsHostInput by remember(state.settings.privateDnsHost) { mutableStateOf(state.settings.privateDnsHost) }
     val initialFocus = remember { FocusRequester() }
 
@@ -825,6 +828,31 @@ fun SettingsOverlay(
                     SettingsBtn("Trim Amazon Now", onClick = onTrimAmazonNow)
                     SettingsBtn("Disable Safe Bloat", onClick = onDisableAmazonBloat)
                     SettingsBtn("Re-enable Bloat", onClick = onEnableAmazonBloat)
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Tailscale Power Options (tsnet)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsPill("Remote ADB: ON", state.settings.tailscaleRemoteAdb) { onToggleTailscaleRemoteAdb(true) }
+                    SettingsPill("Remote ADB: OFF", !state.settings.tailscaleRemoteAdb) { onToggleTailscaleRemoteAdb(false) }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = tsExitNodeInput,
+                    onValueChange = { tsExitNodeInput = it },
+                    singleLine = true,
+                    label = { Text("Tailscale Exit Node (hostname/IP/ID, blank = off)", color = TvColors.TextMuted) },
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsBtn("Set Exit Node") { onSaveTailscaleExitNode(tsExitNodeInput) }
+                    SettingsPill("Off", state.settings.tailscaleExitNode.isBlank()) {
+                        tsExitNodeInput = ""
+                        onSaveTailscaleExitNode("")
+                    }
                 }
             }
         }

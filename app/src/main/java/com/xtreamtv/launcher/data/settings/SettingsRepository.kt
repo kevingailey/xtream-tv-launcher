@@ -66,6 +66,8 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val REMAP_APP4_ACTION = stringPreferencesKey("remap_app4_action")
         val ASSISTANT_CUSTOM_PROMPT = stringPreferencesKey("assistant_custom_prompt")
         val TRIM_AMAZON_APPS_ON_BOOT = booleanPreferencesKey("trim_amazon_apps_on_boot")
+        val TAILSCALE_REMOTE_ADB = booleanPreferencesKey("tailscale_remote_adb")
+        val TAILSCALE_EXIT_NODE = stringPreferencesKey("tailscale_exit_node")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map(::mapPrefsToSettings)
@@ -125,7 +127,9 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             remapApp3Action = enumOrDefault(prefs[Keys.REMAP_APP3_ACTION], RemapButtonAction.NONE),
             remapApp4Action = enumOrDefault(prefs[Keys.REMAP_APP4_ACTION], RemapButtonAction.NONE),
             assistantCustomPrompt = prefs[Keys.ASSISTANT_CUSTOM_PROMPT].orEmpty(),
-            trimAmazonAppsOnBoot = prefs[Keys.TRIM_AMAZON_APPS_ON_BOOT] ?: false
+            trimAmazonAppsOnBoot = prefs[Keys.TRIM_AMAZON_APPS_ON_BOOT] ?: false,
+            tailscaleRemoteAdb = prefs[Keys.TAILSCALE_REMOTE_ADB] ?: false,
+            tailscaleExitNode = prefs[Keys.TAILSCALE_EXIT_NODE].orEmpty()
         )
     }
 
@@ -185,6 +189,8 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.remapApp4Action != null) prefs[Keys.REMAP_APP4_ACTION] = updated.remapApp4Action.name
             if (patch.assistantCustomPrompt != null) prefs[Keys.ASSISTANT_CUSTOM_PROMPT] = updated.assistantCustomPrompt
             if (patch.trimAmazonAppsOnBoot != null) prefs[Keys.TRIM_AMAZON_APPS_ON_BOOT] = updated.trimAmazonAppsOnBoot
+            if (patch.tailscaleRemoteAdb != null) prefs[Keys.TAILSCALE_REMOTE_ADB] = updated.tailscaleRemoteAdb
+            if (patch.tailscaleExitNode != null) prefs[Keys.TAILSCALE_EXIT_NODE] = updated.tailscaleExitNode
         }
         return result
     }
@@ -231,6 +237,14 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateTrimAmazonAppsOnBoot(enabled: Boolean) {
         applyPatch(SettingsPatch(trimAmazonAppsOnBoot = enabled))
+    }
+
+    suspend fun updateTailscaleRemoteAdb(enabled: Boolean) {
+        applyPatch(SettingsPatch(tailscaleRemoteAdb = enabled))
+    }
+
+    suspend fun updateTailscaleExitNode(exitNode: String) {
+        applyPatch(SettingsPatch(tailscaleExitNode = exitNode))
     }
 
     suspend fun updateRemapAction(button: FireTvRemoteButton, action: RemapButtonAction) {

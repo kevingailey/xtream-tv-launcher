@@ -13,6 +13,8 @@ import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.HomeRowConfig
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.model.TaildropWaitingFile
+import com.xtreamtv.launcher.data.model.TailscaleServicePeer
 import com.xtreamtv.launcher.data.model.TvAppInfo
 import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
 import com.xtreamtv.launcher.data.network.WifiNetworkParser
@@ -162,6 +164,23 @@ class LocalWebSettingsServer(
     },
     private val onAmazonBloatAction: suspend (action: String) -> Result<String> = {
         Result.failure(UnsupportedOperationException("Amazon bloat trim unavailable"))
+    },
+    private val onTailscaleExitNode: suspend (nodeIdOrIp: String) -> Result<String> = {
+        Result.failure(UnsupportedOperationException("Exit node control unavailable"))
+    },
+    private val onTailscaleDiscover: suspend () -> List<TailscaleServicePeer> = { emptyList() },
+    private val onTailscaleRemoteAdb: suspend (enabled: Boolean) -> Result<String> = {
+        Result.failure(UnsupportedOperationException("Remote ADB bridge unavailable"))
+    },
+    private val onTailscalePeerControl: suspend (peer: String, action: String, arg: String) -> Result<String> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Peer control unavailable"))
+    },
+    private val onTaildropList: suspend () -> List<TaildropWaitingFile> = { emptyList() },
+    private val onTaildropReceive: suspend (name: String, autoApply: Boolean, installApk: Boolean) -> Result<String> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Taildrop unavailable"))
+    },
+    private val onTaildropDelete: suspend (name: String) -> Result<Unit> = {
+        Result.failure(UnsupportedOperationException("Taildrop unavailable"))
     }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -320,6 +339,145 @@ class LocalWebSettingsServer(
                             put("tailscale", tailscaleToJson(snapshotProvider().tailscale))
                         }.toString()
                         writeJson(output, 200, "OK", body)
+                    }
+
+                    routeMethod == "GET" && path == "/api/tailscale/status" -> {
+                        writeJson(output, 200, "OK", buildJsonObject {
+                            put("ok", true)
+                            put("tailscale", tailscaleToJson(snapshotProvider().tailscale))
+                        }.toString(), headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/tailscale/exit-node" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val node = parsedObj.stringOrNull("exitNode").orEmpty()
+                        onTailscaleExitNode(node).onSuccess { msg ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                                put("tailscale", tailscaleToJson(snapshotProvider().tailscale))
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Exit node update failed")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/tailscale/discover" -> {
+                        val services = onTailscaleDiscover()
+                        writeJson(output, 200, "OK", buildJsonObject {
+                            put("ok", true)
+                            put("count", services.size)
+                            put("services", servicesToJsonArray(services))
+                            put("tailscale", tailscaleToJson(snapshotProvider().tailscale))
+                        }.toString())
+                    }
+
+                    request.method == "POST" && path == "/api/tailscale/remote-adb" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val enabled = (parsedObj["enabled"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+                        if (enabled == null) {
+                            writeError(output, 400, "Bad Request", "Boolean field 'enabled' is required")
+                            return
+                        }
+                        onTailscaleRemoteAdb(enabled).onSuccess { msg ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                                put("tailscale", tailscaleToJson(snapshotProvider().tailscale))
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Remote ADB toggle failed")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/tailscale/peers/control" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val peer = parsedObj.stringOrNull("peer").orEmpty().trim()
+                        val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase()
+                        val arg = parsedObj.stringOrNull("arg").orEmpty()
+                        if (peer.isBlank() || action.isBlank()) {
+                            writeError(output, 400, "Bad Request", "'peer' and 'action' are required")
+                            return
+                        }
+                        onTailscalePeerControl(peer, action, arg).onSuccess { msg ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                            }.toString())
+                        }.onFailure { err ->
+                            val code = if (err is IllegalArgumentException) 400 else 502
+                            writeError(output, code, if (code == 400) "Bad Request" else "Bad Gateway", err.message ?: "Peer control failed")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/tailscale/taildrop" -> {
+                        val files = onTaildropList()
+                        writeJson(output, 200, "OK", buildJsonObject {
+                            put("ok", true)
+                            put("files", taildropToJsonArray(files))
+                        }.toString(), headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/tailscale/taildrop/receive" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val name = parsedObj.stringOrNull("name").orEmpty().trim()
+                        if (name.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Field 'name' is required")
+                            return
+                        }
+                        val autoApply = (parsedObj["autoApply"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+                        val installApk = (parsedObj["installApk"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+                        onTaildropReceive(name, autoApply, installApk).onSuccess { msg ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                                put("tailscale", tailscaleToJson(snapshotProvider().tailscale))
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Taildrop receive failed")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/tailscale/taildrop/delete" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val name = parsedObj.stringOrNull("name").orEmpty().trim()
+                        if (name.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Field 'name' is required")
+                            return
+                        }
+                        onTaildropDelete(name).onSuccess {
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("tailscale", tailscaleToJson(snapshotProvider().tailscale))
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Taildrop delete failed")
+                        }
                     }
 
                     routeMethod == "GET" && path == "/api/remote/status" -> {
@@ -1187,14 +1345,69 @@ class LocalWebSettingsServer(
         put("nativeCcEnabled", np.nativeCcEnabled)
     }
 
+    private fun servicesToJsonArray(list: List<TailscaleServicePeer>) = buildJsonArray {
+        list.forEach { s ->
+            add(buildJsonObject {
+                put("kind", s.kind)
+                put("name", s.name)
+                put("url", s.url)
+                put("hostName", s.hostName)
+                put("dnsName", s.dnsName)
+                s.version?.let { put("version", it) }
+            })
+        }
+    }
+
+    private fun taildropToJsonArray(list: List<TaildropWaitingFile>) = buildJsonArray {
+        list.forEach { f ->
+            add(buildJsonObject {
+                put("name", f.name)
+                put("sizeBytes", f.sizeBytes)
+            })
+        }
+    }
+
     private fun tailscaleToJson(ts: EmbeddedTailscaleState): JsonObject = buildJsonObject {
         put("status", ts.status.name)
         put("statusLabel", ts.status.label)
         put("isConnected", ts.isConnected)
         put("selfIp", ts.selfIp)
+        put("selfDnsName", ts.selfDnsName)
         put("tailnetName", ts.tailnetName)
+        put("tailnetWebUrl", ts.tailnetWebUrl)
+        put("forwardProxyAddr", ts.forwardProxyAddr)
+        put("remoteAdbEnabled", ts.remoteAdbEnabled)
+        put("remoteAdbAddress", ts.remoteAdbAddress)
+        put("activeExitNodeId", ts.activeExitNodeId)
         put("authUrl", ts.authUrl)
         put("errorMessage", ts.errorMessage ?: "")
+        put("exitNodes", buildJsonArray {
+            ts.exitNodes.forEach { e ->
+                add(buildJsonObject {
+                    put("id", e.id)
+                    put("hostName", e.hostName)
+                    put("dnsName", e.dnsName)
+                    put("ip", e.ip)
+                    put("os", e.os)
+                    put("online", e.online)
+                    put("active", e.active)
+                })
+            }
+        })
+        put("tvPeers", buildJsonArray {
+            ts.tvPeers.forEach { p ->
+                add(buildJsonObject {
+                    put("id", p.id)
+                    put("hostName", p.hostName)
+                    put("dnsName", p.dnsName)
+                    put("ip", p.ip)
+                    put("online", p.online)
+                    put("webUrl", p.webUrl)
+                })
+            }
+        })
+        put("discoveredServices", servicesToJsonArray(ts.discoveredServices))
+        put("waitingTaildropFiles", taildropToJsonArray(ts.waitingTaildropFiles))
     }
 
     private fun assistantStateToJson(state: AssistantUiState): JsonObject = buildJsonObject {

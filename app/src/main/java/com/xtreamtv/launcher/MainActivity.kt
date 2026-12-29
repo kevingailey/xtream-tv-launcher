@@ -233,6 +233,9 @@ class MainActivity : ComponentActivity() {
                             onLoginWithAuthKey = viewModel::loginTailscaleWithAuthKey,
                             onDisconnect = viewModel::disconnectEmbeddedTailscale,
                             onLogout = viewModel::logoutEmbeddedTailscale,
+                            onScanServices = viewModel::scanTailscaleServices,
+                            onToggleRemoteAdb = viewModel::setTailscaleRemoteAdb,
+                            onRefreshTaildrop = viewModel::refreshTaildropFiles,
                             onClose = viewModel::closeTailscaleOverlay
                         )
                     }
@@ -296,6 +299,8 @@ class MainActivity : ComponentActivity() {
                             onTrimAmazonNow = viewModel::trimAmazonAppsNow,
                             onDisableAmazonBloat = { viewModel.setAmazonBloatDisabled(true) },
                             onEnableAmazonBloat = { viewModel.setAmazonBloatDisabled(false) },
+                            onToggleTailscaleRemoteAdb = viewModel::setTailscaleRemoteAdb,
+                            onSaveTailscaleExitNode = viewModel::setTailscaleExitNode,
                             onClose = viewModel::closeSettings
                         )
                     }

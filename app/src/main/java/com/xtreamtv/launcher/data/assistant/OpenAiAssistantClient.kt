@@ -17,6 +17,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URI
 import java.util.concurrent.TimeUnit
 
 data class ChatToolCall(
@@ -36,10 +39,35 @@ class OpenAiAssistantClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val tailnetProxyProvider: () -> String? = { null },
+    private val useProxyForAllProvider: () -> Boolean = { false }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    @Volatile
+    private var cachedProxyKey: String? = null
+    @Volatile
+    private var cachedProxyClient: OkHttpClient? = null
+
+    private fun clientForUrl(url: String): OkHttpClient {
+        val proxyAddr = tailnetProxyProvider()?.trim().orEmpty()
+        if (proxyAddr.isBlank()) return client
+        if (!useProxyForAllProvider() && !isTailnetHostUrl(url)) return client
+        if (cachedProxyKey == proxyAddr && cachedProxyClient != null) {
+            return cachedProxyClient!!
+        }
+        val host = proxyAddr.substringBefore(':').trim()
+        val port = proxyAddr.substringAfter(':', "").toIntOrNull() ?: return client
+        if (host.isBlank() || port !in 1..65535) return client
+        return client.newBuilder()
+            .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port)))
+            .build()
+            .also {
+                cachedProxyKey = proxyAddr
+                cachedProxyClient = it
+            }
+    }
 
     private fun normalizeBaseUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -62,7 +90,7 @@ class OpenAiAssistantClient(
                 .withOptionalAuth(apiKey)
                 .get()
                 .build()
-            client.newCall(req).execute().use { resp ->
+            clientForUrl(url).newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     throw IOException("HTTP ${resp.code} fetching models: ${body.take(180)}")
@@ -98,7 +126,7 @@ class OpenAiAssistantClient(
                 .withOptionalAuth(apiKey)
                 .post(multipart)
                 .build()
-            client.newCall(req).execute().use { resp ->
+            clientForUrl(url).newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     throw IOException("STT HTTP ${resp.code}: ${body.take(180)}")
@@ -130,7 +158,7 @@ class OpenAiAssistantClient(
                 .withOptionalAuth(apiKey)
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
-            client.newCall(req).execute().use { resp ->
+            clientForUrl(url).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     val err = resp.body?.string().orEmpty()
                     throw IOException("TTS HTTP ${resp.code}: ${err.take(180)}")
@@ -163,7 +191,7 @@ class OpenAiAssistantClient(
                 .withOptionalAuth(apiKey)
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
-            client.newCall(req).execute().use { resp ->
+            clientForUrl(url).newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     throw IOException("Chat HTTP ${resp.code}: ${body.take(220)}")
@@ -195,6 +223,13 @@ class OpenAiAssistantClient(
                     rawMessage = message
                 )
             }
+        }
+    }
+
+    companion object {
+        fun isTailnetHostUrl(url: String): Boolean {
+            val host = runCatching { URI(url.trim()).host.orEmpty() }.getOrDefault("").lowercase()
+            return host.startsWith("100.") || host.endsWith(".ts.net")
         }
     }
 }

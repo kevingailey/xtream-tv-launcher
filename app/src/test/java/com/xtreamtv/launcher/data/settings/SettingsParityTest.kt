@@ -160,7 +160,9 @@ class SettingsParityTest {
             SettingKey.REMAP_APP3_ACTION to (settingsOverlay.contains("state.settings.remapApp3Action") && settingsOverlay.contains("onSelectRemapAction")),
             SettingKey.REMAP_APP4_ACTION to (settingsOverlay.contains("state.settings.remapApp4Action") && settingsOverlay.contains("onSelectRemapAction")),
             SettingKey.ASSISTANT_CUSTOM_PROMPT to (settingsOverlay.contains("state.settings.assistantCustomPrompt") && settingsOverlay.contains("onSaveAssistantCustomPrompt")),
-            SettingKey.TRIM_AMAZON_APPS_ON_BOOT to (settingsOverlay.contains("state.settings.trimAmazonAppsOnBoot") && settingsOverlay.contains("onToggleTrimAmazonAppsOnBoot"))
+            SettingKey.TRIM_AMAZON_APPS_ON_BOOT to (settingsOverlay.contains("state.settings.trimAmazonAppsOnBoot") && settingsOverlay.contains("onToggleTrimAmazonAppsOnBoot")),
+            SettingKey.TAILSCALE_REMOTE_ADB to (settingsOverlay.contains("state.settings.tailscaleRemoteAdb") && settingsOverlay.contains("onToggleTailscaleRemoteAdb")),
+            SettingKey.TAILSCALE_EXIT_NODE to (settingsOverlay.contains("state.settings.tailscaleExitNode") && settingsOverlay.contains("onSaveTailscaleExitNode"))
         )
 
         checks.forEach { (key, present) ->
@@ -278,6 +280,8 @@ class SettingsParityTest {
                 put(SettingKey.REMAP_APP4_ACTION.jsonKey, RemapButtonAction.TV_POWER_SLEEP.name)
                 put(SettingKey.ASSISTANT_CUSTOM_PROMPT.jsonKey, "Prefer MLB or ESPN for live sports.")
                 put(SettingKey.TRIM_AMAZON_APPS_ON_BOOT.jsonKey, true)
+                put(SettingKey.TAILSCALE_REMOTE_ADB.jsonKey, true)
+                put(SettingKey.TAILSCALE_EXIT_NODE.jsonKey, "home-exit.ts.net")
             }
 
             val postResp = httpPostJson("$base/api/settings", payload.toString())
@@ -320,7 +324,9 @@ class SettingsParityTest {
                 remapApp3Action = RemapButtonAction.SETTINGS,
                 remapApp4Action = RemapButtonAction.TV_POWER_SLEEP,
                 assistantCustomPrompt = "Prefer MLB or ESPN for live sports.",
-                trimAmazonAppsOnBoot = true
+                trimAmazonAppsOnBoot = true,
+                tailscaleRemoteAdb = true,
+                tailscaleExitNode = "home-exit.ts.net"
             )
             assertEquals(expected, store.readCurrent())
 
@@ -365,6 +371,8 @@ class SettingsParityTest {
             assertEquals(expected.remapApp4Action.name, afterSettings.getValue("remapApp4Action").jsonPrimitive.content)
             assertEquals(expected.assistantCustomPrompt, afterSettings.getValue("assistantCustomPrompt").jsonPrimitive.content)
             assertEquals(expected.trimAmazonAppsOnBoot, afterSettings.getValue("trimAmazonAppsOnBoot").jsonPrimitive.boolean)
+            assertEquals(expected.tailscaleRemoteAdb, afterSettings.getValue("tailscaleRemoteAdb").jsonPrimitive.boolean)
+            assertEquals(expected.tailscaleExitNode, afterSettings.getValue("tailscaleExitNode").jsonPrimitive.content)
 
             // 5. Invalid enum value returns 400 and does NOT mutate store
             val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""")

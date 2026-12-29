@@ -950,13 +950,44 @@ object WebSettingsHtml {
 
     <section class="card">
       <h2>Tailscale VPN</h2>
-      <p class="hint">Quick status and actions for the built-in Tailscale node.</p>
+      <p class="hint">Quick status, HTTPS Web Portal, Exit Node, Service Discovery, Multi-Room TVs, Remote ADB &amp; Taildrop.</p>
       <div id="netTsBox" class="list-item" style="margin-bottom:10px"></div>
-      <div class="btn-row" style="margin-top:0">
+      <div id="netTsWebPortal" class="list-meta" style="margin-bottom:8px"></div>
+      <div class="btn-row" style="margin-top:0;margin-bottom:12px">
         <button type="button" class="primary small" id="btnNetTsConnect">Connect</button>
         <button type="button" class="small" id="btnNetTsDisconnect">Disconnect</button>
         <button type="button" class="small danger" id="btnNetTsLogout">Sign Out</button>
+        <button type="button" class="small" id="btnTsScanServices">Scan Services</button>
       </div>
+      <div class="field" style="border-top:1px solid var(--border);padding-top:10px">
+        <label class="lbl">Home Exit Node</label>
+        <div class="input-group">
+          <select class="sel" id="netTsExitSelect" style="flex:1">
+            <option value="">Off (Direct Internet)</option>
+          </select>
+          <button type="button" class="small" id="btnTsApplyExit">Apply</button>
+        </div>
+      </div>
+      <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:10px">
+        <div>
+          <div class="list-title">Remote ADB over Tailscale (:5555)</div>
+          <div class="list-meta" id="netTsAdbMeta">Off</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="chkNetTsAdb">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div id="netTsServicesBox" style="margin-top:10px"></div>
+      <div id="netTsPeersBox" style="margin-top:10px"></div>
+      <div class="field" style="border-top:1px solid var(--border);padding-top:10px;margin-top:10px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <label class="lbl" style="margin:0">Taildrop Inbox</label>
+          <button type="button" class="small" id="btnTsRefreshDrop">Refresh</button>
+        </div>
+        <div id="netTsTaildropBox"></div>
+      </div>
+      <div id="netTsPowerMsg"></div>
     </section>
 
     <section class="card">
@@ -1131,6 +1162,20 @@ object WebSettingsHtml {
     <div class="input-group" style="margin-bottom:12px">
       <input type="text" id="tsAuthKeyInput" placeholder="Pre-auth key (tskey-auth-...)">
       <button type="button" class="small" id="btnTsAuthKey">Sign In</button>
+    </div>
+    <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:12px">
+      <div>
+        <div class="list-title">Remote ADB over Tailscale (:5555)</div>
+        <div class="list-meta">Expose ADB inside your tailnet for remote updates &amp; debugging</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-tailscaleRemoteAdb" data-setting-key="tailscaleRemoteAdb">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="field" style="margin-top:8px">
+      <label class="lbl" for="f-tailscaleExitNode">Tailscale Exit Node</label>
+      <input id="f-tailscaleExitNode" data-setting-key="tailscaleExitNode" type="text" placeholder="Hostname, IP, or node ID (blank = off)" autocomplete="off">
     </div>
     <div class="toggle-row" style="border-top:1px solid var(--border);padding-top:12px">
       <div>
@@ -1370,7 +1415,8 @@ window.__INITIAL_STATE__ = $safeState;
     "privateDnsHost", "swappinessProfile", "buttonRemapEnabled",
     "remapAlexaAction", "remapLiveTvAction",
     "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action",
-    "assistantCustomPrompt", "trimAmazonAppsOnBoot"
+    "assistantCustomPrompt", "trimAmazonAppsOnBoot",
+    "tailscaleRemoteAdb", "tailscaleExitNode"
   ]);
 
   const TINT_GLOW = {
@@ -1692,6 +1738,8 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-privateDnsHost").value = draft.privateDnsHost || "";
     document.getElementById("f-buttonRemapEnabled").checked = Boolean(draft.buttonRemapEnabled);
     document.getElementById("f-trimAmazonAppsOnBoot").checked = Boolean(draft.trimAmazonAppsOnBoot);
+    document.getElementById("f-tailscaleRemoteAdb").checked = Boolean(draft.tailscaleRemoteAdb);
+    document.getElementById("f-tailscaleExitNode").value = draft.tailscaleExitNode || "";
     renderPills("f-tintColor", "tintColor");
     renderPills("f-sidebarIcon", "sidebarIcon");
     renderPills("f-streamFormat", "streamFormat");
@@ -1879,6 +1927,8 @@ window.__INITIAL_STATE__ = $safeState;
     draft.privateDnsHost = document.getElementById("f-privateDnsHost").value;
     draft.buttonRemapEnabled = document.getElementById("f-buttonRemapEnabled").checked;
     draft.trimAmazonAppsOnBoot = document.getElementById("f-trimAmazonAppsOnBoot").checked;
+    draft.tailscaleRemoteAdb = document.getElementById("f-tailscaleRemoteAdb").checked;
+    draft.tailscaleExitNode = document.getElementById("f-tailscaleExitNode").value;
     ["remapAlexaAction", "remapLiveTvAction", "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action"].forEach(k => {
       const sel = document.getElementById("f-" + k);
       if (sel && sel.value) draft[k] = sel.value;
@@ -2434,6 +2484,7 @@ window.__INITIAL_STATE__ = $safeState;
     } else if (activeTab === "network") {
       refreshWifiPanel();
       refreshRootHealth();
+      refreshTailscalePower();
       if (appState.diagnostics) renderDiagnostics(appState.diagnostics);
     } else if (activeTab === "assistant") {
       refreshAssistantPanel();
@@ -2952,6 +3003,230 @@ window.__INITIAL_STATE__ = $safeState;
   document.getElementById("btnNetTsConnect").onclick = () => tailscaleAction("connect").then(() => renderWifiPanel(appState.wifi));
   document.getElementById("btnNetTsDisconnect").onclick = () => tailscaleAction("disconnect").then(() => renderWifiPanel(appState.wifi));
   document.getElementById("btnNetTsLogout").onclick = () => tailscaleAction("logout").then(() => renderWifiPanel(appState.wifi));
+  document.getElementById("f-tailscaleRemoteAdb").onchange = (e) => {
+    draft.tailscaleRemoteAdb = e.target.checked;
+    patchSettings({ tailscaleRemoteAdb: draft.tailscaleRemoteAdb });
+  };
+
+  function renderTailscalePower(ts) {
+    if (!ts) return;
+    const portalEl = document.getElementById("netTsWebPortal");
+    if (portalEl) {
+      portalEl.innerHTML = "";
+      if (ts.tailnetWebUrl) {
+        const a = document.createElement("a");
+        a.href = ts.tailnetWebUrl;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.style.color = "var(--accent)";
+        a.textContent = "Tailnet Web UI: " + ts.tailnetWebUrl;
+        portalEl.appendChild(a);
+        if (ts.forwardProxyAddr) {
+          const sp = document.createElement("span");
+          sp.textContent = " · Proxy: " + ts.forwardProxyAddr;
+          portalEl.appendChild(sp);
+        }
+      }
+    }
+    const sel = document.getElementById("netTsExitSelect");
+    if (sel) {
+      sel.innerHTML = '<option value="">Off (Direct Internet)</option>';
+      (ts.exitNodes || []).forEach(n => {
+        const opt = document.createElement("option");
+        opt.value = n.id;
+        opt.textContent = n.hostName + (n.online ? "" : " (offline)") + (n.active ? " · Active" : "");
+        if (n.active || (ts.activeExitNodeId && ts.activeExitNodeId === n.id)) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    }
+    const adbChk = document.getElementById("chkNetTsAdb");
+    const adbMeta = document.getElementById("netTsAdbMeta");
+    if (adbChk) adbChk.checked = Boolean(ts.remoteAdbEnabled);
+    if (adbMeta) adbMeta.textContent = ts.remoteAdbEnabled && ts.remoteAdbAddress ? ("adb connect " + ts.remoteAdbAddress) : "Off";
+
+    const svcBox = document.getElementById("netTsServicesBox");
+    if (svcBox) {
+      svcBox.innerHTML = "";
+      const svcs = ts.discoveredServices || [];
+      if (svcs.length) {
+        const lbl = document.createElement("label");
+        lbl.className = "lbl";
+        lbl.textContent = "Discovered Tailnet Services";
+        svcBox.appendChild(lbl);
+        svcs.forEach(s => {
+          const row = document.createElement("div");
+          row.className = "list-item";
+          const l = document.createElement("div");
+          const t = document.createElement("div");
+          t.className = "list-title";
+          t.textContent = s.name + " · " + s.hostName;
+          const m = document.createElement("div");
+          m.className = "list-meta";
+          m.textContent = s.url + (s.version ? (" (" + s.version + ")") : "");
+          l.appendChild(t);
+          l.appendChild(m);
+          row.appendChild(l);
+          if (s.kind === "ollama" || s.kind === "openai") {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "small primary";
+            b.textContent = "Use LLM";
+            b.onclick = () => patchSettings({ assistantBaseUrl: s.url });
+            row.appendChild(b);
+          }
+          svcBox.appendChild(row);
+        });
+      }
+    }
+
+    const peersBox = document.getElementById("netTsPeersBox");
+    if (peersBox) {
+      peersBox.innerHTML = "";
+      const peers = ts.tvPeers || [];
+      if (peers.length) {
+        const lbl = document.createElement("label");
+        lbl.className = "lbl";
+        lbl.textContent = "Multi-Room Xtream TVs";
+        peersBox.appendChild(lbl);
+        peers.forEach(p => {
+          const row = document.createElement("div");
+          row.className = "list-item";
+          const l = document.createElement("div");
+          const t = document.createElement("div");
+          t.className = "list-title";
+          t.textContent = p.hostName + (p.online ? "" : " (offline)");
+          const m = document.createElement("div");
+          m.className = "list-meta";
+          m.textContent = p.ip || p.dnsName;
+          l.appendChild(t);
+          l.appendChild(m);
+          const ctrls = document.createElement("div");
+          ctrls.style.display = "flex";
+          ctrls.style.gap = "4px";
+          [["⏯", "pause"], ["■", "stop"], ["⏾", "sleep"]].forEach(([sym, act]) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "small";
+            b.textContent = sym;
+            b.onclick = async () => {
+              const r = await fetch("/api/tailscale/peers/control", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ peer: p.hostName, action: act })
+              });
+              const d = await r.json();
+              showRootMsg("netTsPowerMsg", d.message || d.error || "Done", r.ok);
+            };
+            ctrls.appendChild(b);
+          });
+          row.appendChild(l);
+          row.appendChild(ctrls);
+          peersBox.appendChild(row);
+        });
+      }
+    }
+
+    const dropBox = document.getElementById("netTsTaildropBox");
+    if (dropBox) {
+      dropBox.innerHTML = "";
+      const files = ts.waitingTaildropFiles || [];
+      if (!files.length) {
+        dropBox.innerHTML = '<div class="list-meta">No files waiting.</div>';
+      } else {
+        files.forEach(f => {
+          const row = document.createElement("div");
+          row.className = "list-item";
+          const l = document.createElement("div");
+          const t = document.createElement("div");
+          t.className = "list-title";
+          t.textContent = f.name;
+          const m = document.createElement("div");
+          m.className = "list-meta";
+          m.textContent = Math.round((f.sizeBytes || 0) / 1024) + " KB";
+          l.appendChild(t);
+          l.appendChild(m);
+          const ctrls = document.createElement("div");
+          ctrls.style.display = "flex";
+          ctrls.style.gap = "4px";
+          const saveBtn = document.createElement("button");
+          saveBtn.type = "button";
+          saveBtn.className = "small primary";
+          const lower = (f.name || "").toLowerCase();
+          saveBtn.textContent = lower.endsWith(".apk") ? "Install" : (lower.endsWith(".json") ? "Apply" : "Save");
+          saveBtn.onclick = async () => {
+            const r = await fetch("/api/tailscale/taildrop/receive", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: f.name, autoApply: lower.endsWith(".json"), installApk: lower.endsWith(".apk") })
+            });
+            const d = await r.json();
+            if (d.tailscale) renderTailscalePower(d.tailscale);
+            showRootMsg("netTsPowerMsg", d.message || d.error || "Done", r.ok);
+          };
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "small danger";
+          delBtn.textContent = "×";
+          delBtn.onclick = async () => {
+            const r = await fetch("/api/tailscale/taildrop/delete", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: f.name })
+            });
+            const d = await r.json();
+            if (d.tailscale) renderTailscalePower(d.tailscale);
+          };
+          ctrls.appendChild(saveBtn);
+          ctrls.appendChild(delBtn);
+          row.appendChild(l);
+          row.appendChild(ctrls);
+          dropBox.appendChild(row);
+        });
+      }
+    }
+  }
+
+  async function refreshTailscalePower() {
+    try {
+      const res = await fetch("/api/tailscale/status");
+      if (!res.ok) return;
+      const d = await res.json();
+      if (d.tailscale) {
+        appState.tailscale = d.tailscale;
+        renderTailscalePower(d.tailscale);
+      }
+    } catch (_) {}
+  }
+
+  document.getElementById("btnTsScanServices").onclick = async () => {
+    showRootMsg("netTsPowerMsg", "Scanning tailnet services…", true);
+    const r = await fetch("/api/tailscale/discover", { method: "POST" });
+    const d = await r.json();
+    if (d.tailscale) renderTailscalePower(d.tailscale);
+    showRootMsg("netTsPowerMsg", "Found " + (d.count || 0) + " service(s)", r.ok);
+  };
+  document.getElementById("btnTsApplyExit").onclick = async () => {
+    const val = document.getElementById("netTsExitSelect").value;
+    const r = await fetch("/api/tailscale/exit-node", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ exitNode: val })
+    });
+    const d = await r.json();
+    if (d.tailscale) renderTailscalePower(d.tailscale);
+    showRootMsg("netTsPowerMsg", d.message || d.error || "Done", r.ok);
+  };
+  document.getElementById("chkNetTsAdb").onchange = async (e) => {
+    const r = await fetch("/api/tailscale/remote-adb", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: e.target.checked })
+    });
+    const d = await r.json();
+    if (d.tailscale) renderTailscalePower(d.tailscale);
+    showRootMsg("netTsPowerMsg", d.message || d.error || "Done", r.ok);
+  };
+  document.getElementById("btnTsRefreshDrop").onclick = refreshTailscalePower;
 
   document.getElementById("btnRefreshScreen").onclick = refreshTvScreen;
   document.getElementById("chkAutoScreen").onchange = (e) => {

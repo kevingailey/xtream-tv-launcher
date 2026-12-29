@@ -75,7 +75,9 @@ enum class SettingKey(
     REMAP_APP3_ACTION("remapApp3Action", "App 3 (Disney+) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
     REMAP_APP4_ACTION("remapApp4Action", "App 4 (Hulu) Action", "Root Power Tools", SettingInputType.SINGLE_SELECT),
     ASSISTANT_CUSTOM_PROMPT("assistantCustomPrompt", "Assistant Custom Instructions", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
-    TRIM_AMAZON_APPS_ON_BOOT("trimAmazonAppsOnBoot", "Trim Idle Amazon Apps on Boot", "Root Power Tools", SettingInputType.TOGGLE)
+    TRIM_AMAZON_APPS_ON_BOOT("trimAmazonAppsOnBoot", "Trim Idle Amazon Apps on Boot", "Root Power Tools", SettingInputType.TOGGLE),
+    TAILSCALE_REMOTE_ADB("tailscaleRemoteAdb", "Remote ADB over Tailscale (:5555)", "Tailscale, Rows & Launcher", SettingInputType.TOGGLE),
+    TAILSCALE_EXIT_NODE("tailscaleExitNode", "Tailscale Exit Node", "Tailscale, Rows & Launcher", SettingInputType.TEXT)
 }
 
 @Serializable
@@ -131,7 +133,9 @@ data class SettingsPatch(
     val remapApp3Action: RemapButtonAction? = null,
     val remapApp4Action: RemapButtonAction? = null,
     val assistantCustomPrompt: String? = null,
-    val trimAmazonAppsOnBoot: Boolean? = null
+    val trimAmazonAppsOnBoot: Boolean? = null,
+    val tailscaleRemoteAdb: Boolean? = null,
+    val tailscaleExitNode: String? = null
 )
 
 object SettingsSchema {
@@ -246,6 +250,8 @@ object SettingsSchema {
         put(SettingKey.REMAP_APP4_ACTION.jsonKey, settings.remapApp4Action.name)
         put(SettingKey.ASSISTANT_CUSTOM_PROMPT.jsonKey, settings.assistantCustomPrompt)
         put(SettingKey.TRIM_AMAZON_APPS_ON_BOOT.jsonKey, settings.trimAmazonAppsOnBoot)
+        put(SettingKey.TAILSCALE_REMOTE_ADB.jsonKey, settings.tailscaleRemoteAdb)
+        put(SettingKey.TAILSCALE_EXIT_NODE.jsonKey, settings.tailscaleExitNode)
     }
 
     fun parsePatch(body: JsonObject): SettingsPatch {
@@ -368,6 +374,12 @@ object SettingsSchema {
         val trimAmazonAppsOnBoot = body[SettingKey.TRIM_AMAZON_APPS_ON_BOOT.jsonKey]?.let {
             requireBoolean(SettingKey.TRIM_AMAZON_APPS_ON_BOOT, it)
         }
+        val tailscaleRemoteAdb = body[SettingKey.TAILSCALE_REMOTE_ADB.jsonKey]?.let {
+            requireBoolean(SettingKey.TAILSCALE_REMOTE_ADB, it)
+        }
+        val tailscaleExitNode = body[SettingKey.TAILSCALE_EXIT_NODE.jsonKey]?.let {
+            requireString(SettingKey.TAILSCALE_EXIT_NODE, it)
+        }
 
         return SettingsPatch(
             serverUrl = serverUrl,
@@ -406,7 +418,9 @@ object SettingsSchema {
             remapApp3Action = remapApp3Action,
             remapApp4Action = remapApp4Action,
             assistantCustomPrompt = assistantCustomPrompt,
-            trimAmazonAppsOnBoot = trimAmazonAppsOnBoot
+            trimAmazonAppsOnBoot = trimAmazonAppsOnBoot,
+            tailscaleRemoteAdb = tailscaleRemoteAdb,
+            tailscaleExitNode = tailscaleExitNode
         )
     }
 
@@ -457,7 +471,9 @@ object SettingsSchema {
             remapApp3Action = patch.remapApp3Action ?: current.remapApp3Action,
             remapApp4Action = patch.remapApp4Action ?: current.remapApp4Action,
             assistantCustomPrompt = patch.assistantCustomPrompt?.trim()?.take(1000) ?: current.assistantCustomPrompt,
-            trimAmazonAppsOnBoot = patch.trimAmazonAppsOnBoot ?: current.trimAmazonAppsOnBoot
+            trimAmazonAppsOnBoot = patch.trimAmazonAppsOnBoot ?: current.trimAmazonAppsOnBoot,
+            tailscaleRemoteAdb = patch.tailscaleRemoteAdb ?: current.tailscaleRemoteAdb,
+            tailscaleExitNode = patch.tailscaleExitNode?.trim() ?: current.tailscaleExitNode
         )
     }
 
@@ -578,7 +594,9 @@ object SettingsUiManifest {
         SettingKey.REMAP_APP3_ACTION to "SettingsOverlay.kt",
         SettingKey.REMAP_APP4_ACTION to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_CUSTOM_PROMPT to "SettingsOverlay.kt",
-        SettingKey.TRIM_AMAZON_APPS_ON_BOOT to "SettingsOverlay.kt"
+        SettingKey.TRIM_AMAZON_APPS_ON_BOOT to "SettingsOverlay.kt",
+        SettingKey.TAILSCALE_REMOTE_ADB to "SettingsOverlay.kt",
+        SettingKey.TAILSCALE_EXIT_NODE to "SettingsOverlay.kt"
     )
 
     val TV_UI_SETTING_KEYS: Set<SettingKey> = TV_UI_SURFACE_BY_KEY.keys

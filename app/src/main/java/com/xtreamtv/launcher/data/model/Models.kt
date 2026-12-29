@@ -316,7 +316,9 @@ data class LauncherSettings(
     val remapApp3Action: RemapButtonAction = RemapButtonAction.NONE,
     val remapApp4Action: RemapButtonAction = RemapButtonAction.NONE,
     val assistantCustomPrompt: String = "",
-    val trimAmazonAppsOnBoot: Boolean = false
+    val trimAmazonAppsOnBoot: Boolean = false,
+    val tailscaleRemoteAdb: Boolean = false,
+    val tailscaleExitNode: String = ""
 )
 
 data class TvAppInfo(
@@ -367,11 +369,55 @@ data class DiscoveredTailscaleServer(
     val version: String? = null
 )
 
+data class TailscaleExitNode(
+    val id: String,
+    val hostName: String,
+    val dnsName: String = "",
+    val ip: String = "",
+    val os: String = "",
+    val online: Boolean = false,
+    val active: Boolean = false
+)
+
+data class TailscaleServicePeer(
+    val kind: String,
+    val name: String,
+    val url: String,
+    val hostName: String,
+    val dnsName: String = "",
+    val version: String? = null
+)
+
+data class TailscaleTvPeer(
+    val id: String,
+    val hostName: String,
+    val dnsName: String = "",
+    val ip: String = "",
+    val online: Boolean = false,
+    val webUrl: String = ""
+)
+
+data class TaildropWaitingFile(
+    val name: String,
+    val sizeBytes: Long = 0L
+)
+
 data class EmbeddedTailscaleState(
     val status: EmbeddedTailscaleStatus = EmbeddedTailscaleStatus.STOPPED,
     val authUrl: String = "",
     val selfIp: String = "",
+    val selfDnsName: String = "",
     val tailnetName: String = "",
+    val tailnetWebUrl: String = "",
+    val forwardProxyAddr: String = "",
+    val remoteAdbEnabled: Boolean = false,
+    val remoteAdbAddress: String = "",
+    val exitNodes: List<TailscaleExitNode> = emptyList(),
+    val activeExitNodeId: String = "",
+    val discoveredServices: List<TailscaleServicePeer> = emptyList(),
+    val tvPeers: List<TailscaleTvPeer> = emptyList(),
+    val waitingTaildropFiles: List<TaildropWaitingFile> = emptyList(),
+    val isScanningServices: Boolean = false,
     val errorMessage: String? = null,
     val discoveredPeers: List<DiscoveredTailscaleServer> = emptyList(),
     val isScanningPeers: Boolean = false,

@@ -246,6 +246,19 @@ type Bridge struct {
 	proxyServer *http.Server
 	proxyAddr   string
 	upstreamUrl string
+
+	forwardMu     sync.Mutex
+	forwardServer *http.Server
+	forwardAddr   string
+
+	serveMu         sync.Mutex
+	webHttpListener net.Listener
+	webTlsListener  net.Listener
+	webHttpServer   *http.Server
+	webTlsServer    *http.Server
+	tailnetWebUrl   string
+	adbListener     net.Listener
+	adbAddress      string
 }
 
 // NewBridge constructs a new embedded Tailscale Bridge instance.
@@ -381,9 +394,12 @@ func (b *Bridge) Logout() error {
 	return logoutErr
 }
 
-// Stop shuts down the embedded tsnet server and loopback proxy.
+// Stop shuts down the embedded tsnet server and all proxies/listeners.
 func (b *Bridge) Stop() {
 	b.closeProxy()
+	b.StopForwardProxy()
+	b.StopWebPortalForward()
+	b.stopRemoteAdb()
 
 	b.mu.Lock()
 	cancel := b.cancel

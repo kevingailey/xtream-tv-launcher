@@ -53,6 +53,9 @@ fun TailscaleOverlay(
     onLoginWithAuthKey: (String) -> Unit,
     onDisconnect: () -> Unit,
     onLogout: () -> Unit,
+    onScanServices: () -> Unit = {},
+    onToggleRemoteAdb: (Boolean) -> Unit = {},
+    onRefreshTaildrop: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val ts = state.embeddedTailscaleState
@@ -133,10 +136,33 @@ fun TailscaleOverlay(
                     Spacer(Modifier.height(6.dp))
                     Text(ts.errorMessage, color = TvColors.ErrorRed, fontSize = 12.sp)
                 }
+                if (ts.status == EmbeddedTailscaleStatus.RUNNING) {
+                    Spacer(Modifier.height(8.dp))
+                    if (ts.tailnetWebUrl.isNotBlank()) {
+                        Text("Web Portal: ${ts.tailnetWebUrl}", color = TvColors.HuluGreen, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                    if (ts.remoteAdbEnabled && ts.remoteAdbAddress.isNotBlank()) {
+                        Text("Remote ADB: adb connect ${ts.remoteAdbAddress}", color = TvColors.TextSecondary, fontSize = 12.sp)
+                    }
+                    val extras = buildList {
+                        if (ts.activeExitNodeId.isNotBlank()) add("Exit node active")
+                        if (ts.tvPeers.isNotEmpty()) add("${ts.tvPeers.size} other TV(s)")
+                        if (ts.discoveredServices.isNotEmpty()) add("${ts.discoveredServices.size} service(s)")
+                        if (ts.waitingTaildropFiles.isNotEmpty()) add("${ts.waitingTaildropFiles.size} Taildrop file(s)")
+                    }
+                    if (extras.isNotEmpty()) {
+                        Text(extras.joinToString(" · "), color = TvColors.TextMuted, fontSize = 12.sp)
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (ts.status) {
                         EmbeddedTailscaleStatus.RUNNING -> {
+                            TsBtn("Scan Services", onClick = onScanServices)
+                            TsBtn(if (ts.remoteAdbEnabled) "Disable Remote ADB" else "Enable Remote ADB") {
+                                onToggleRemoteAdb(!ts.remoteAdbEnabled)
+                            }
+                            TsBtn("Refresh Taildrop", onClick = onRefreshTaildrop)
                             TsBtn("Disconnect", onClick = onDisconnect)
                             TsBtn("Sign Out", onClick = onLogout)
                         }
