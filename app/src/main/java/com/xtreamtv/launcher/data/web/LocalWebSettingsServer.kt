@@ -7,6 +7,7 @@ import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
+import com.xtreamtv.launcher.data.harness.GameStatsSummary
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import java.util.Base64
@@ -184,6 +185,7 @@ class LocalWebSettingsServer(
         Result.failure(UnsupportedOperationException("Taildrop unavailable"))
     },
     private val onFindLiveSports: suspend (league: String, team: String, liveOnly: Boolean) -> List<SportsMatchSuggestion> = { _, _, _ -> emptyList() },
+    private val onGetGameStats: suspend (query: String, league: String, eventId: String) -> GameStatsSummary? = { _, _, _ -> null },
     private val onSportsUpdatedAtMs: () -> Long = { 0L },
     private val onRefreshLiveSports: suspend () -> Int = { 0 },
     private val onGetRecentCaptions: (seconds: Int) -> Pair<Boolean, String> = { false to "" },
@@ -1142,6 +1144,79 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", body, headOnly = isHead)
                     }
 
+                    routeMethod == "GET" && path == "/api/harness/sports/stats" -> {
+                        val params = parseQueryParams(request.path)
+                        val eventId = params["eventId"].orEmpty().ifBlank { params["event_id"].orEmpty() }
+                        val league = params["league"].orEmpty()
+                        val team = params["team"].orEmpty().ifBlank { params["query"].orEmpty() }
+                        val summary = onGetGameStats(team, league, eventId)
+                        if (summary == null) {
+                            writeError(output, 404, "Not Found", "No active or matching sports game found")
+                        } else {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("eventId", summary.eventId)
+                                put("league", summary.league)
+                                put("state", summary.state)
+                                put("status", summary.statusDetail)
+                                put("awayTeam", summary.awayTeam)
+                                put("awayAbbrev", summary.awayAbbrev)
+                                put("awayScore", summary.awayScore)
+                                put("homeTeam", summary.homeTeam)
+                                put("homeAbbrev", summary.homeAbbrev)
+                                put("homeScore", summary.homeScore)
+                                put("situation", summary.situationText)
+                                put("awayLinescores", buildJsonArray { summary.awayLinescores.forEach { add(JsonPrimitive(it)) } })
+                                put("homeLinescores", buildJsonArray { summary.homeLinescores.forEach { add(JsonPrimitive(it)) } })
+                                if (summary.awayWinPct != null && summary.homeWinPct != null) {
+                                    put("winProbability", buildJsonObject {
+                                        put("awayPct", summary.awayWinPct)
+                                        put("homePct", summary.homeWinPct)
+                                    })
+                                }
+                                put("teamStats", buildJsonArray {
+                                    summary.teamStats.forEach { ts ->
+                                        add(buildJsonObject {
+                                            put("label", ts.label)
+                                            put("away", ts.awayValue)
+                                            put("home", ts.homeValue)
+                                        })
+                                    }
+                                })
+                                put("leaders", buildJsonArray {
+                                    summary.leaders.forEach { l ->
+                                        add(buildJsonObject {
+                                            put("team", l.teamAbbrev)
+                                            put("category", l.category)
+                                            put("player", l.playerName)
+                                            put("value", l.displayValue)
+                                        })
+                                    }
+                                })
+                                put("topPlayers", buildJsonArray {
+                                    summary.topPlayers.forEach { p ->
+                                        add(buildJsonObject {
+                                            put("team", p.teamAbbrev)
+                                            put("player", p.playerName)
+                                            put("line", p.summaryLine)
+                                        })
+                                    }
+                                })
+                                put("recentPlays", buildJsonArray {
+                                    summary.recentPlays.forEach { play ->
+                                        add(buildJsonObject {
+                                            put("clock", play.clock)
+                                            put("period", play.period)
+                                            put("text", play.text)
+                                        })
+                                    }
+                                })
+                                put("fetchedAtMs", summary.fetchedAtMs)
+                            }.toString()
+                            writeJson(output, 200, "OK", body, headOnly = isHead)
+                        }
+                    }
+
                     request.method == "POST" && path == "/api/harness/sports/refresh" -> {
                         val count = onRefreshLiveSports()
                         val body = buildJsonObject {
@@ -1238,6 +1313,7 @@ class LocalWebSettingsServer(
                                     "search_vod",
                                     "play_vod",
                                     "find_live_sports",
+                                    "get_game_stats",
                                     "what_did_they_say"
                                 ).forEach { add(JsonPrimitive(it)) }
                             })
@@ -1246,6 +1322,8 @@ class LocalWebSettingsServer(
                                     "GET /api/harness/manifest",
                                     "POST /api/assistant/ask",
                                     "GET /api/harness/sports",
+                                    "GET /api/harness/sports/stats",
+                                    "POST /api/harness/sports/refresh",
                                     "GET /api/harness/captions",
                                     "GET /api/harness/sleep-timer",
                                     "POST /api/harness/sleep-timer",

@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.harness
 
+import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -9,12 +10,19 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+data class MatchedPlayingGame(
+    val game: LiveSportsGame,
+    val matchSource: String
+)
 
 data class ChannelSportsBadge(
     val game: LiveSportsGame,
     val scoreText: String,
     val badgeText: String,
-    val isLive: Boolean
+    val isLive: Boolean,
+    val matchSource: String = "EPG"
 )
 
 data class SportsBoardSnapshot(
@@ -42,6 +50,12 @@ object SportsEpgEnricher {
     private val sportsHintKeywords = listOf(
         "nba", "nfl", "mlb", "nhl", "football", "basketball", "baseball",
         "hockey", "soccer", "game", "vs", "at ", "live:"
+    )
+
+    private val transcriptNoiseWords = setOf(
+        "at", "vs", "new", "los", "san", "las", "st.", "st", "city", "bay",
+        "state", "united", "north", "south", "east", "west", "golden",
+        "blue", "red", "white", "black", "the", "and"
     )
 
     fun formatScoreText(game: LiveSportsGame): String {
@@ -95,12 +109,14 @@ object SportsEpgEnricher {
                     append(game.statusDetail)
                 }
             }
-            val badge = ChannelSportsBadge(
+            val epgBadge = ChannelSportsBadge(
                 game = game,
                 scoreText = scoreText,
                 badgeText = badgeText,
-                isLive = isLive
+                isLive = isLive,
+                matchSource = "EPG"
             )
+            val broadcastBadge = epgBadge.copy(matchSource = "Broadcast")
 
             val homeLower = game.homeTeam.trim().lowercase().takeIf { it.length >= 4 }
             val awayLower = game.awayTeam.trim().lowercase().takeIf { it.length >= 4 }
@@ -119,7 +135,7 @@ object SportsEpgEnricher {
                 val epgHasTeam = (homeLower != null && (progTitle.contains(homeLower) || progDesc.contains(homeLower))) ||
                     (awayLower != null && (progTitle.contains(awayLower) || progDesc.contains(awayLower)))
                 if (epgHasTeam) {
-                    result[ch.streamId] = badge
+                    result[ch.streamId] = epgBadge
                     continue
                 }
 
@@ -128,7 +144,7 @@ object SportsEpgEnricher {
                     gameBroadcastsUpper.any { it.contains(net.uppercase()) } && chNameUpper.contains(net.uppercase())
                 }
                 if (matchesDedicated && isLive) {
-                    result[ch.streamId] = badge
+                    result[ch.streamId] = broadcastBadge
                     continue
                 }
 
@@ -139,11 +155,163 @@ object SportsEpgEnricher {
                 }
                 val epgLooksSports = progTitle.isBlank() || sportsHintKeywords.any { progTitle.contains(it) }
                 if (matchesGeneral && isLive && epgLooksSports) {
-                    result[ch.streamId] = badge
+                    result[ch.streamId] = broadcastBadge
                 }
             }
         }
         return result
+    }
+
+    fun resolvePlayingGame(
+        target: FullscreenPlaybackTarget,
+        games: List<LiveSportsGame>,
+        sportsByChannelId: Map<String, ChannelSportsBadge>,
+        recentCaptions: String = ""
+    ): MatchedPlayingGame? {
+        if (target is FullscreenPlaybackTarget.Movie || target is FullscreenPlaybackTarget.Episode) {
+            return null
+        }
+
+        // Tier 1: Live channel EPG / Broadcast badge, then post-game EPG match
+        if (target is FullscreenPlaybackTarget.Live) {
+            sportsByChannelId[target.channel.streamId]?.let { badge ->
+                return MatchedPlayingGame(badge.game, badge.matchSource)
+            }
+            val title = target.channel.currentProgram?.title.orEmpty()
+            val desc = target.channel.currentProgram?.description.orEmpty()
+            matchTextToGame(
+                text = "$title $desc",
+                games = games.filter { it.state == "post" },
+                prioritizeState = false
+            )?.let { return MatchedPlayingGame(it, "EPG") }
+        }
+
+        // Tier 2: Catch-Up program title/description match, then channel badge fallback
+        if (target is FullscreenPlaybackTarget.CatchUp) {
+            val text = "${target.program.title} ${target.program.description}"
+            matchTextToGame(
+                text = text,
+                games = games,
+                prioritizeState = true
+            )?.let { return MatchedPlayingGame(it, "Catch-Up") }
+
+            sportsByChannelId[target.channel.streamId]?.let { badge ->
+                return MatchedPlayingGame(badge.game, badge.matchSource)
+            }
+        }
+
+        // Tier 3: AI CC transcript fallback (high-confidence only)
+        if (recentCaptions.isNotBlank() && games.isNotEmpty()) {
+            matchCaptionsToGame(recentCaptions, games)?.let { game ->
+                return MatchedPlayingGame(game, "AI CC")
+            }
+        }
+
+        return null
+    }
+
+    private fun matchTextToGame(
+        text: String,
+        games: List<LiveSportsGame>,
+        prioritizeState: Boolean
+    ): LiveSportsGame? {
+        val lower = text.trim().lowercase()
+        if (lower.isBlank() || games.isEmpty()) return null
+        val ordered = if (prioritizeState) {
+            games.sortedBy {
+                when (it.state) {
+                    "in" -> 0
+                    "post" -> 1
+                    else -> 2
+                }
+            }
+        } else {
+            games
+        }
+        return ordered.firstOrNull { game ->
+            val homeLower = game.homeTeam.trim().lowercase().takeIf { it.length >= 4 }
+            val awayLower = game.awayTeam.trim().lowercase().takeIf { it.length >= 4 }
+            (homeLower != null && lower.contains(homeLower)) ||
+                (awayLower != null && lower.contains(awayLower))
+        }
+    }
+
+    private fun matchCaptionsToGame(
+        recentCaptions: String,
+        games: List<LiveSportsGame>
+    ): LiveSportsGame? {
+        val lower = recentCaptions.lowercase()
+        val candidates = games
+            .filter { it.state == "in" || it.state == "post" }
+            .sortedBy { if (it.state == "in") 0 else 1 }
+
+        var bestGame: LiveSportsGame? = null
+        var bestScore = 0
+
+        for (game in candidates) {
+            val homeTokens = teamSearchTokens(game.homeTeam, game.name)
+            val awayTokens = teamSearchTokens(game.awayTeam, game.name)
+
+            val homeHits = homeTokens.sumOf { countWordOccurrences(lower, it) }
+            val awayHits = awayTokens.sumOf { countWordOccurrences(lower, it) }
+
+            val homeMascot = game.homeTeam.trim().lowercase().takeIf { it.length >= 5 }
+            val awayMascot = game.awayTeam.trim().lowercase().takeIf { it.length >= 5 }
+            val homeMascotCount = homeMascot?.let { countWordOccurrences(lower, it) } ?: 0
+            val awayMascotCount = awayMascot?.let { countWordOccurrences(lower, it) } ?: 0
+
+            val bothTeamsHit = homeHits >= 1 && awayHits >= 1
+            val strongSingleMascot = homeMascotCount >= 2 || awayMascotCount >= 2
+
+            if (bothTeamsHit || strongSingleMascot) {
+                val score = (if (bothTeamsHit) 10 else 0) +
+                    homeHits + awayHits +
+                    (if (game.state == "in") 2 else 0)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestGame = game
+                }
+            }
+        }
+        return bestGame
+    }
+
+    private fun teamSearchTokens(shortTeam: String, fullMatchup: String): Set<String> {
+        val tokens = LinkedHashSet<String>()
+        val cleanShort = shortTeam.trim().lowercase()
+        if (cleanShort.length >= 4 && cleanShort !in transcriptNoiseWords) {
+            tokens.add(cleanShort)
+        }
+        val words = fullMatchup
+            .lowercase()
+            .replace(Regex("[^a-z0-9\\s.]"), " ")
+            .split(Regex("\\s+"))
+        for (w in words) {
+            if (w.length >= 5 && w !in transcriptNoiseWords) {
+                // Only add words from the team's own name fragment when clearly matching
+                if (cleanShort.contains(w) || w.contains(cleanShort)) {
+                    tokens.add(w)
+                }
+            }
+        }
+        // Also pull city token immediately associated with each side of "Away at Home"
+        val sides = fullMatchup.split(Regex("\\s+(?:at|vs\\.?)\\s+", RegexOption.IGNORE_CASE))
+        for (side in sides) {
+            if (cleanShort.isNotBlank() && side.lowercase().contains(cleanShort)) {
+                side.lowercase()
+                    .replace(Regex("[^a-z0-9\\s]"), " ")
+                    .split(Regex("\\s+"))
+                    .filter { it.length >= 5 && it !in transcriptNoiseWords }
+                    .forEach { tokens.add(it) }
+            }
+        }
+        return tokens
+    }
+
+    private fun countWordOccurrences(haystack: String, token: String): Int {
+        if (token.isBlank()) return 0
+        val regex = Regex("\\b${Regex.escape(token)}\\b")
+        return regex.findAll(haystack).count()
     }
 }
 
@@ -155,8 +323,37 @@ class LiveSportsRepository(
     private val json = Json { ignoreUnknownKeys = true }
     private val _snapshot = MutableStateFlow(loadPersistedSnapshot())
     val snapshot: StateFlow<SportsBoardSnapshot> = _snapshot.asStateFlow()
+    private val summaryCache = ConcurrentHashMap<String, GameStatsSummary>()
 
     fun hasLiveGames(): Boolean = _snapshot.value.games.any { it.state == "in" }
+
+    fun getCachedGameStats(eventId: String): GameStatsSummary? {
+        val hit = summaryCache[eventId] ?: return null
+        val age = nowMsProvider() - hit.fetchedAtMs
+        return if (age in 0 until SUMMARY_TTL_MS) hit else null
+    }
+
+    suspend fun getGameStatsSummary(game: LiveSportsGame, force: Boolean = false): GameStatsSummary? {
+        if (force) {
+            summaryCache.remove(game.id)
+        } else {
+            getCachedGameStats(game.id)?.let { return it }
+        }
+        val fetched = client.fetchGameSummary(
+            league = game.league,
+            eventId = game.id,
+            fallbackGame = game,
+            force = force
+        )
+        if (fetched != null) {
+            if (summaryCache.size >= MAX_SUMMARY_ENTRIES) {
+                val oldestKey = summaryCache.entries.minByOrNull { it.value.fetchedAtMs }?.key
+                if (oldestKey != null) summaryCache.remove(oldestKey)
+            }
+            summaryCache[game.id] = fetched
+        }
+        return fetched
+    }
 
     suspend fun refreshDefaultLeagues(force: Boolean = false): SportsBoardSnapshot {
         val current = _snapshot.value
@@ -206,6 +403,8 @@ class LiveSportsRepository(
                 game.shortName.lowercase().contains(q) ||
                 game.homeTeam.lowercase().contains(q) ||
                 game.awayTeam.lowercase().contains(q) ||
+                game.homeAbbrev.equals(q, ignoreCase = true) ||
+                game.awayAbbrev.equals(q, ignoreCase = true) ||
                 game.league.equals(q, ignoreCase = true)
             matchesLeague && matchesLive && matchesTeam
         }
@@ -237,6 +436,8 @@ class LiveSportsRepository(
 
     companion object {
         const val FRESH_TTL_MS: Long = 45_000L
+        const val SUMMARY_TTL_MS: Long = 25_000L
+        const val MAX_SUMMARY_ENTRIES: Int = 16
         const val MAX_PERSIST_AGE_MS: Long = 2 * 60 * 60_000L
     }
 }

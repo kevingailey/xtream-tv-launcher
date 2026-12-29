@@ -2,6 +2,7 @@ package com.xtreamtv.launcher.data.assistant
 
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
+import com.xtreamtv.launcher.data.harness.GameStatsSummary
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.LiveChannel
@@ -53,6 +54,7 @@ class AssistantHarness(
     private val continueWatchingProvider: () -> List<WatchHistoryItem> = { emptyList() },
     private val onPlayVod: ((kind: String, idOrQuery: String, resumeLatest: Boolean) -> Result<String>)? = null,
     private val onFindLiveSports: (suspend (league: String, team: String, liveOnly: Boolean) -> List<SportsMatchSuggestion>)? = null,
+    private val onGetGameStats: (suspend (query: String, league: String, eventId: String) -> GameStatsSummary?)? = null,
     private val onGetRecentCaptions: ((seconds: Int) -> Pair<Boolean, String>)? = null,
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
@@ -837,6 +839,29 @@ class AssistantHarness(
                 }.toString() to null
             }
 
+            "get_game_stats" -> {
+                val query = args.str("query")
+                val league = args.str("league")
+                val eventId = args.str("event_id")
+                val handler = onGetGameStats
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Game stats lookup unavailable")
+                    }.toString() to null
+                } else {
+                    val summary = handler.invoke(query, league, eventId)
+                    if (summary == null) {
+                        buildJsonObject {
+                            put("ok", false)
+                            put("error", "No active or matching sports game found.")
+                        }.toString() to null
+                    } else {
+                        gameStatsSummaryToJsonObject(summary).toString() to null
+                    }
+                }
+            }
+
             else -> buildJsonObject {
                 put("ok", false)
                 put("error", "Unknown tool '${call.name}'")
@@ -889,7 +914,7 @@ class AssistantHarness(
             $appsLine
             $shortcutsLine
             $peersLine
-            Use the provided tools to change channels, jump back to the previous channel, check/toggle favorites, search the live TV guide or live sports scoreboards (and match to channels or apps), search/resume movies and series, control playback/volume, restart live shows via Catch-Up, set a sleep timer, set/list/cancel show reminders, toggle or recall recent AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, open specific app deep links, or control other TVs on the tailnet.
+            Use the provided tools to change channels, jump back to the previous channel, check/toggle favorites, search the live TV guide or live sports scoreboards (and pull detailed box score stats for the current or requested game), search/resume movies and series, control playback/volume, restart live shows via Catch-Up, set a sleep timer, set/list/cancel show reminders, toggle or recall recent AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, open specific app deep links, or control other TVs on the tailnet.
             Keep replies short (1-2 sentences) so they read and speak naturally on a TV.$customLine
         """.trimIndent()
     }
@@ -1132,6 +1157,77 @@ class AssistantHarness(
             },
             required = emptyList()
         ))
+        add(toolDef(
+            name = "get_game_stats",
+            description = "Get live box score, period linescores, team stats, top player leaders, win probability, and recent plays for the currently playing sports game (omit arguments for the current TV stream) or a specified team/game.",
+            properties = buildJsonObject {
+                put("query", propString("Optional team or matchup keyword; omit for the currently playing game"))
+                put("league", propString("Optional league (nfl, nba, mlb, nhl, ncaaf, ncaab, mls, epl)"))
+                put("event_id", propString("Optional ESPN event ID"))
+            },
+            required = emptyList()
+        ))
+    }
+
+    private fun gameStatsSummaryToJsonObject(s: GameStatsSummary): JsonObject = buildJsonObject {
+        put("ok", true)
+        put("eventId", s.eventId)
+        put("league", s.league)
+        put("state", s.state)
+        put("status", s.statusDetail)
+        put("awayTeam", s.awayTeam)
+        put("awayAbbrev", s.awayAbbrev)
+        put("awayScore", s.awayScore)
+        put("homeTeam", s.homeTeam)
+        put("homeAbbrev", s.homeAbbrev)
+        put("homeScore", s.homeScore)
+        put("score", "${s.awayAbbrev.ifBlank { s.awayTeam }} ${s.awayScore} - ${s.homeScore} ${s.homeAbbrev.ifBlank { s.homeTeam }}")
+        put("situation", s.situationText)
+        put("awayLinescores", buildJsonArray { s.awayLinescores.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+        put("homeLinescores", buildJsonArray { s.homeLinescores.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+        if (s.awayWinPct != null && s.homeWinPct != null) {
+            put("winProbability", buildJsonObject {
+                put("awayPct", s.awayWinPct)
+                put("homePct", s.homeWinPct)
+            })
+        }
+        put("teamStats", buildJsonArray {
+            s.teamStats.forEach { ts ->
+                add(buildJsonObject {
+                    put("label", ts.label)
+                    put("away", ts.awayValue)
+                    put("home", ts.homeValue)
+                })
+            }
+        })
+        put("leaders", buildJsonArray {
+            s.leaders.forEach { l ->
+                add(buildJsonObject {
+                    put("team", l.teamAbbrev)
+                    put("category", l.category)
+                    put("player", l.playerName)
+                    put("value", l.displayValue)
+                })
+            }
+        })
+        put("topPlayers", buildJsonArray {
+            s.topPlayers.forEach { p ->
+                add(buildJsonObject {
+                    put("team", p.teamAbbrev)
+                    put("player", p.playerName)
+                    put("line", p.summaryLine)
+                })
+            }
+        })
+        put("recentPlays", buildJsonArray {
+            s.recentPlays.forEach { play ->
+                add(buildJsonObject {
+                    put("clock", play.clock)
+                    put("period", play.period)
+                    put("text", play.text)
+                })
+            }
+        })
     }
 
     private fun toolDef(

@@ -9,17 +9,20 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,9 +83,16 @@ import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionAudioTapProcessor
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.captions.CaptionTimelineCache
+import com.xtreamtv.launcher.data.captions.CaptionTranscriptBuffer
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import java.util.concurrent.atomic.AtomicLong
 import com.xtreamtv.launcher.data.captions.OnDeviceCaptionEngine
+import com.xtreamtv.launcher.data.harness.ChannelSportsBadge
+import com.xtreamtv.launcher.data.harness.GameStatsSummary
+import com.xtreamtv.launcher.data.harness.LiveSportsGame
+import com.xtreamtv.launcher.data.harness.MatchedPlayingGame
+import com.xtreamtv.launcher.data.harness.SportsEpgEnricher
+import com.xtreamtv.launcher.data.harness.SportsStatLeader
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.BufferProfile
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
@@ -103,6 +113,11 @@ fun FullscreenPlayerOverlay(
     aiCaptionModel: AiCaptionModel = AiCaptionModel.KROKO_65M,
     aiCcEnabled: Boolean = false,
     nativeCcEnabled: Boolean = false,
+    sportsGames: List<LiveSportsGame> = emptyList(),
+    sportsByChannelId: Map<String, ChannelSportsBadge> = emptyMap(),
+    activeGameStats: GameStatsSummary? = null,
+    isLoadingGameStats: Boolean = false,
+    onLoadGameStats: (LiveSportsGame, Boolean) -> Unit = { _, _ -> },
     onSetAiCcEnabled: (Boolean) -> Unit = {},
     onSetNativeCcEnabled: (Boolean) -> Unit = {},
     onToggleBufferProfile: () -> Unit = {},
@@ -118,6 +133,7 @@ fun FullscreenPlayerOverlay(
     val lifecycleOwner = LocalLifecycleOwner.current
     val rootFocusRequester = remember { FocusRequester() }
     val firstOsdFocus = remember { FocusRequester() }
+    val statsCloseFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val modelManager = remember(context) { AiCaptionModelManager.forContext(context) }
     val modelState by remember(modelManager, aiCaptionModel) {
@@ -150,6 +166,37 @@ fun FullscreenPlayerOverlay(
     val atomicPlaybackPosMs = remember { AtomicLong(0L) }
     var replayingCachedCc by remember(target) { mutableStateOf(false) }
     var cachedCaptionLines by remember(target) { mutableStateOf<List<String>>(emptyList()) }
+    var showStatsOverlay by remember(target) { mutableStateOf(false) }
+    var captionProbeTick by remember(target) { mutableIntStateOf(0) }
+
+    val matchedGame: MatchedPlayingGame? = remember(target, sportsGames, sportsByChannelId, aiCcEnabled, captionProbeTick) {
+        val recentText = if (aiCcEnabled) CaptionTranscriptBuffer.recentText(90) else ""
+        SportsEpgEnricher.resolvePlayingGame(target, sportsGames, sportsByChannelId, recentText)
+    }
+
+    val matchedSummary: GameStatsSummary? = remember(matchedGame, activeGameStats) {
+        val mg = matchedGame?.game ?: return@remember null
+        if (activeGameStats?.eventId == mg.id) activeGameStats else null
+    }
+
+    // Periodically re-check AI CC transcript ONLY while unmatched and AI CC is active
+    LaunchedEffect(aiCcEnabled, matchedGame == null, target) {
+        val canHaveGame = target is FullscreenPlaybackTarget.Live || target is FullscreenPlaybackTarget.CatchUp
+        if (aiCcEnabled && matchedGame == null && canHaveGame) {
+            while (true) {
+                delay(5_000L)
+                captionProbeTick++
+            }
+        }
+    }
+
+    // On-demand deep stats fetch ONLY when HUD or Box Score overlay is visible
+    LaunchedEffect(showOsd, showStatsOverlay, matchedGame?.game?.id) {
+        val mg = matchedGame?.game
+        if ((showOsd || showStatsOverlay) && mg != null) {
+            onLoadGameStats(mg, false)
+        }
+    }
 
     val audioTap = remember {
         CaptionAudioTapProcessor { bytes, length, sampleRate, channelCount, isFloat ->
@@ -400,16 +447,19 @@ fun FullscreenPlayerOverlay(
         runCatching { rootFocusRequester.requestFocus() }
     }
 
-    LaunchedEffect(osdTick, showOsd) {
-        if (showOsd && errorMessage == null) {
+    LaunchedEffect(osdTick, showOsd, showStatsOverlay) {
+        if (showOsd && !showStatsOverlay && errorMessage == null) {
             delay(6_500L)
             showOsd = false
             runCatching { rootFocusRequester.requestFocus() }
         }
     }
 
-    LaunchedEffect(showOsd, target, errorMessage) {
-        if (showOsd && errorMessage == null) {
+    LaunchedEffect(showOsd, showStatsOverlay, target, errorMessage) {
+        if (showStatsOverlay) {
+            delay(100L)
+            runCatching { statsCloseFocus.requestFocus() }
+        } else if (showOsd && errorMessage == null) {
             delay(120L)
             runCatching { firstOsdFocus.requestFocus() }
         }
@@ -454,7 +504,12 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    BackHandler { onClose() }
+    BackHandler(enabled = showStatsOverlay) {
+        showStatsOverlay = false
+        osdTick++
+        runCatching { rootFocusRequester.requestFocus() }
+    }
+    BackHandler(enabled = !showStatsOverlay) { onClose() }
 
     val isSeekable = target !is FullscreenPlaybackTarget.Live
 
@@ -600,7 +655,12 @@ fun FullscreenPlayerOverlay(
             !ccNotice.isNullOrBlank() -> ccNotice
             else -> null
         }
-        val captionBottomPad = if (showOsd && errorMessage == null) 210.dp else 44.dp
+        val captionBottomPad = when {
+            showStatsOverlay -> 24.dp
+            showOsd && errorMessage == null && matchedGame != null -> 290.dp
+            showOsd && errorMessage == null -> 210.dp
+            else -> 44.dp
+        }
         val displayedAiLines = if (replayingCachedCc) cachedCaptionLines else aiCaptionLines
         if (activeOverlayBanner != null) {
             Box(
@@ -710,7 +770,7 @@ fun FullscreenPlayerOverlay(
         }
 
         AnimatedVisibility(
-            visible = showOsd && errorMessage == null,
+            visible = showOsd && !showStatsOverlay && errorMessage == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -729,6 +789,14 @@ fun FullscreenPlayerOverlay(
                         )
                         .padding(horizontal = 42.dp, vertical = 26.dp)
                 ) {
+                    if (matchedGame != null) {
+                        HudLiveGameStrip(
+                            matched = matchedGame,
+                            summary = matchedSummary,
+                            isLoading = isLoadingGameStats && matchedSummary == null
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
                     when (target) {
                         is FullscreenPlaybackTarget.Live -> {
                             val ch = target.channel
@@ -869,6 +937,12 @@ fun FullscreenPlayerOverlay(
                             }
                             osdTick++
                         }
+                        if (matchedGame != null) {
+                            PlayerPillButton("Stats", accent = true) {
+                                showStatsOverlay = true
+                                onLoadGameStats(matchedGame.game, false)
+                            }
+                        }
                         when (target) {
                             is FullscreenPlaybackTarget.Live -> {
                                 if (target.channel.hasCatchUp) {
@@ -917,6 +991,465 @@ fun FullscreenPlayerOverlay(
                 }
             }
         }
+
+        AnimatedVisibility(
+            visible = showStatsOverlay && matchedGame != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val mg = matchedGame
+            if (mg != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    GameBoxScoreOverlay(
+                        matched = mg,
+                        summary = matchedSummary,
+                        isLoading = isLoadingGameStats,
+                        closeFocusRequester = statsCloseFocus,
+                        onRefresh = { onLoadGameStats(mg.game, true) },
+                        onClose = {
+                            showStatsOverlay = false
+                            osdTick++
+                            runCatching { rootFocusRequester.requestFocus() }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun HudLiveGameStrip(
+    matched: MatchedPlayingGame,
+    summary: GameStatsSummary?,
+    isLoading: Boolean
+) {
+    val g = matched.game
+    val isLive = (summary?.state ?: g.state) == "in"
+    val awayAbbrev = (summary?.awayAbbrev?.ifBlank { g.awayAbbrev } ?: g.awayAbbrev).ifBlank { g.awayTeam }
+    val homeAbbrev = (summary?.homeAbbrev?.ifBlank { g.homeAbbrev } ?: g.homeAbbrev).ifBlank { g.homeTeam }
+    val awayScore = summary?.awayScore?.ifBlank { g.awayScore } ?: g.awayScore
+    val homeScore = summary?.homeScore?.ifBlank { g.homeScore } ?: g.homeScore
+    val status = summary?.statusDetail?.ifBlank { g.statusDetail } ?: g.statusDetail
+    val awayLs = if (!summary?.awayLinescores.isNullOrEmpty()) summary!!.awayLinescores else g.awayLinescores
+    val homeLs = if (!summary?.homeLinescores.isNullOrEmpty()) summary!!.homeLinescores else g.homeLinescores
+    val situation = summary?.situationText?.ifBlank { g.situationText } ?: g.situationText
+    val leaders = if (!summary?.leaders.isNullOrEmpty()) summary!!.leaders else g.leaders
+    val lastPlay = summary?.recentPlays?.firstOrNull()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth(0.78f)
+            .clip(RoundedCornerShape(10.dp))
+            .background(TvColors.SurfaceElevated.copy(alpha = 0.88f))
+            .border(1.dp, TvColors.HuluGreen.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (isLive) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(TvColors.HuluGreen)
+                )
+            }
+            Text(
+                text = g.league,
+                color = TvColors.HuluGreen,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.8.sp
+            )
+            val scoreDisplay = if (awayScore.isNotBlank() && homeScore.isNotBlank()) {
+                "$awayAbbrev $awayScore  –  $homeScore $homeAbbrev"
+            } else {
+                "$awayAbbrev @ $homeAbbrev"
+            }
+            Text(
+                text = scoreDisplay,
+                color = TvColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+            if (status.isNotBlank()) {
+                Text(
+                    text = status,
+                    color = TvColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (summary?.awayWinPct != null && summary.homeWinPct != null) {
+                val favTeam = if (summary.homeWinPct >= summary.awayWinPct) "$homeAbbrev ${summary.homeWinPct}%" else "$awayAbbrev ${summary.awayWinPct}%"
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(TvColors.HuluGreen.copy(alpha = 0.18f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(favTeam, color = TvColors.HuluGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(matched.matchSource, color = TvColors.TextSecondary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            }
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = TvColors.HuluGreen,
+                    strokeWidth = 1.5.dp,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+
+        val line2Parts = buildList {
+            if (awayLs.isNotEmpty() && homeLs.isNotEmpty()) {
+                add("$awayAbbrev ${awayLs.joinToString("-")}  |  $homeAbbrev ${homeLs.joinToString("-")}")
+            }
+            if (situation.isNotBlank()) {
+                add(situation)
+            } else if (lastPlay != null && lastPlay.text.isNotBlank()) {
+                val prefix = listOf(lastPlay.clock, lastPlay.period).filter { it.isNotBlank() }.joinToString(" ")
+                add(if (prefix.isNotBlank()) "Last: $prefix — ${lastPlay.text}" else "Last: ${lastPlay.text}")
+            }
+            if (isEmpty() && leaders.isNotEmpty()) {
+                add(leaders.take(2).joinToString("  •  ") { "${it.category}: ${it.playerName} (${it.displayValue})" })
+            }
+        }
+        if (line2Parts.isNotEmpty()) {
+            Text(
+                text = line2Parts.joinToString("   •   "),
+                color = TvColors.TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (leaders.isNotEmpty() && (situation.isNotBlank() || lastPlay != null || awayLs.isNotEmpty())) {
+            Text(
+                text = leaders.take(3).joinToString("  •  ") { "${it.teamAbbrev} ${it.category}: ${it.playerName} ${it.displayValue}" },
+                color = TvColors.TextMuted,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun GameBoxScoreOverlay(
+    matched: MatchedPlayingGame,
+    summary: GameStatsSummary?,
+    isLoading: Boolean,
+    closeFocusRequester: FocusRequester,
+    onRefresh: () -> Unit,
+    onClose: () -> Unit
+) {
+    val g = matched.game
+    val awayAbbrev = (summary?.awayAbbrev?.ifBlank { g.awayAbbrev } ?: g.awayAbbrev).ifBlank { g.awayTeam }
+    val homeAbbrev = (summary?.homeAbbrev?.ifBlank { g.homeAbbrev } ?: g.homeAbbrev).ifBlank { g.homeTeam }
+    val awayName = summary?.awayTeam?.ifBlank { g.awayTeam } ?: g.awayTeam
+    val homeName = summary?.homeTeam?.ifBlank { g.homeTeam } ?: g.homeTeam
+    val awayScore = summary?.awayScore?.ifBlank { g.awayScore } ?: g.awayScore
+    val homeScore = summary?.homeScore?.ifBlank { g.homeScore } ?: g.homeScore
+    val status = summary?.statusDetail?.ifBlank { g.statusDetail } ?: g.statusDetail
+    val isLive = (summary?.state ?: g.state) == "in"
+    val awayLs = if (!summary?.awayLinescores.isNullOrEmpty()) summary!!.awayLinescores else g.awayLinescores
+    val homeLs = if (!summary?.homeLinescores.isNullOrEmpty()) summary!!.homeLinescores else g.homeLinescores
+    val situation = summary?.situationText?.ifBlank { g.situationText } ?: g.situationText
+    val teamStats = summary?.teamStats.orEmpty()
+    val leaders: List<SportsStatLeader> = if (!summary?.leaders.isNullOrEmpty()) summary!!.leaders else g.leaders
+    val topPlayers = summary?.topPlayers.orEmpty()
+    val recentPlays = summary?.recentPlays.orEmpty()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth(0.90f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(TvColors.Background.copy(alpha = 0.94f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+            .padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isLive) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(TvColors.HuluGreen)
+                        )
+                    }
+                    Text(
+                        text = "${g.league}  ·  ${status.ifBlank { "MATCHUP" }}",
+                        color = TvColors.HuluGreen,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.0.sp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("Matched: ${matched.matchSource}", color = TvColors.TextSecondary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (isLoading && summary == null) {
+                        CircularProgressIndicator(
+                            color = TvColors.HuluGreen,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = if (awayScore.isNotBlank() && homeScore.isNotBlank()) {
+                        "$awayName  $awayScore   –   $homeScore  $homeName"
+                    } else {
+                        "$awayName @ $homeName"
+                    },
+                    color = TvColors.TextPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PlayerPillButton(label = if (isLoading) "Refreshing…" else "Refresh", accent = true) { onRefresh() }
+                PlayerPillButton(
+                    label = "Close",
+                    primary = true,
+                    modifier = Modifier.focusRequester(closeFocusRequester)
+                ) { onClose() }
+            }
+        }
+
+        // Situation & Win Probability bar
+        if (situation.isNotBlank() || (summary?.awayWinPct != null && summary.homeWinPct != null)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(TvColors.SurfaceElevated.copy(alpha = 0.72f))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (situation.isNotBlank()) {
+                    Text(
+                        text = situation,
+                        color = TvColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (summary?.awayWinPct != null && summary.homeWinPct != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(start = if (situation.isNotBlank()) 12.dp else 0.dp)
+                    ) {
+                        Text("$awayAbbrev ${summary.awayWinPct}%", color = TvColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Box(
+                            modifier = Modifier
+                                .width(110.dp)
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.White.copy(alpha = 0.16f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth((summary.awayWinPct / 100f).coerceIn(0f, 1f))
+                                    .background(TvColors.HuluGreen)
+                            )
+                        }
+                        Text("${summary.homeWinPct}% $homeAbbrev", color = TvColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Period Linescore Table
+        if (awayLs.isNotEmpty() || homeLs.isNotEmpty()) {
+            val maxPeriods = maxOf(awayLs.size, homeLs.size)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(TvColors.SurfaceElevated.copy(alpha = 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text("TEAM", color = TvColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(72.dp))
+                    for (i in 0 until maxPeriods) {
+                        val header = if (g.league == "MLB") "${i + 1}" else if (i < 4) "${i + 1}" else "OT${if (i > 4) i - 3 else ""}"
+                        Text(header, color = TvColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(34.dp))
+                    }
+                    Text("T", color = TvColors.HuluGreen, fontSize = 10.sp, fontWeight = FontWeight.Black, modifier = Modifier.width(36.dp))
+                }
+                LinescoreTeamRow(awayAbbrev, awayLs, maxPeriods, awayScore)
+                LinescoreTeamRow(homeAbbrev, homeLs, maxPeriods, homeScore)
+            }
+        }
+
+        // 2-Column Body: Team Stats | Leaders & Top Players
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(TvColors.SurfaceElevated.copy(alpha = 0.55f))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(awayAbbrev, color = TvColors.HuluGreen, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    Text("TEAM STATS", color = TvColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(homeAbbrev, color = TvColors.HuluGreen, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                }
+                if (teamStats.isEmpty()) {
+                    Text(
+                        text = if (isLoading) "Loading box score…" else "Team stats not yet available",
+                        color = TvColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                } else {
+                    teamStats.forEach { ts ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(ts.awayValue, color = TvColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(ts.label, color = TvColors.TextSecondary, fontSize = 11.sp)
+                            Text(ts.homeValue, color = TvColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(TvColors.SurfaceElevated.copy(alpha = 0.55f))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text("LEADERS & TOP PLAYERS", color = TvColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                if (topPlayers.isEmpty() && leaders.isEmpty()) {
+                    Text(
+                        text = if (isLoading) "Loading leaders…" else "Player stats not yet available",
+                        color = TvColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                } else {
+                    if (leaders.isNotEmpty()) {
+                        leaders.take(4).forEach { l ->
+                            Text(
+                                text = "${l.teamAbbrev} · ${l.category}: ${l.playerName} (${l.displayValue})",
+                                color = TvColors.TextPrimary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (topPlayers.isNotEmpty()) {
+                        Spacer(Modifier.height(2.dp))
+                        topPlayers.take(4).forEach { p ->
+                            Text(
+                                text = "${p.teamAbbrev} ${p.playerName} — ${p.summaryLine}",
+                                color = TvColors.TextSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recent Plays Strip
+        if (recentPlays.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(TvColors.SurfaceElevated.copy(alpha = 0.45f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text("RECENT PLAYS", color = TvColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                recentPlays.take(3).forEach { play ->
+                    val stamp = listOf(play.clock, play.period).filter { it.isNotBlank() }.joinToString(" · ")
+                    Text(
+                        text = if (stamp.isNotBlank()) "[$stamp]  ${play.text}" else play.text,
+                        color = TvColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun LinescoreTeamRow(
+    abbrev: String,
+    scores: List<String>,
+    maxPeriods: Int,
+    total: String
+) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(abbrev, color = TvColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(72.dp), maxLines = 1)
+        for (i in 0 until maxPeriods) {
+            Text(scores.getOrElse(i) { "-" }, color = TvColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.width(34.dp))
+        }
+        Text(total.ifBlank { "-" }, color = TvColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Black, modifier = Modifier.width(36.dp))
     }
 }
 

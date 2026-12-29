@@ -1,7 +1,9 @@
 package com.xtreamtv.launcher.data.harness
 
 import com.xtreamtv.launcher.data.model.EpgProgram
+import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
+import com.xtreamtv.launcher.data.model.VodMovie
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -27,13 +29,97 @@ class LiveSportsRepositoryTest {
                 {
                   "status": {"type": {"state": "in", "shortDetail": "5:17 - 3rd"}},
                   "competitors": [
-                    {"homeAway": "home", "score": "89", "team": {"shortDisplayName": "Nuggets"}},
-                    {"homeAway": "away", "score": "84", "team": {"shortDisplayName": "Timberwolves"}}
+                    {
+                      "homeAway": "home",
+                      "score": "89",
+                      "team": {"shortDisplayName": "Nuggets", "abbreviation": "DEN"},
+                      "linescores": [{"displayValue": "28"}, {"displayValue": "31"}, {"displayValue": "30"}],
+                      "leaders": [
+                        {"shortDisplayName": "Pts", "leaders": [{"displayValue": "24", "athlete": {"shortName": "N. Jokic"}}]}
+                      ]
+                    },
+                    {
+                      "homeAway": "away",
+                      "score": "84",
+                      "team": {"shortDisplayName": "Timberwolves", "abbreviation": "MIN"},
+                      "linescores": [{"displayValue": "26"}, {"displayValue": "29"}, {"displayValue": "29"}],
+                      "leaders": [
+                        {"shortDisplayName": "Pts", "leaders": [{"displayValue": "21", "athlete": {"shortName": "A. Edwards"}}]}
+                      ]
+                    }
                   ],
                   "broadcasts": [{"names": ["ESPN", "NBC"]}]
                 }
               ]
             }
+          ]
+        }
+    """.trimIndent()
+
+    private val nbaSummaryPayload = """
+        {
+          "header": {
+            "competitions": [
+              {
+                "status": {"type": {"state": "in", "shortDetail": "4:02 - 3rd"}},
+                "competitors": [
+                  {
+                    "homeAway": "home", "score": "92",
+                    "team": {"shortDisplayName": "Nuggets", "abbreviation": "DEN"},
+                    "linescores": [{"displayValue": "28"}, {"displayValue": "31"}, {"displayValue": "33"}]
+                  },
+                  {
+                    "homeAway": "away", "score": "86",
+                    "team": {"shortDisplayName": "Timberwolves", "abbreviation": "MIN"},
+                    "linescores": [{"displayValue": "26"}, {"displayValue": "29"}, {"displayValue": "31"}]
+                  }
+                ]
+              }
+            ]
+          },
+          "boxscore": {
+            "teams": [
+              {
+                "homeAway": "away",
+                "team": {"abbreviation": "MIN"},
+                "statistics": [
+                  {"name": "fieldGoalsMade-fieldGoalsAttempted", "label": "FG", "displayValue": "32-70"},
+                  {"name": "fieldGoalPct", "abbreviation": "FG%", "displayValue": "46"},
+                  {"name": "totalRebounds", "abbreviation": "REB", "displayValue": "33"},
+                  {"name": "assists", "abbreviation": "AST", "displayValue": "18"}
+                ]
+              },
+              {
+                "homeAway": "home",
+                "team": {"abbreviation": "DEN"},
+                "statistics": [
+                  {"name": "fieldGoalsMade-fieldGoalsAttempted", "label": "FG", "displayValue": "35-69"},
+                  {"name": "fieldGoalPct", "abbreviation": "FG%", "displayValue": "51"},
+                  {"name": "totalRebounds", "abbreviation": "REB", "displayValue": "39"},
+                  {"name": "assists", "abbreviation": "AST", "displayValue": "24"}
+                ]
+              }
+            ],
+            "players": [
+              {
+                "team": {"abbreviation": "DEN"},
+                "statistics": [
+                  {
+                    "labels": ["MIN", "PTS", "REB", "AST"],
+                    "athletes": [
+                      {"athlete": {"shortName": "N. Jokic"}, "stats": ["28", "24", "11", "8"]}
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "plays": [
+            {"text": "A. Edwards makes jumper", "clock": {"displayValue": "4:20"}, "period": {"displayValue": "3rd Quarter"}},
+            {"text": "N. Jokic makes 3-point jumper", "clock": {"displayValue": "4:02"}, "period": {"displayValue": "3rd Quarter"}}
+          ],
+          "winprobability": [
+            {"homeWinPercentage": 0.72}
           ]
         }
     """.trimIndent()
@@ -54,6 +140,11 @@ class LiveSportsRepositoryTest {
             val repo1 = LiveSportsRepository(client = client, cacheFile = tempFile, nowMsProvider = { now })
             val snap = repo1.refreshDefaultLeagues(force = true)
             assertTrue(snap.games.isNotEmpty())
+            val g = snap.games.first()
+            assertEquals("DEN", g.homeAbbrev)
+            assertEquals("MIN", g.awayAbbrev)
+            assertEquals(listOf("28", "31", "30"), g.homeLinescores)
+            assertEquals(2, g.leaders.size)
             val reqCountAfterRefresh = server.requestCount
             assertEquals(4, reqCountAfterRefresh)
 
@@ -95,10 +186,171 @@ class LiveSportsRepositoryTest {
 
         val map = SportsEpgEnricher.buildChannelSportsMap(listOf(game), channels)
         assertNotNull(map["1"]) // dedicated sports network + live
+        assertEquals("Broadcast", map["1"]!!.matchSource)
         assertNull(map["2"])    // general broadcast running unrelated sitcom -> no false badge
         assertNotNull(map["3"]) // EPG team match
+        assertEquals("EPG", map["3"]!!.matchSource)
         assertEquals("MIN 84-89 DEN", map["3"]!!.scoreText)
         assertEquals("NBA · MIN 84-89 DEN · 5:17 - 3rd", SportsEpgEnricher.formatTickerPill(game))
         assertFalse(map.isEmpty())
+    }
+
+    @Test
+    fun `parses NFL and MLB scoreboard situation and NFL drives summary`() {
+        val nflScoreboard = """
+            {"events":[{"id":"nfl1","shortName":"KC @ BUF","name":"Kansas City Chiefs at Buffalo Bills","competitions":[{
+              "status":{"type":{"state":"in","shortDetail":"6:10 - 3rd"}},
+              "competitors":[
+                {"homeAway":"home","score":"21","team":{"shortDisplayName":"Bills","abbreviation":"BUF"}},
+                {"homeAway":"away","score":"17","team":{"shortDisplayName":"Chiefs","abbreviation":"KC"}}
+              ],
+              "situation":{"shortDownDistanceText":"3rd & 4 at BUF 15","isRedZone":true}
+            }]}]}
+        """.trimIndent()
+        val nflGame = LiveSportsClient.parseScoreboardJson("nfl", nflScoreboard).first()
+        assertEquals("3rd & 4 at BUF 15 · RED ZONE", nflGame.situationText)
+
+        val mlbScoreboard = """
+            {"events":[{"id":"mlb1","shortName":"NYY @ BOS","name":"New York Yankees at Boston Red Sox","competitions":[{
+              "status":{"type":{"state":"in","shortDetail":"Top 7th"}},
+              "competitors":[
+                {"homeAway":"home","score":"2","team":{"shortDisplayName":"Red Sox","abbreviation":"BOS"}},
+                {"homeAway":"away","score":"4","team":{"shortDisplayName":"Yankees","abbreviation":"NYY"}}
+              ],
+              "situation":{"balls":3,"strikes":2,"outs":1,"onFirst":true,"onThird":true,
+                "batter":{"athlete":{"shortName":"A. Judge"}},"pitcher":{"athlete":{"shortName":"G. Cole"}}}
+            }]}]}
+        """.trimIndent()
+        val mlbGame = LiveSportsClient.parseScoreboardJson("mlb", mlbScoreboard).first()
+        assertEquals("3-2 · 1 Out · On 1st/3rd · A. Judge vs G. Cole", mlbGame.situationText)
+
+        val nflSummaryJson = """
+            {
+              "drives":{"current":{"plays":[
+                {"text":"Allen pass complete for 12 yards","clock":{"displayValue":"6:22"},"period":{"displayValue":"3rd Quarter"}}
+              ]}},
+              "leaders":[{"team":{"abbreviation":"KC"},"leaders":[
+                {"shortDisplayName":"PASS","leaders":[{"displayValue":"190 YDS","athlete":{"shortName":"P. Mahomes"}}]}
+              ]}]
+            }
+        """.trimIndent()
+        val summary = LiveSportsClient.parseGameSummaryJson("nfl", "nfl1", nflSummaryJson, fallbackGame = nflGame)
+        assertEquals(1, summary.recentPlays.size)
+        assertEquals("Allen pass complete for 12 yards", summary.recentPlays.first().text)
+        assertEquals(1, summary.leaders.size)
+        assertEquals("P. Mahomes", summary.leaders.first().playerName)
+    }
+
+    @Test
+    fun `getGameStatsSummary caches for 25s and refreshes on force`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody(nbaSummaryPayload))
+            server.enqueue(MockResponse().setBody(nbaSummaryPayload))
+            var now = 1_700_000_000_000L
+            val client = LiveSportsClient(
+                baseUrl = server.url("/sports").toString().trimEnd('/'),
+                nowMsProvider = { now }
+            )
+            val repo = LiveSportsRepository(client = client, nowMsProvider = { now })
+            val game = LiveSportsClient.parseScoreboardJson("nba", samplePayload).first()
+
+            val s1 = repo.getGameStatsSummary(game)
+            assertNotNull(s1)
+            assertEquals(92, s1!!.homeScore.toInt())
+            assertEquals(72, s1.homeWinPct)
+            assertEquals(28, s1.awayWinPct)
+            assertEquals(4, s1.teamStats.size)
+            assertEquals("N. Jokic", s1.topPlayers.first().playerName)
+            assertEquals("24 PTS · 11 REB · 8 AST", s1.topPlayers.first().summaryLine)
+            assertEquals("N. Jokic makes 3-point jumper", s1.recentPlays.first().text)
+            assertEquals(1, server.requestCount)
+
+            // Second call within 25s hits memory cache (0 network calls)
+            now += 10_000L
+            val s2 = repo.getGameStatsSummary(game)
+            assertNotNull(s2)
+            assertEquals(1, server.requestCount)
+
+            // Force refresh hits network again
+            val s3 = repo.getGameStatsSummary(game, force = true)
+            assertNotNull(s3)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `resolvePlayingGame supports EPG, Catch-Up, and AI CC tiers without false positives`() {
+        val game = LiveSportsGame(
+            league = "NBA",
+            id = "g1",
+            shortName = "MIN @ DEN",
+            name = "Minnesota Timberwolves at Denver Nuggets",
+            state = "in",
+            statusDetail = "5:17 - 3rd",
+            homeTeam = "Nuggets",
+            homeScore = "89",
+            awayTeam = "Timberwolves",
+            awayScore = "84",
+            broadcasts = listOf("ESPN"),
+            homeAbbrev = "DEN",
+            awayAbbrev = "MIN"
+        )
+        val chGeneric = LiveChannel("99", "999", "Sports Feed 4")
+        val chEspn = LiveChannel("1", "206", "ESPN HD")
+        val badgeMap = SportsEpgEnricher.buildChannelSportsMap(listOf(game), listOf(chEspn))
+
+        // Tier 1: Broadcast badge match
+        val liveMatch = SportsEpgEnricher.resolvePlayingGame(
+            FullscreenPlaybackTarget.Live(chEspn, listOf(chEspn), "http://x", isHls = true),
+            listOf(game), badgeMap
+        )
+        assertEquals("Broadcast", liveMatch?.matchSource)
+
+        // Tier 2: Catch-Up title match
+        val catchUpMatch = SportsEpgEnricher.resolvePlayingGame(
+            FullscreenPlaybackTarget.CatchUp(
+                chGeneric,
+                EpgProgram("c1", "Nuggets vs Timberwolves Replay", "", 0, 1),
+                "http://x"
+            ),
+            listOf(game), emptyMap()
+        )
+        assertEquals("Catch-Up", catchUpMatch?.matchSource)
+
+        // Tier 3a: AI CC both teams mentioned
+        val ccBoth = SportsEpgEnricher.resolvePlayingGame(
+            FullscreenPlaybackTarget.Live(chGeneric, listOf(chGeneric), "http://x", isHls = true),
+            listOf(game), emptyMap(),
+            recentCaptions = "Great pass by Denver and now the Timberwolves bring it up the court."
+        )
+        assertEquals("AI CC", ccBoth?.matchSource)
+
+        // Tier 3b: AI CC repeated single mascot
+        val ccRepeat = SportsEpgEnricher.resolvePlayingGame(
+            FullscreenPlaybackTarget.Live(chGeneric, listOf(chGeneric), "http://x", isHls = true),
+            listOf(game), emptyMap(),
+            recentCaptions = "The Nuggets call timeout. Nuggets shooting 55 percent."
+        )
+        assertEquals("AI CC", ccRepeat?.matchSource)
+
+        // Tier 3c: Unrelated dialogue -> NO false positive
+        val ccNoise = SportsEpgEnricher.resolvePlayingGame(
+            FullscreenPlaybackTarget.Live(chGeneric, listOf(chGeneric), "http://x", isHls = true),
+            listOf(game), emptyMap(),
+            recentCaptions = "Welcome back to the evening weather and local traffic report in the new city."
+        )
+        assertNull(ccNoise)
+
+        // Movies never match
+        val movieMatch = SportsEpgEnricher.resolvePlayingGame(
+            FullscreenPlaybackTarget.Movie(VodMovie("m1", "Dune"), "http://x"),
+            listOf(game), badgeMap,
+            recentCaptions = "Nuggets vs Timberwolves"
+        )
+        assertNull(movieMatch)
     }
 }

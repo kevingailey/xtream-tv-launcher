@@ -34,9 +34,11 @@ import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
 import com.xtreamtv.launcher.data.harness.DeepLinkExecutor
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.HarnessShortcutStore
+import com.xtreamtv.launcher.data.harness.GameStatsSummary
 import com.xtreamtv.launcher.data.harness.LiveSportsClient
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.harness.LiveSportsRepository
+import com.xtreamtv.launcher.data.harness.MatchedPlayingGame
 import com.xtreamtv.launcher.data.harness.SportsEpgEnricher
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.assistant.ShowReminder
@@ -173,6 +175,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         continueWatchingProvider = { _uiState.value.continueWatching },
         onPlayVod = { kind, query, resumeLatest -> playVodForHarness(kind, query, resumeLatest) },
         onFindLiveSports = { league, team, liveOnly -> findLiveSportsForHarness(league, team, liveOnly) },
+        onGetGameStats = { query, league, eventId -> getGameStatsForHarness(query, league, eventId).second },
         onGetRecentCaptions = { seconds -> getRecentCaptionsForHarness(seconds) },
         onLocalTts = { text ->
             if (localTts.refreshState() !is LocalTtsState.Ready) {
@@ -255,6 +258,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onTaildropReceive = { name, autoApply, installApk -> receiveTaildropInternal(name, autoApply, installApk) },
         onTaildropDelete = { name -> embeddedTailscale.deleteTaildropFile(name) },
         onFindLiveSports = { league, team, liveOnly -> findLiveSportsForHarness(league, team, liveOnly) },
+        onGetGameStats = { query, league, eventId -> getGameStatsForHarness(query, league, eventId).second },
         onGetRecentCaptions = { seconds -> getRecentCaptionsForHarness(seconds) },
         onSleepTimer = { action, minutes, whenShowEnds -> handleSleepTimer(action, minutes, whenShowEnds) },
         onSleepTimerInfo = { sleepTimerEndsAtMs to sleepTimerLabel },
@@ -1952,7 +1956,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closeFullscreenPlayer() {
-        _uiState.update { it.copy(fullscreenPlayback = null) }
+        _uiState.update {
+            it.copy(
+                fullscreenPlayback = null,
+                activeGameStats = null,
+                isLoadingGameStats = false
+            )
+        }
         if (!_uiState.value.settings.preloadAiCaptionEngine) {
             CaptionEnginePool.scheduleIdleRelease(60_000L)
         }
@@ -2724,6 +2734,87 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val games = sportsRepository.getGamesFast(league = league, teamQuery = team, liveOnly = liveOnly)
         val channels = _uiState.value.liveChannels
         return games.map { LiveSportsClient.matchGameToChannelsAndApps(it, channels) }
+    }
+
+    fun loadGameStats(game: LiveSportsGame, force: Boolean = false) {
+        if (!force) {
+            val cached = sportsRepository.getCachedGameStats(game.id)
+            if (cached != null) {
+                _uiState.update { it.copy(activeGameStats = cached, isLoadingGameStats = false) }
+                return
+            }
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingGameStats = true) }
+            val summary = runCatching { sportsRepository.getGameStatsSummary(game, force = force) }.getOrNull()
+            _uiState.update { state ->
+                state.copy(
+                    activeGameStats = summary ?: state.activeGameStats,
+                    isLoadingGameStats = false
+                )
+            }
+        }
+    }
+
+    suspend fun getGameStatsForHarness(
+        query: String,
+        league: String,
+        eventId: String
+    ): Pair<MatchedPlayingGame?, GameStatsSummary?> {
+        val cleanEventId = eventId.trim()
+        val cleanLeague = league.trim().lowercase()
+        val cleanQuery = query.trim()
+
+        if (cleanEventId.isNotBlank()) {
+            val pool = sportsRepository.getGamesFast(league = cleanLeague.ifBlank { "all" })
+            val matched = pool.firstOrNull { it.id == cleanEventId }
+            val game = matched ?: if (cleanLeague.isNotBlank()) {
+                LiveSportsGame(
+                    league = cleanLeague.uppercase(),
+                    id = cleanEventId,
+                    shortName = "",
+                    name = "",
+                    state = "",
+                    statusDetail = "",
+                    homeTeam = "",
+                    homeScore = "",
+                    awayTeam = "",
+                    awayScore = "",
+                    broadcasts = emptyList()
+                )
+            } else null
+            if (game != null) {
+                val summary = sportsRepository.getGameStatsSummary(game, force = false)
+                return MatchedPlayingGame(game, "Event ID") to summary
+            }
+            return null to null
+        }
+
+        if (cleanQuery.isNotBlank()) {
+            val pool = sportsRepository.getGamesFast(league = cleanLeague.ifBlank { "all" }, teamQuery = cleanQuery)
+            val best = pool.minByOrNull {
+                when (it.state) {
+                    "in" -> 0
+                    "post" -> 1
+                    else -> 2
+                }
+            } ?: return null to null
+            val summary = sportsRepository.getGameStatsSummary(best, force = false)
+            return MatchedPlayingGame(best, "Query") to summary
+        }
+
+        val state = _uiState.value
+        val target = state.fullscreenPlayback ?: return null to null
+        val games = if (state.sportsGames.isEmpty()) {
+            sportsRepository.refreshDefaultLeagues(force = false).games
+        } else {
+            state.sportsGames
+        }
+        val captions = if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(90) else ""
+        val resolved = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, captions)
+            ?: return null to null
+        val summary = sportsRepository.getGameStatsSummary(resolved.game, force = false)
+        return resolved to summary
     }
 
     fun openSportsGame(game: LiveSportsGame) {
