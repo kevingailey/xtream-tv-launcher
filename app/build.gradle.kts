@@ -91,6 +91,7 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.zxing.core)
+    implementation(libs.commons.compress)
     implementation(files("libs/tsbridge.aar"))
     implementation(files("libs/sherpa-onnx-1.13.8.aar"))
 

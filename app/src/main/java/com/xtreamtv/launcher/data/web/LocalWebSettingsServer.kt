@@ -2,6 +2,7 @@ package com.xtreamtv.launcher.data.web
 
 import com.xtreamtv.launcher.data.assistant.AssistantReply
 import com.xtreamtv.launcher.data.assistant.AssistantUiState
+import com.xtreamtv.launcher.data.assistant.LocalTtsState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import java.util.Base64
@@ -106,7 +107,14 @@ class LocalWebSettingsServer(
     ) -> ShowReminder = { sid, ch, title, startMs, lead ->
         ShowReminder(id = "mem", streamId = sid, channelName = ch, showTitle = title, startTimeMs = startMs, leadMinutes = lead)
     },
-    private val onReminderDelete: (id: String) -> Boolean = { false }
+    private val onReminderDelete: (id: String) -> Boolean = { false },
+    private val onLocalTtsDownload: suspend () -> Result<Unit> = {
+        Result.failure(UnsupportedOperationException("Local TTS unavailable"))
+    },
+    private val onLocalTtsDelete: suspend () -> Unit = {},
+    private val onLocalTtsTest: suspend () -> Result<Pair<Int, Long>> = {
+        Result.failure(UnsupportedOperationException("Local TTS unavailable"))
+    }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
@@ -502,7 +510,7 @@ class LocalWebSettingsServer(
                             })
                             if (returnAudio && reply.audioMp3 != null) {
                                 put("audioBase64", Base64.getEncoder().encodeToString(reply.audioMp3))
-                                put("audioMimeType", "audio/mpeg")
+                                put("audioMimeType", reply.audioMimeType)
                             }
                             put("reminders", remindersToJsonArray(snapshotProvider().reminders))
                         }.toString()
@@ -512,6 +520,40 @@ class LocalWebSettingsServer(
                     request.method == "POST" && path == "/api/assistant/clear" -> {
                         onAssistantClear()
                         writeJson(output, 200, "OK", buildJsonObject { put("ok", true) }.toString())
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/tts/download" -> {
+                        onLocalTtsDownload().onSuccess {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("localTts", localTtsStateToJson(snapshotProvider().assistantState.localTtsState))
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Failed to download Piper TTS")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/tts/delete" -> {
+                        onLocalTtsDelete()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("localTts", localTtsStateToJson(snapshotProvider().assistantState.localTtsState))
+                        }.toString()
+                        writeJson(output, 200, "OK", body)
+                    }
+
+                    request.method == "POST" && path == "/api/assistant/tts/test" -> {
+                        onLocalTtsTest().onSuccess { (bytes, durationMs) ->
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("bytes", bytes)
+                                put("durationMs", durationMs)
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }.onFailure { err ->
+                            writeError(output, 500, "Internal Server Error", err.message ?: "Piper TTS synthesis failed")
+                        }
                     }
 
                     routeMethod == "GET" && path == "/api/reminders" -> {
@@ -744,6 +786,7 @@ class LocalWebSettingsServer(
         put("lastReply", state.lastReply)
         put("errorMessage", state.errorMessage ?: "")
         put("isLoadingModels", state.isLoadingModels)
+        put("localTts", localTtsStateToJson(state.localTtsState))
         put("availableModels", buildJsonArray { state.availableModels.forEach { add(JsonPrimitive(it)) } })
         put("history", buildJsonArray {
             state.history.forEach { turn ->
@@ -754,6 +797,25 @@ class LocalWebSettingsServer(
                 })
             }
         })
+    }
+
+    private fun localTtsStateToJson(state: LocalTtsState): JsonObject = buildJsonObject {
+        when (state) {
+            LocalTtsState.NotDownloaded -> put("status", "NOT_DOWNLOADED")
+            is LocalTtsState.Downloading -> {
+                put("status", "DOWNLOADING")
+                put("progressPercent", state.progressPercent)
+                put("stage", state.stage)
+            }
+            is LocalTtsState.Ready -> {
+                put("status", "READY")
+                put("totalBytes", state.totalBytes)
+            }
+            is LocalTtsState.Error -> {
+                put("status", "ERROR")
+                put("message", state.message)
+            }
+        }
     }
 
     private fun reminderToJson(r: ShowReminder): JsonObject = buildJsonObject {

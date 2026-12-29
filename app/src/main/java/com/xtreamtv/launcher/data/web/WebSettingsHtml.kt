@@ -988,6 +988,13 @@ object WebSettingsHtml {
     <div class="btn-row">
       <button type="button" class="primary small" id="btnSaveAssistant">Save Assistant</button>
       <button type="button" class="small" id="btnFetchAsstModels">Fetch Models</button>
+      <button type="button" class="small" id="btnUseLocalTts">Use On-Device TTS (Piper ~20 MB)</button>
+      <button type="button" class="small" id="btnUseLocalStt">Use On-Device STT (AI CC)</button>
+    </div>
+    <div class="btn-row" style="margin-top:8px">
+      <button type="button" class="small" id="btnTestLocalTts">Test On-Device Voice</button>
+      <button type="button" class="small danger" id="btnDeleteLocalTts">Delete On-Device TTS</button>
+      <span class="list-meta" id="localTtsStatus" style="align-self:center"></span>
     </div>
     <div id="asstModelChips" class="chips" style="margin-top:8px"></div>
     <div id="asstSettingsMsg"></div>
@@ -2004,6 +2011,64 @@ window.__INITIAL_STATE__ = $safeState;
       assistantTtsModel: document.getElementById("f-assistantTtsModel").value,
       assistantTtsVoice: document.getElementById("f-assistantTtsVoice").value
     });
+  };
+
+  function renderLocalTtsStatus(tts) {
+    const el = document.getElementById("localTtsStatus");
+    if (!el || !tts) return;
+    if (tts.status === "READY") {
+      const mb = Math.max(1, Math.round((tts.totalBytes || 0) / (1024 * 1024)));
+      el.textContent = "Piper Ready (" + mb + " MB)";
+    } else if (tts.status === "DOWNLOADING") {
+      el.textContent = (tts.stage || "Downloading…") + " " + (tts.progressPercent || 0) + "%";
+    } else if (tts.status === "ERROR") {
+      el.textContent = "Error: " + (tts.message || "failed");
+    } else {
+      el.textContent = "Piper not downloaded";
+    }
+  }
+
+  document.getElementById("btnUseLocalTts").onclick = async () => {
+    document.getElementById("f-assistantTtsModel").value = "on-device";
+    await patchSettings({ assistantTtsModel: "on-device" });
+    const el = document.getElementById("localTtsStatus");
+    if (el) el.textContent = "Downloading Piper (~20 MB)…";
+    try {
+      const res = await fetch("/api/assistant/tts/download", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      renderLocalTtsStatus(data.localTts);
+      setToast("On-device Piper TTS ready!", "ok");
+    } catch (err) {
+      if (el) el.textContent = "Error: " + err.message;
+      setToast("Piper download error: " + err.message, "err");
+    }
+  };
+
+  document.getElementById("btnUseLocalStt").onclick = async () => {
+    document.getElementById("f-assistantSttModel").value = "on-device";
+    await patchSettings({ assistantSttModel: "on-device" });
+    setToast("Using on-device AI CC model for STT", "ok");
+  };
+
+  document.getElementById("btnTestLocalTts").onclick = async () => {
+    const el = document.getElementById("localTtsStatus");
+    if (el) el.textContent = "Synthesizing on TV…";
+    try {
+      const res = await fetch("/api/assistant/tts/test", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (el) el.textContent = "Spoke in " + data.durationMs + "ms (" + Math.round(data.bytes / 1024) + " KB)";
+    } catch (err) {
+      if (el) el.textContent = "Error: " + err.message;
+    }
+  };
+
+  document.getElementById("btnDeleteLocalTts").onclick = async () => {
+    const res = await fetch("/api/assistant/tts/delete", { method: "POST" });
+    const data = await res.json();
+    if (data.localTts) renderLocalTtsStatus(data.localTts);
+    setToast("Deleted Piper TTS model", "ok");
   };
 
   document.getElementById("btnFetchAsstModels").onclick = async () => {

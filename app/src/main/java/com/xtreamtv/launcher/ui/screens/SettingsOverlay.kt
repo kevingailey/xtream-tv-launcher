@@ -47,6 +47,8 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.assistant.LocalTtsManager
+import com.xtreamtv.launcher.data.assistant.LocalTtsState
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.model.AiCaptionModel
 import com.xtreamtv.launcher.data.model.AppTintColor
@@ -90,6 +92,9 @@ fun SettingsOverlay(
         ttsVoice: String
     ) -> Unit = { _, _, _, _, _, _ -> },
     onFetchAssistantModels: () -> Unit = {},
+    onDownloadLocalTts: () -> Unit = {},
+    onDeleteLocalTts: () -> Unit = {},
+    onTestLocalTts: () -> Unit = {},
     aiCaptionModelState: ModelDownloadState = ModelDownloadState.NotDownloaded,
     onSelectAiCaptionModel: (AiCaptionModel) -> Unit = {},
     onTogglePreloadAiCaptionEngine: (Boolean) -> Unit = {},
@@ -585,6 +590,58 @@ fun SettingsOverlay(
                             onFetchAssistantModels()
                         }
                     )
+                    SettingsPill(
+                        "Use On-Device TTS (Piper)",
+                        asstTtsModelInput.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true)
+                    ) {
+                        asstTtsModelInput = LocalTtsManager.LOCAL_MODEL_ID
+                        onSaveAssistantSettings(
+                            asstBaseUrlInput,
+                            asstApiKeyInput,
+                            asstChatModelInput,
+                            asstSttModelInput,
+                            asstTtsModelInput,
+                            asstTtsVoiceInput
+                        )
+                        if (state.assistantState.localTtsState !is LocalTtsState.Ready) {
+                            onDownloadLocalTts()
+                        }
+                    }
+                    SettingsPill(
+                        "Use On-Device STT (AI CC)",
+                        asstSttModelInput.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true)
+                    ) {
+                        asstSttModelInput = LocalTtsManager.LOCAL_MODEL_ID
+                        onSaveAssistantSettings(
+                            asstBaseUrlInput,
+                            asstApiKeyInput,
+                            asstChatModelInput,
+                            asstSttModelInput,
+                            asstTtsModelInput,
+                            asstTtsVoiceInput
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when (val ttsState = state.assistantState.localTtsState) {
+                        LocalTtsState.NotDownloaded -> {
+                            SettingsBtn("Download Piper TTS (~20 MB)", onClick = onDownloadLocalTts)
+                        }
+                        is LocalTtsState.Downloading -> {
+                            SettingsPill("${ttsState.stage} ${ttsState.progressPercent}%", true) {}
+                        }
+                        is LocalTtsState.Ready -> {
+                            val mb = (ttsState.totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                            SettingsPill("Piper TTS Ready (${mb} MB)", true) {}
+                            SettingsBtn("Test Voice", onClick = onTestLocalTts)
+                            SettingsBtn("Delete Piper TTS", onClick = onDeleteLocalTts)
+                        }
+                        is LocalTtsState.Error -> {
+                            SettingsBtn("Retry Piper Download", onClick = onDownloadLocalTts)
+                            Text(ttsState.message, color = TvColors.ErrorRed, fontSize = 11.sp)
+                        }
+                    }
                 }
                 if (state.assistantState.availableModels.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))

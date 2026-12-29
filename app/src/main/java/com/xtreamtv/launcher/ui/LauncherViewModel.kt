@@ -19,7 +19,12 @@ import com.xtreamtv.launcher.data.assistant.AssistantHarness
 import com.xtreamtv.launcher.data.assistant.AssistantPhase
 import com.xtreamtv.launcher.data.assistant.AssistantReply
 import com.xtreamtv.launcher.data.assistant.AssistantUiState
+import com.xtreamtv.launcher.data.assistant.LocalSttTranscriber
+import com.xtreamtv.launcher.data.assistant.LocalTtsManager
+import com.xtreamtv.launcher.data.assistant.LocalTtsState
 import com.xtreamtv.launcher.data.assistant.OpenAiAssistantClient
+import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
+import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.assistant.ShowReminderStore
 import com.xtreamtv.launcher.data.assistant.VoiceRecorder
@@ -97,6 +102,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val assistantClient = OpenAiAssistantClient()
     private val voiceRecorder = VoiceRecorder()
     private val assistantAudioPlayer = AssistantAudioPlayer(application)
+    private val localTts = LocalTtsManager.forContext(application)
+    private val aiCaptionModels = AiCaptionModelManager.forContext(application)
     private val assistantHarness = AssistantHarness(
         client = assistantClient,
         reminderStore = reminderStore,
@@ -112,7 +119,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 playLiveChannel(ch)
             }
         },
-        onToggleAiCc = { enabled -> setAiCcEnabled(enabled) }
+        onToggleAiCc = { enabled -> setAiCcEnabled(enabled) },
+        onLocalTts = { text ->
+            if (localTts.refreshState() !is LocalTtsState.Ready) {
+                localTts.downloadModel().getOrElse { return@AssistantHarness Result.failure(it) }
+            }
+            localTts.synthesizeToWav(text)
+        },
+        onLocalStt = { bytes, _ ->
+            val model = _uiState.value.settings.aiCaptionModel
+            val ready = aiCaptionModels.refreshState(model) as? ModelDownloadState.Ready
+                ?: return@AssistantHarness Result.failure(IllegalStateException("AI CC model (${model.name}) not downloaded"))
+            LocalSttTranscriber.transcribeWav(ready.paths, bytes)
+        }
     )
     private val webSettingsServer = LocalWebSettingsServer(
         settingsStore = settingsRepository,
@@ -149,7 +168,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onReminderAdd = { streamId, channelName, showTitle, startTimeMs, leadMinutes ->
             addShowReminder(streamId, channelName, showTitle, startTimeMs, leadMinutes)
         },
-        onReminderDelete = { id -> deleteShowReminder(id) }
+        onReminderDelete = { id -> deleteShowReminder(id) },
+        onLocalTtsDownload = { localTts.downloadModel() },
+        onLocalTtsDelete = { localTts.deleteModel() },
+        onLocalTtsTest = { testLocalTtsInternal() }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -223,6 +245,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         observeSettings()
         observeReminders()
         observeMicLevel()
+        observeLocalTts()
         startReminderTicker()
     }
 
@@ -2137,7 +2160,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             )
         }
         if (speakOnTv && reply.audioMp3 != null) {
-            assistantAudioPlayer.playMp3(reply.audioMp3) {
+            val ext = if (reply.audioMimeType == "audio/wav") "wav" else "mp3"
+            assistantAudioPlayer.playAudio(reply.audioMp3, extension = ext) {
                 _uiState.update { s ->
                     if (s.assistantState.phase == AssistantPhase.SPEAKING) {
                         s.copy(assistantState = s.assistantState.copy(phase = AssistantPhase.IDLE))
@@ -2211,6 +2235,41 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun observeLocalTts() {
+        viewModelScope.launch {
+            localTts.state.collectLatest { ttsState ->
+                _uiState.update { it.copy(assistantState = it.assistantState.copy(localTtsState = ttsState)) }
+            }
+        }
+    }
+
+    fun downloadLocalTtsModel() {
+        viewModelScope.launch { localTts.downloadModel() }
+    }
+
+    fun deleteLocalTtsModel() {
+        viewModelScope.launch { localTts.deleteModel() }
+    }
+
+    fun testLocalTts() {
+        viewModelScope.launch {
+            testLocalTtsInternal().onFailure { err ->
+                showTemporaryBanner("Piper TTS error: ${err.message}")
+            }
+        }
+    }
+
+    private suspend fun testLocalTtsInternal(): Result<Pair<Int, Long>> {
+        if (localTts.refreshState() !is LocalTtsState.Ready) {
+            localTts.downloadModel().getOrElse { return Result.failure(it) }
+        }
+        val res = localTts.synthesizeToWav("Hello, on-device Piper voice is ready.")
+        return res.map { wav ->
+            assistantAudioPlayer.playAudio(wav, extension = "wav")
+            wav.size to localTts.lastSynthesisMs()
+        }
+    }
+
     private fun startReminderTicker() {
         reminderTickerJob?.cancel()
         reminderTickerJob = viewModelScope.launch {
@@ -2221,8 +2280,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val fired = reminderStore.markFired(next.id) ?: continue
                 _uiState.update { it.copy(activeReminderAlert = fired) }
                 val s = _uiState.value.settings
-                if (s.assistantTtsModel.isNotBlank() && s.assistantBaseUrl.isNotBlank()) {
-                    val alertText = "Reminder: ${fired.showTitle} is starting soon on ${fired.channelName}."
+                val alertText = "Reminder: ${fired.showTitle} is starting soon on ${fired.channelName}."
+                if (s.assistantTtsModel.equals(LocalTtsManager.LOCAL_MODEL_ID, ignoreCase = true)) {
+                    if (localTts.refreshState() is LocalTtsState.Ready) {
+                        localTts.synthesizeToWav(alertText).onSuccess { wav ->
+                            assistantAudioPlayer.playAudio(wav, extension = "wav")
+                        }
+                    }
+                } else if (s.assistantTtsModel.isNotBlank() && s.assistantBaseUrl.isNotBlank()) {
                     val mp3 = assistantClient.synthesizeSpeech(
                         baseUrl = s.assistantBaseUrl,
                         apiKey = s.assistantApiKey,
@@ -2231,7 +2296,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         text = alertText
                     ).getOrNull()
                     if (mp3 != null) {
-                        assistantAudioPlayer.playMp3(mp3)
+                        assistantAudioPlayer.playAudio(mp3, extension = "mp3")
                     }
                 }
             }
@@ -2306,6 +2371,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         reminderTickerJob?.cancel()
         voiceRecorder.cancel()
         assistantAudioPlayer.stop()
+        localTts.releaseRuntime()
         if (networkCallbackRegistered) {
             val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             runCatching { cm?.unregisterNetworkCallback(networkCallback) }

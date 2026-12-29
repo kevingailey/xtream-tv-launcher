@@ -24,6 +24,7 @@ import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.xtreamtv.launcher.data.assistant.LocalTtsManager
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
@@ -271,6 +272,9 @@ class MainActivity : ComponentActivity() {
                             onClearFavorites = viewModel::clearFavoriteChannels,
                             onSaveAssistantSettings = viewModel::saveAssistantSettings,
                             onFetchAssistantModels = viewModel::fetchAssistantModels,
+                            onDownloadLocalTts = viewModel::downloadLocalTtsModel,
+                            onDeleteLocalTts = viewModel::deleteLocalTtsModel,
+                            onTestLocalTts = viewModel::testLocalTts,
                             aiCaptionModelState = aiModelState,
                             onSelectAiCaptionModel = viewModel::setAiCaptionModel,
                             onTogglePreloadAiCaptionEngine = viewModel::setPreloadAiCaptionEngine,
@@ -321,11 +325,13 @@ class MainActivity : ComponentActivity() {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_CRITICAL && viewModel.uiState.value.fullscreenPlayback == null) {
             CaptionEnginePool.releaseAll()
+            LocalTtsManager.forContext(applicationContext).releaseRuntime()
         }
     }
 
     override fun onDestroy() {
         CaptionEnginePool.releaseAll()
+        LocalTtsManager.forContext(applicationContext).releaseRuntime()
         super.onDestroy()
     }
 }

@@ -32,6 +32,7 @@ data class AssistantReply(
     val reply: String,
     val actions: List<AssistantActionResult> = emptyList(),
     val audioMp3: ByteArray? = null,
+    val audioMimeType: String = "audio/mpeg",
     val error: String? = null
 )
 
@@ -51,5 +52,6 @@ data class AssistantUiState(
     val errorMessage: String? = null,
     val history: List<AssistantTurn> = emptyList(),
     val availableModels: List<String> = emptyList(),
-    val isLoadingModels: Boolean = false
+    val isLoadingModels: Boolean = false,
+    val localTtsState: LocalTtsState = LocalTtsState.NotDownloaded
 )

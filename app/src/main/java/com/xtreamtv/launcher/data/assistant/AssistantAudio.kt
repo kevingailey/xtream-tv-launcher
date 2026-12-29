@@ -161,13 +161,18 @@ class AssistantAudioPlayer(private val context: Context) {
     private var focusRequest: AudioFocusRequest? = null
 
     fun playMp3(bytes: ByteArray, onComplete: () -> Unit = {}) {
+        playAudio(bytes, extension = "mp3", onComplete = onComplete)
+    }
+
+    fun playAudio(bytes: ByteArray, extension: String = "mp3", onComplete: () -> Unit = {}) {
         stop()
         if (bytes.isEmpty()) {
             onComplete()
             return
         }
         runCatching {
-            val outFile = File(context.cacheDir, "assistant_tts.mp3")
+            val cleanExt = extension.trim().trimStart('.').ifBlank { "mp3" }
+            val outFile = File(context.cacheDir, "assistant_tts.$cleanExt")
             FileOutputStream(outFile).use { it.write(bytes) }
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
