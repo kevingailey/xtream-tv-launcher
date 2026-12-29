@@ -517,6 +517,123 @@ object WebSettingsHtml {
     font-size: 12px;
     touch-action: manipulation;
   }
+  .chat-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .chat-model-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .chat-box {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 280px;
+    max-height: 440px;
+    overflow-y: auto;
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--border);
+    margin-bottom: 10px;
+  }
+  .mini-chat-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 92px;
+    max-height: 175px;
+    overflow-y: auto;
+    padding: 10px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.24);
+    border: 1px solid var(--border);
+    margin-bottom: 8px;
+  }
+  .chat-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .chat-row.user { align-items: flex-end; }
+  .chat-row.assistant { align-items: flex-start; }
+  .chat-bubble {
+    max-width: 84%;
+    padding: 9px 13px;
+    border-radius: 14px;
+    font-size: 13.5px;
+    line-height: 1.42;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .chat-row.user .chat-bubble {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-bottom-right-radius: 4px;
+    font-weight: 600;
+  }
+  .chat-row.assistant .chat-bubble {
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-bottom-left-radius: 4px;
+  }
+  .chat-bubble.error {
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #FCA5A5;
+    background: rgba(248, 113, 113, 0.12);
+  }
+  .chat-bubble.thinking {
+    color: var(--text-muted);
+    font-style: italic;
+  }
+  .chat-meta {
+    font-size: 10px;
+    color: var(--text-muted);
+    padding: 0 4px;
+  }
+  .chat-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 2px;
+    max-width: 88%;
+  }
+  .chat-action-pill {
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .chat-composer {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .chat-composer input { flex: 1; }
+  .chat-empty {
+    margin: auto 0;
+    text-align: center;
+    padding: 18px 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+  .chat-play-btn {
+    margin-top: 4px;
+    padding: 4px 10px;
+    font-size: 11px;
+    border-radius: 999px;
+  }
   .kb-hint {
     font-size: 11px;
     color: var(--muted);
@@ -557,31 +674,39 @@ object WebSettingsHtml {
 
   <div id="panel-assistant" style="display:none">
     <section class="card">
-      <h2>Voice Assistant</h2>
-      <p class="hint">Ask in plain English to change channels, search upcoming guide showtimes, or set show reminders.</p>
-      <div class="input-group" style="margin-bottom:10px">
-        <input type="text" id="asstTextInput" placeholder="e.g. Switch to CNN or What's on ESPN tonight?">
-        <button type="button" class="primary small" id="btnAsstAsk">Ask</button>
+      <div class="chat-head">
+        <div>
+          <h2 style="margin-bottom:2px">Assistant Chat</h2>
+          <p class="hint" style="margin:0">Change channels, search upcoming guide times, or schedule reminders.</p>
+        </div>
+        <button type="button" class="small" id="btnAsstClear">Clear</button>
       </div>
-      <div class="btn-row" style="margin-top:0;margin-bottom:10px">
-        <button type="button" class="small" id="btnAsstMic">Hold / Tap to Speak</button>
-        <button type="button" class="small" id="btnAsstClear">Clear Chat</button>
-        <span class="list-meta" id="asstStatus" style="align-self:center">Ready</span>
+      <div class="chat-model-bar">
+        <span class="chip" id="asstModelSummary">Chat · STT · TTS</span>
+        <span class="list-meta" id="asstStatus" style="margin-left:auto">Ready</span>
       </div>
-      <div class="btn-row" style="margin-top:0;margin-bottom:10px;gap:14px">
+      <div id="asstChatLog" class="chat-box"></div>
+      <div class="pills" style="margin-bottom:10px">
+        <button type="button" class="pill" data-asst-prompt="Switch to CNN">Switch to CNN</button>
+        <button type="button" class="pill" data-asst-prompt="What's on ESPN tonight?">What's on ESPN tonight?</button>
+        <button type="button" class="pill" data-asst-prompt="Remind me when SportsCenter starts">Remind me for SportsCenter</button>
+        <button type="button" class="pill" data-asst-prompt="Turn on AI captions">Turn on AI CC</button>
+        <button type="button" class="pill" data-asst-prompt="List my reminders">List reminders</button>
+      </div>
+      <div class="chat-composer" style="margin-bottom:8px">
+        <button type="button" class="small" id="btnAsstMic" title="Speak">🎤</button>
+        <input type="text" id="asstTextInput" placeholder="Message your TV assistant…">
+        <button type="button" class="primary small" id="btnAsstAsk">Send</button>
+      </div>
+      <div class="btn-row" style="margin-top:0;gap:14px;align-items:center">
         <label class="list-meta" style="display:flex;align-items:center;gap:6px;cursor:pointer">
           <input type="checkbox" id="asstSpeakTv" checked> Speak on TV
         </label>
         <label class="list-meta" style="display:flex;align-items:center;gap:6px;cursor:pointer">
           <input type="checkbox" id="asstPlayHere"> Play reply here
         </label>
+        <button type="button" class="small" id="btnAsstGotoModels" style="margin-left:auto">Configure Models</button>
       </div>
-      <div class="pills" style="margin-bottom:10px">
-        <button type="button" class="pill" data-asst-prompt="Switch to CNN">Switch to CNN</button>
-        <button type="button" class="pill" data-asst-prompt="What's on ESPN tonight?">What's on ESPN tonight?</button>
-        <button type="button" class="pill" data-asst-prompt="List my reminders">List my reminders</button>
-      </div>
-      <div id="asstChatLog" style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto"></div>
     </section>
 
     <section class="card">
@@ -655,6 +780,18 @@ object WebSettingsHtml {
       <div class="ctrl-grid" style="grid-template-columns:repeat(2,1fr);margin-top:8px">
         <button type="button" id="btnRemoteAiCc" data-remote-action="toggle_ai_cc">AI CC: OFF</button>
         <button type="button" id="btnRemoteCc" data-remote-action="toggle_cc">CC: OFF</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="chat-head" style="margin-bottom:8px">
+        <h2 style="margin:0">Assistant Chat</h2>
+        <button type="button" class="small" id="btnRemoteOpenChat">Full View →</button>
+      </div>
+      <div id="remoteChatLog" class="mini-chat-box"></div>
+      <div class="chat-composer">
+        <input type="text" id="remoteChatInput" placeholder="Ask to change channel, search guide, or set reminder…">
+        <button type="button" class="primary small" id="btnRemoteChatSend">Send</button>
       </div>
     </section>
 
@@ -1962,6 +2099,7 @@ window.__INITIAL_STATE__ = $safeState;
     if (statusPollTimer) { clearInterval(statusPollTimer); statusPollTimer = null; }
     if (activeTab === "remote") {
       pollRemoteStatus();
+      refreshAssistantPanel();
       statusPollTimer = setInterval(pollRemoteStatus, 2500);
     } else if (activeTab === "channels") {
       loadChannels();
@@ -2151,24 +2289,100 @@ window.__INITIAL_STATE__ = $safeState;
 
   let mediaRec = null;
   let mediaChunks = [];
+  let cachedChatHistory = [];
+  let pendingUserBubble = null;
+  let lastAudioByIndex = {};
 
-  function renderAssistantHistory(history) {
-    const log = document.getElementById("asstChatLog");
-    if (!log) return;
-    log.innerHTML = "";
-    if (!history || !history.length) {
-      log.innerHTML = '<div class="list-meta">No conversation yet.</div>';
+  function formatChatTime(ms) {
+    if (!ms) return "";
+    try {
+      return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function updateAssistantModelSummary() {
+    const el = document.getElementById("asstModelSummary");
+    if (!el) return;
+    const chat = draft.assistantChatModel || "default";
+    const stt = draft.assistantSttModel || "off";
+    const tts = draft.assistantTtsModel || "off";
+    el.textContent = "Chat: " + chat + " · STT: " + stt + " · TTS: " + tts;
+  }
+
+  function renderChatContainer(container, history, compact) {
+    if (!container) return;
+    container.innerHTML = "";
+    const items = (history || []).slice();
+    if (pendingUserBubble) {
+      items.push({ role: "user", text: pendingUserBubble.text, timestampMs: pendingUserBubble.timestampMs, actions: [] });
+      items.push({ role: "assistant", text: pendingUserBubble.error || "Thinking…", timestampMs: Date.now(), actions: [], thinking: !pendingUserBubble.error, error: Boolean(pendingUserBubble.error) });
+    }
+    const visible = compact ? items.slice(-4) : items;
+    if (!visible.length) {
+      const empty = document.createElement("div");
+      empty.className = "chat-empty";
+      empty.textContent = compact
+        ? "Try: “Switch to CNN” or “What's on ESPN tonight?”"
+        : "Start a conversation — change channels, check the TV guide, or schedule a show reminder.";
+      container.appendChild(empty);
       return;
     }
-    history.forEach(t => {
-      const div = document.createElement("div");
-      div.className = "list-item";
-      const role = t.role === "user" ? "You" : "Assistant";
-      div.innerHTML = '<div><div class="list-title">' + role + '</div><div class="list-meta"></div></div>';
-      div.querySelector(".list-meta").textContent = t.text;
-      log.appendChild(div);
+    const offset = items.length - visible.length;
+    visible.forEach((t, i) => {
+      const absIdx = offset + i;
+      const isUser = t.role === "user";
+      const row = document.createElement("div");
+      row.className = "chat-row " + (isUser ? "user" : "assistant");
+
+      const bubble = document.createElement("div");
+      bubble.className = "chat-bubble" + (t.thinking ? " thinking" : "") + (t.error ? " error" : "");
+      bubble.textContent = t.text || "";
+      row.appendChild(bubble);
+
+      if (!isUser && Array.isArray(t.actions) && t.actions.length > 0) {
+        const acts = document.createElement("div");
+        acts.className = "chat-actions";
+        t.actions.forEach(a => {
+          const pill = document.createElement("span");
+          pill.className = "chat-action-pill";
+          pill.textContent = "✓ " + (a.summary || a.tool || "Done");
+          acts.appendChild(pill);
+        });
+        row.appendChild(acts);
+      }
+
+      if (!isUser && lastAudioByIndex[absIdx]) {
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "small chat-play-btn";
+        playBtn.textContent = "▶ Play";
+        const audioInfo = lastAudioByIndex[absIdx];
+        playBtn.onclick = () => {
+          const a = new Audio("data:" + audioInfo.mime + ";base64," + audioInfo.b64);
+          a.play().catch(() => {});
+        };
+        row.appendChild(playBtn);
+      }
+
+      if (!compact) {
+        const meta = document.createElement("div");
+        meta.className = "chat-meta";
+        const roleLabel = isUser ? "You" : "Assistant";
+        const ts = formatChatTime(t.timestampMs);
+        meta.textContent = ts ? (roleLabel + " · " + ts) : roleLabel;
+        row.appendChild(meta);
+      }
+      container.appendChild(row);
     });
-    log.scrollTop = log.scrollHeight;
+    container.scrollTop = container.scrollHeight;
+  }
+
+  function renderAssistantHistory(history) {
+    cachedChatHistory = Array.isArray(history) ? history : [];
+    renderChatContainer(document.getElementById("asstChatLog"), cachedChatHistory, false);
+    renderChatContainer(document.getElementById("remoteChatLog"), cachedChatHistory, true);
   }
 
   function renderRemindersList(list) {
@@ -2213,13 +2427,18 @@ window.__INITIAL_STATE__ = $safeState;
   }
 
   async function refreshAssistantPanel() {
+    updateAssistantModelSummary();
     try {
       const res = await fetch("/api/assistant/status");
       if (!res.ok) return;
       const data = await res.json();
       if (data.assistant) {
         renderAssistantHistory(data.assistant.history || []);
-        document.getElementById("asstStatus").textContent = data.assistant.errorMessage || data.assistant.phase || "Ready";
+        const statusEl = document.getElementById("asstStatus");
+        if (statusEl && !pendingUserBubble) {
+          statusEl.textContent = data.assistant.errorMessage || data.assistant.phase || "Ready";
+        }
+        if (data.assistant.localTts) renderLocalTtsStatus(data.assistant.localTts);
       }
       if (data.reminders) renderRemindersList(data.reminders);
     } catch (_) {}
@@ -2227,7 +2446,13 @@ window.__INITIAL_STATE__ = $safeState;
 
   async function askAssistant(payload) {
     const statusEl = document.getElementById("asstStatus");
-    statusEl.textContent = "Thinking…";
+    if (statusEl) statusEl.textContent = "Thinking…";
+    pendingUserBubble = {
+      text: payload.text || "🎤 Voice message…",
+      timestampMs: Date.now(),
+      error: null
+    };
+    renderAssistantHistory(cachedChatHistory);
     try {
       const speakOnTv = document.getElementById("asstSpeakTv").checked;
       const returnAudio = document.getElementById("asstPlayHere").checked;
@@ -2238,14 +2463,34 @@ window.__INITIAL_STATE__ = $safeState;
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
-      statusEl.textContent = data.reply || "Done";
-      if (returnAudio && data.audioBase64) {
-        const a = new Audio("data:" + (data.audioMimeType || "audio/mpeg") + ";base64," + data.audioBase64);
-        a.play().catch(() => {});
+      pendingUserBubble = null;
+      if (statusEl) statusEl.textContent = "Ready";
+      if (data.audioBase64) {
+        const expectedAssistantIdx = cachedChatHistory.length + 1;
+        lastAudioByIndex[expectedAssistantIdx] = {
+          b64: data.audioBase64,
+          mime: data.audioMimeType || "audio/mpeg"
+        };
+        if (returnAudio) {
+          const a = new Audio("data:" + (data.audioMimeType || "audio/mpeg") + ";base64," + data.audioBase64);
+          a.play().catch(() => {});
+        }
       }
-      refreshAssistantPanel();
+      await refreshAssistantPanel();
     } catch (err) {
-      statusEl.textContent = "Error: " + err.message;
+      pendingUserBubble = {
+        text: payload.text || "🎤 Voice message",
+        timestampMs: Date.now(),
+        error: "Error: " + err.message
+      };
+      if (statusEl) statusEl.textContent = "Error: " + err.message;
+      renderAssistantHistory(cachedChatHistory);
+      setTimeout(() => {
+        if (pendingUserBubble && pendingUserBubble.error) {
+          pendingUserBubble = null;
+          renderAssistantHistory(cachedChatHistory);
+        }
+      }, 6000);
     }
   }
 
@@ -2259,10 +2504,28 @@ window.__INITIAL_STATE__ = $safeState;
   document.getElementById("asstTextInput").addEventListener("keydown", e => {
     if (e.key === "Enter") { e.preventDefault(); document.getElementById("btnAsstAsk").click(); }
   });
+  document.getElementById("btnRemoteOpenChat").onclick = () => switchTab("assistant");
+  document.getElementById("btnAsstGotoModels").onclick = () => {
+    switchTab("settings");
+    const card = document.getElementById("card-assistant-settings");
+    if (card) card.scrollIntoView({ behavior: "smooth" });
+  };
+  document.getElementById("btnRemoteChatSend").onclick = () => {
+    const inp = document.getElementById("remoteChatInput");
+    const txt = inp.value.trim();
+    if (!txt) return;
+    inp.value = "";
+    askAssistant({ text: txt });
+  };
+  document.getElementById("remoteChatInput").addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); document.getElementById("btnRemoteChatSend").click(); }
+  });
   document.querySelectorAll("[data-asst-prompt]").forEach(btn => {
     btn.addEventListener("click", () => askAssistant({ text: btn.getAttribute("data-asst-prompt") }));
   });
   document.getElementById("btnAsstClear").onclick = async () => {
+    pendingUserBubble = null;
+    lastAudioByIndex = {};
     await fetch("/api/assistant/clear", { method: "POST" });
     refreshAssistantPanel();
   };
@@ -2271,7 +2534,7 @@ window.__INITIAL_STATE__ = $safeState;
     const statusEl = document.getElementById("asstStatus");
     if (mediaRec && mediaRec.state === "recording") {
       mediaRec.stop();
-      btn.textContent = "Hold / Tap to Speak";
+      btn.textContent = "🎤";
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {

@@ -127,6 +127,8 @@ class VoiceAssistantTest {
             assertEquals("Tuning to CNN.", r1.reply)
             assertNotNull(tuned)
             assertEquals("266", tuned!!.streamId)
+            assertEquals(1, harness.currentHistory().last().actions.size)
+            assertEquals("change_channel", harness.currentHistory().last().actions.first().tool)
 
             // Turn 2: search_guide + set_reminder
             server.enqueue(MockResponse().setBody("""
@@ -170,7 +172,13 @@ class VoiceAssistantTest {
             preferredPorts = 0..0,
             snapshotProvider = {
                 WebSettingsSnapshot(
-                    assistantState = AssistantUiState(lastReply = "Hi there"),
+                    assistantState = AssistantUiState(
+                        lastReply = "Hi there",
+                        history = listOf(
+                            AssistantTurn("user", "Switch to CNN"),
+                            AssistantTurn("assistant", "Switched.", actions = listOf(AssistantActionResult("change_channel", "Switched to CNN")))
+                        )
+                    ),
                     reminders = reminderStore.listActive()
                 )
             },
@@ -193,11 +201,24 @@ class VoiceAssistantTest {
         try {
             val base = "http://127.0.0.1:$port"
 
-            // Webpage contains Assistant tab
+            // Webpage contains Assistant tab & synced Remote Chat UI
             val html = httpGet("$base/")
             assertEquals(200, html.code)
             assertTrue(html.body.contains("id=\"tabBtnAssistant\""))
             assertTrue(html.body.contains("id=\"panel-assistant\""))
+            assertTrue(html.body.contains("id=\"asstChatLog\""))
+            assertTrue(html.body.contains("id=\"remoteChatLog\""))
+            assertTrue(html.body.contains("id=\"remoteChatInput\""))
+            assertTrue(html.body.contains("id=\"btnRemoteChatSend\""))
+
+            // Status serializes turn actions for chat bubble badges
+            val statusResp = httpGet("$base/api/assistant/status")
+            assertEquals(200, statusResp.code)
+            val hist = json.parseToJsonElement(statusResp.body).jsonObject
+                .getValue("assistant").jsonObject
+                .getValue("history").jsonArray
+            assertEquals(2, hist.size)
+            assertEquals("change_channel", hist[1].jsonObject.getValue("actions").jsonArray[0].jsonObject.getValue("tool").jsonPrimitive.content)
 
             // Text ask
             val askResp = httpPostJson("$base/api/assistant/ask", """{"text":"Switch to CNN","returnAudio":true}""")

@@ -797,6 +797,14 @@ class LocalWebSettingsServer(
                     put("role", turn.role)
                     put("text", turn.text)
                     put("timestampMs", turn.timestampMs)
+                    put("actions", buildJsonArray {
+                        turn.actions.forEach { a ->
+                            add(buildJsonObject {
+                                put("tool", a.tool)
+                                put("summary", a.summary)
+                            })
+                        }
+                    })
                 })
             }
         })

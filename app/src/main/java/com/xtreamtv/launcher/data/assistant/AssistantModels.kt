@@ -19,7 +19,8 @@ data class ShowReminder(
 data class AssistantTurn(
     val role: String,
     val text: String,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val actions: List<AssistantActionResult> = emptyList()
 )
 
 data class AssistantActionResult(

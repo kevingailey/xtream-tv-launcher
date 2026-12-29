@@ -172,7 +172,7 @@ class AssistantHarness(
 
         synchronized(historyLock) {
             history.addLast(AssistantTurn("user", cleanInput, nowMs))
-            history.addLast(AssistantTurn("assistant", replyText, nowMsProvider()))
+            history.addLast(AssistantTurn("assistant", replyText, nowMsProvider(), actions = actions.toList()))
             while (history.size > MAX_HISTORY_TURNS) {
                 history.removeFirst()
             }
