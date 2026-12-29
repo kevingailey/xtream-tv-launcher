@@ -50,6 +50,12 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
     @Volatile
     private var released = false
 
+    val model: AiCaptionModel
+        get() = modelPaths.model
+
+    val isReleased: Boolean
+        get() = released
+
     @Volatile
     private var resetRequested = false
 
@@ -96,6 +102,9 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
 
     fun resetStream() {
         resetRequested = true
+        while (audioChannel.tryReceive().isSuccess) {
+            // Drop stale audio buffered from previous channel or session.
+        }
         formatter.clear()
         _captionLines.value = emptyList()
     }
@@ -200,6 +209,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                 pendingLen = 0
                 lastText = ""
                 lastSpeechMs = 0L
+                lastCaptionEmitMs = 0L
             }
 
             var idx = 0
@@ -262,5 +272,36 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         private const val VAD_WINDOW_SIZE = 512 // 32 ms @ 16 kHz
         private const val SPEECH_HANGOVER_MS = 850L
         private const val STALE_CLEAR_MS = 5_000L
+    }
+}
+
+object CaptionEnginePool {
+    private val lock = Any()
+    private var cached: OnDeviceCaptionEngine? = null
+
+    fun acquire(paths: AiCaptionModelPaths): OnDeviceCaptionEngine = synchronized(lock) {
+        val existing = cached
+        if (existing != null && existing.model == paths.model && !existing.isReleased) {
+            existing.resetStream()
+            Log.i("XtreamAiCC", "Reusing warm OnDeviceCaptionEngine (${paths.model.name})")
+            return existing
+        }
+        existing?.release()
+        val created = OnDeviceCaptionEngine(paths)
+        cached = created
+        created
+    }
+
+    fun releaseIfMatching(model: AiCaptionModel) = synchronized(lock) {
+        val existing = cached
+        if (existing != null && existing.model == model) {
+            existing.release()
+            cached = null
+        }
+    }
+
+    fun releaseAll() = synchronized(lock) {
+        cached?.release()
+        cached = null
     }
 }

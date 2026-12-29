@@ -77,6 +77,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionAudioTapProcessor
+import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import com.xtreamtv.launcher.data.captions.OnDeviceCaptionEngine
 import com.xtreamtv.launcher.data.model.AiCaptionModel
@@ -203,17 +204,17 @@ fun FullscreenPlayerOverlay(
             }
     }
 
-    // Lifecycle for on-device AI caption engine (allocated only when AI CC is ON + model Ready)
+    // Lifecycle for on-device AI caption engine (kept warm in CaptionEnginePool across channel switches)
     DisposableEffect(aiCcEnabled, aiCaptionModel, modelState) {
         val ready = modelState as? ModelDownloadState.Ready
         if (aiCcEnabled && ready != null) {
-            val engine = OnDeviceCaptionEngine(ready.paths)
+            val engine = CaptionEnginePool.acquire(ready.paths)
             captionEngine = engine
             audioTap.tapEnabled = true
             onDispose {
                 audioTap.tapEnabled = false
                 if (captionEngine === engine) captionEngine = null
-                engine.release()
+                engine.resetStream()
             }
         } else {
             audioTap.tapEnabled = false

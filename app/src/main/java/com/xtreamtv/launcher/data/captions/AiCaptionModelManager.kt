@@ -121,6 +121,7 @@ class AiCaptionModelManager private constructor(private val rootDir: File) {
     }
 
     suspend fun deleteModels(model: AiCaptionModel) = withContext(Dispatchers.IO) {
+        CaptionEnginePool.releaseIfMatching(model)
         val modelDir = dirFor(model)
         if (modelDir.exists()) {
             modelDir.listFiles()?.forEach { runCatching { it.delete() } }

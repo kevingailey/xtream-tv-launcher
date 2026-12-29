@@ -25,6 +25,7 @@ import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
+import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import kotlinx.coroutines.launch
 import com.xtreamtv.launcher.ui.LauncherViewModel
 import com.xtreamtv.launcher.ui.RemoteUiEvent
@@ -263,5 +264,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL && viewModel.uiState.value.fullscreenPlayback == null) {
+            CaptionEnginePool.releaseAll()
+        }
+    }
+
+    override fun onDestroy() {
+        CaptionEnginePool.releaseAll()
+        super.onDestroy()
     }
 }
