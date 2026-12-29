@@ -871,6 +871,12 @@ object WebSettingsHtml {
       </div>
       <p class="kb-hint">Desktop keys: Arrows = D-pad · Enter = OK · Esc/Backspace = Back · Space = Play/Pause · +/− = Volume</p>
     </section>
+
+    <section class="card" id="card-routines">
+      <h2>One-Tap Routines</h2>
+      <p class="hint">Run multi-step macros right from your phone or bind them to Fire TV remote app buttons.</p>
+      <div class="btn-row" id="routinesList"></div>
+    </section>
   </div>
 
   <div id="panel-channels" style="display:none">
@@ -2497,6 +2503,7 @@ window.__INITIAL_STATE__ = $safeState;
     } else if (activeTab === "remote") {
       pollRemoteStatus();
       refreshAssistantPanel();
+      refreshRoutines();
       statusPollTimer = setInterval(pollRemoteStatus, 2500);
     } else if (activeTab === "channels") {
       loadChannels();
@@ -2528,6 +2535,38 @@ window.__INITIAL_STATE__ = $safeState;
     } catch (err) {
       setRemoteToast("Error: " + err.message, "err");
     }
+  }
+
+  async function refreshRoutines() {
+    const host = document.getElementById("routinesList");
+    if (!host) return;
+    try {
+      const res = await fetch("/api/harness/routines");
+      if (!res.ok) return;
+      const data = await res.json();
+      host.innerHTML = "";
+      (data.routines || []).forEach(r => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "small";
+        btn.textContent = r.name;
+        btn.title = r.description || "";
+        btn.onclick = async () => {
+          try {
+            const rr = await fetch("/api/harness/routines/run", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ routine: r.id })
+            });
+            const d = await rr.json();
+            setRemoteToast(d.message || ("Ran " + r.name), d.ok ? "ok" : "err");
+          } catch (err) {
+            setRemoteToast("Error: " + err.message, "err");
+          }
+        };
+        host.appendChild(btn);
+      });
+    } catch (_e) {}
   }
 
   document.getElementById("tabBtnSettings").onclick = () => switchTab("settings");

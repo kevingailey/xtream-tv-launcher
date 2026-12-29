@@ -112,6 +112,7 @@ class VoiceAssistantTest {
                 hydrateChannels = { it },
                 nowPlayingProvider = { RemoteNowPlaying(screen = "Home") },
                 onTuneChannel = { tuned = it },
+                enableLocalFastPath = false,
                 nowMsProvider = { nowMs }
             )
 
@@ -185,7 +186,8 @@ class VoiceAssistantTest {
                 onTvPower = { act ->
                     lastPowerAction = act
                     Result.success("Sent CEC standby")
-                }
+                },
+                enableLocalFastPath = false
             )
             server.enqueue(MockResponse().setBody("""
                 {"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"p1","type":"function","function":{"name":"tv_power","arguments":"{\"action\":\"sleep\"}"}}]}}]}

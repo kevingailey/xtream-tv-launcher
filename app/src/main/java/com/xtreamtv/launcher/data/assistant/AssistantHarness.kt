@@ -4,7 +4,9 @@ import com.xtreamtv.launcher.data.harness.CatchMeUpResult
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
 import com.xtreamtv.launcher.data.harness.GameStatsSummary
+import com.xtreamtv.launcher.data.harness.RoutineRunResult
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
+import com.xtreamtv.launcher.data.harness.TvRoutine
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.TailscaleTvPeer
@@ -58,6 +60,10 @@ class AssistantHarness(
     private val onGetGameStats: (suspend (query: String, league: String, eventId: String) -> GameStatsSummary?)? = null,
     private val onCatchMeUp: (suspend (query: String, minutes: Int) -> CatchMeUpResult)? = null,
     private val onGetRecentCaptions: ((seconds: Int) -> Pair<Boolean, String>)? = null,
+    private val onListRoutines: (() -> List<TvRoutine>)? = null,
+    private val onRunRoutine: (suspend (query: String) -> RoutineRunResult)? = null,
+    private val onPinGameScore: (suspend (query: String, action: String) -> Result<String>)? = null,
+    private val enableLocalFastPath: Boolean = true,
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
     private val onLocalStt: (suspend (audioBytes: ByteArray, mimeType: String) -> Result<String>)? = null,
@@ -133,6 +139,43 @@ class AssistantHarness(
         val chatModel = settings.assistantChatModel
         val nowMs = nowMsProvider()
         val nowPlaying = nowPlayingProvider()
+
+        if (enableLocalFastPath) {
+            val fastMatch = LocalVoiceIntentRouter.match(
+                rawInput = cleanInput,
+                channels = channelsProvider(),
+                apps = onListApps?.invoke().orEmpty(),
+                routines = onListRoutines?.invoke().orEmpty()
+            )
+            if (fastMatch != null) {
+                val (_, fastSummary) = executeTool(
+                    ChatToolCall("local_fast", fastMatch.toolName, fastMatch.argumentsJson)
+                )
+                if (fastSummary != null) {
+                    val replyText = fastSummary.trimEnd('.') + "."
+                    val actionResult = AssistantActionResult(tool = fastMatch.toolName, summary = fastSummary)
+                    synchronized(historyLock) {
+                        history.addLast(AssistantTurn("user", cleanInput, nowMs))
+                        history.addLast(AssistantTurn("assistant", replyText, nowMsProvider(), actions = listOf(actionResult)))
+                        while (history.size > MAX_HISTORY_TURNS) {
+                            history.removeFirst()
+                        }
+                    }
+                    val audioResult: Pair<ByteArray?, String> = if (synthesizeTts) {
+                        synthesizeReplyAudio(replyText)
+                    } else {
+                        null to "audio/mpeg"
+                    }
+                    return AssistantReply(
+                        transcript = cleanInput,
+                        reply = replyText,
+                        actions = listOf(actionResult),
+                        audioMp3 = audioResult.first,
+                        audioMimeType = audioResult.second
+                    )
+                }
+            }
+        }
 
         val conversation = mutableListOf<JsonObject>()
         conversation.add(
@@ -907,6 +950,53 @@ class AssistantHarness(
                 }
             }
 
+            "run_routine" -> {
+                val routineQuery = args.str("routine")
+                val handler = onRunRoutine
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Routines unavailable")
+                    }.toString() to null
+                } else {
+                    val res = handler.invoke(routineQuery)
+                    buildJsonObject {
+                        put("ok", res.ok)
+                        put("routineId", res.routineId)
+                        put("routineName", res.routineName)
+                        put("message", res.message)
+                        put("steps", buildJsonArray { res.stepSummaries.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                    }.toString() to if (res.ok) res.message else null
+                }
+            }
+
+            "pin_game_score" -> {
+                val query = args.str("query")
+                val action = args.str("action").trim().lowercase().ifBlank { "toggle" }
+                val handler = onPinGameScore
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Pin game score unavailable")
+                    }.toString() to null
+                } else {
+                    handler.invoke(query, action).fold(
+                        onSuccess = { msg ->
+                            buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                            }.toString() to msg
+                        },
+                        onFailure = { err ->
+                            buildJsonObject {
+                                put("ok", false)
+                                put("error", err.message ?: "Failed to pin score")
+                            }.toString() to null
+                        }
+                    )
+                }
+            }
+
             else -> buildJsonObject {
                 put("ok", false)
                 put("error", "Unknown tool '${call.name}'")
@@ -946,16 +1036,18 @@ class AssistantHarness(
         }
         val appNames = onListApps?.invoke().orEmpty().take(20).map { it.label }
         val shortcutNames = onListShortcuts?.invoke().orEmpty().take(25).map { it.name }
+        val routineNames = onListRoutines?.invoke().orEmpty().take(15).map { it.name }
         val tvPeerNames = onListTvPeers?.invoke().orEmpty().filter { it.online }.take(10).map { it.hostName }
         val appsLine = if (appNames.isNotEmpty()) "\nInstalled apps: ${appNames.joinToString(", ")}." else ""
         val shortcutsLine = if (shortcutNames.isNotEmpty()) "\nSaved deep-link shortcuts: ${shortcutNames.joinToString(", ")}." else ""
+        val routinesLine = if (routineNames.isNotEmpty()) "\nSaved routines: ${routineNames.joinToString(", ")}." else ""
         val peersLine = if (tvPeerNames.isNotEmpty()) "\nOther online TVs on tailnet: ${tvPeerNames.joinToString(", ")}." else ""
         val customNote = settingsProvider().assistantCustomPrompt.trim()
         val customLine = if (customNote.isNotBlank()) "\nUser preferences: $customNote" else ""
         return "You are a concise living-room TV voice assistant inside an Android TV IPTV launcher. " +
-            "Use the provided tools to control channels, guide, reminders, sports scores/stats/recaps, VOD, playback/volume, sleep timer, AI captions, HDMI-CEC power, apps, deep links, shortcuts, and tailnet TVs. " +
+            "Use the provided tools to control channels, guide, reminders, sports scores/stats/recaps, pinned score bugs, routines, VOD, playback/volume, sleep timer, AI captions, HDMI-CEC power, apps, deep links, shortcuts, and tailnet TVs. " +
             "Keep replies short (1-2 sentences) for TV display and speech." +
-            customLine + appsLine + shortcutsLine +
+            customLine + appsLine + shortcutsLine + routinesLine +
             "\n\nContext:\nLocal time: $nowStr\n$playingLine$peersLine"
     }
 
@@ -1216,6 +1308,28 @@ class AssistantHarness(
             },
             required = emptyList()
         ))
+        add(toolDef(
+            name = "run_routine",
+            description = "Run a saved TV routine/macro (e.g. Bedtime, Game Night).",
+            properties = buildJsonObject {
+                put("routine", propString("Routine name or ID"))
+            },
+            required = listOf("routine")
+        ))
+        add(toolDef(
+            name = "pin_game_score",
+            description = "Pin, unpin, or clear live game score bug in TV corner.",
+            properties = buildJsonObject {
+                put("query", propString("Optional team or event ID"))
+                put("action", buildJsonObject {
+                    put("type", "string")
+                    put("enum", buildJsonArray {
+                        listOf("toggle", "pin", "unpin", "clear").forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    })
+                })
+            },
+            required = emptyList()
+        ))
     }
 
     private fun gameStatsSummaryToJsonObject(s: GameStatsSummary): JsonObject = buildJsonObject {
@@ -1336,7 +1450,9 @@ class AssistantHarness(
             "run_shortcut",
             "cancel_reminder",
             "control_other_tv",
-            "play_vod"
+            "play_vod",
+            "run_routine",
+            "pin_game_score"
         )
 
         fun formatLocalTime(epochMs: Long): String {

@@ -44,8 +44,11 @@ import com.xtreamtv.launcher.data.harness.LiveSportsClient
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.harness.LiveSportsRepository
 import com.xtreamtv.launcher.data.harness.MatchedPlayingGame
+import com.xtreamtv.launcher.data.harness.RoutineRunResult
+import com.xtreamtv.launcher.data.harness.RoutineStep
 import com.xtreamtv.launcher.data.harness.SportsEpgEnricher
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
+import com.xtreamtv.launcher.data.harness.TvRoutineStore
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.assistant.ShowReminderStore
 import com.xtreamtv.launcher.data.assistant.VoiceRecorder
@@ -134,6 +137,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val rootTools = RootToolsManager(application)
     private val buttonRemapper = RemoteButtonRemapper(rootTools)
     private val shortcutStore = HarnessShortcutStore(File(application.filesDir, "harness_shortcuts.json"))
+    private val routineStore = TvRoutineStore(File(application.filesDir, "tv_routines.json"))
     private val deepLinkExecutor = DeepLinkExecutor(application, appsRepository, rootTools)
     private val sportsRepository = LiveSportsRepository(
         cacheFile = File(application.filesDir, "sports_scoreboard_cache.json")
@@ -193,6 +197,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onGetGameStats = { query, league, eventId -> getGameStatsForHarness(query, league, eventId).second },
         onCatchMeUp = { query, minutes -> catchMeUpForHarness(query = query, minutes = minutes) },
         onGetRecentCaptions = { seconds -> getRecentCaptionsForHarness(seconds) },
+        onListRoutines = { routineStore.listAll() },
+        onRunRoutine = { query -> runRoutineForHarness(query) },
+        onPinGameScore = { query, action -> pinGameScoreForHarness(query, action) },
         onLocalTts = { text ->
             if (localTts.refreshState() !is LocalTtsState.Ready) {
                 localTts.downloadModel().getOrElse { return@AssistantHarness Result.failure(it) }
@@ -296,7 +303,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 excludeGameId = playingId,
                 dismissedEventIds = dismissedCrunchTimeIds
             )
-        }
+        },
+        onListRoutines = { routineStore.listAll() },
+        onUpsertRoutine = { name, desc, steps, id -> routineStore.upsertCustom(name, desc, steps, id) },
+        onDeleteRoutine = { id -> routineStore.deleteCustom(id) },
+        onRunRoutine = { query -> runRoutineForHarness(query) },
+        onPinnedScoreGames = { _uiState.value.pinnedScoreGames },
+        onPinGameScore = { query, action -> pinGameScoreForHarness(query, action) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -945,6 +958,22 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
             RemapButtonAction.TV_POWER_WAKE -> hdmiCecPower("wake")
             RemapButtonAction.TV_POWER_SLEEP -> hdmiCecPower("sleep")
+            RemapButtonAction.ROUTINE_BEDTIME -> viewModelScope.launch {
+                val res = runRoutineForHarness("bedtime")
+                showTemporaryBanner(res.message)
+            }
+            RemapButtonAction.ROUTINE_GAME_NIGHT -> viewModelScope.launch {
+                val res = runRoutineForHarness("game_night")
+                showTemporaryBanner(res.message)
+            }
+            RemapButtonAction.ROUTINE_MORNING -> viewModelScope.launch {
+                val res = runRoutineForHarness("morning")
+                showTemporaryBanner(res.message)
+            }
+            RemapButtonAction.ROUTINE_QUIET -> viewModelScope.launch {
+                val res = runRoutineForHarness("quiet")
+                showTemporaryBanner(res.message)
+            }
         }
     }
 
@@ -2938,10 +2967,179 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 dismissedEventIds = dismissedCrunchTimeIds
             ).firstOrNull()
         } else null
+        val pinnedGames = state.pinnedScoreGameIds.mapNotNull { id ->
+            state.sportsGames.firstOrNull { it.id == id }
+        }
         return state.copy(
             liveSportsSwitcherEntries = switcher,
             activeCrunchTimeAlert = alert,
-            hasPreviousChannel = previousLiveChannelId.isNotBlank()
+            hasPreviousChannel = previousLiveChannelId.isNotBlank(),
+            pinnedScoreGames = pinnedGames
+        )
+    }
+
+    fun togglePinScoreGame(gameId: String) {
+        val cleanId = gameId.trim()
+        if (cleanId.isBlank()) return
+        _uiState.update { state ->
+            val nextIds = if (cleanId in state.pinnedScoreGameIds) {
+                state.pinnedScoreGameIds.filterNot { it == cleanId }
+            } else {
+                (state.pinnedScoreGameIds + cleanId).takeLast(2)
+            }
+            recomputeSportsHudState(state.copy(pinnedScoreGameIds = nextIds))
+        }
+    }
+
+    fun clearPinnedScoreGames() {
+        _uiState.update { state ->
+            recomputeSportsHudState(state.copy(pinnedScoreGameIds = emptyList(), pinnedScoreGames = emptyList()))
+        }
+    }
+
+    suspend fun pinGameScoreForHarness(query: String, action: String): Result<String> {
+        val act = action.trim().lowercase().ifBlank { "toggle" }
+        if (act == "clear") {
+            clearPinnedScoreGames()
+            return Result.success("Cleared pinned scores")
+        }
+        val state = _uiState.value
+        val cleanQuery = query.trim()
+        val game = if (cleanQuery.isBlank()) {
+            val target = state.fullscreenPlayback
+            val captions = if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(90) else ""
+            target?.let {
+                SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, captions)?.game
+            } ?: state.liveSportsSwitcherEntries.firstOrNull()?.game
+        } else {
+            val allGames = sportsRepository.getGamesFast(teamQuery = "")
+            val byId = allGames.firstOrNull { it.id == cleanQuery }
+            if (byId != null) {
+                byId
+            } else {
+                val pool = sportsRepository.getGamesFast(teamQuery = cleanQuery)
+                pool.minByOrNull {
+                    when (it.state) {
+                        "in" -> 0
+                        "post" -> 1
+                        else -> 2
+                    }
+                }
+            }
+        } ?: return Result.failure(IllegalArgumentException("No matching game found to pin"))
+
+        val scoreText = SportsEpgEnricher.formatScoreText(game)
+        val currentlyPinned = game.id in _uiState.value.pinnedScoreGameIds
+        return when (act) {
+            "unpin" -> {
+                _uiState.update { s ->
+                    recomputeSportsHudState(s.copy(pinnedScoreGameIds = s.pinnedScoreGameIds.filterNot { it == game.id }))
+                }
+                Result.success("Unpinned $scoreText")
+            }
+            "pin" -> {
+                _uiState.update { s ->
+                    val nextIds = (s.pinnedScoreGameIds.filterNot { it == game.id } + game.id).takeLast(2)
+                    recomputeSportsHudState(s.copy(pinnedScoreGameIds = nextIds))
+                }
+                Result.success("Pinned $scoreText to corner")
+            }
+            else -> {
+                togglePinScoreGame(game.id)
+                if (currentlyPinned) Result.success("Unpinned $scoreText")
+                else Result.success("Pinned $scoreText to corner")
+            }
+        }
+    }
+
+    suspend fun runRoutineForHarness(query: String): RoutineRunResult {
+        val routine = routineStore.findMatching(query)
+            ?: return RoutineRunResult(
+                ok = false,
+                routineId = "",
+                routineName = query,
+                stepSummaries = emptyList(),
+                message = "No routine found matching '$query'"
+            )
+        val summaries = mutableListOf<String>()
+        for (step in routine.steps) {
+            when (step.action) {
+                "wake_tv" -> {
+                    val res = rootTools.hdmiCecPower("wake")
+                    summaries.add(if (res.isSuccess) "woke TV" else "wake TV failed")
+                }
+                "sleep_tv" -> {
+                    val res = rootTools.hdmiCecPower("sleep")
+                    summaries.add(if (res.isSuccess) "TV standby" else "sleep TV failed")
+                }
+                "tune_channel" -> {
+                    val state = _uiState.value
+                    val q = step.arg.trim().lowercase()
+                    val ch = if (q.isBlank()) {
+                        state.liveChannels.firstOrNull { it.streamId in state.settings.favoriteChannelIds }
+                            ?: state.liveChannels.firstOrNull { it.streamId == state.lastWatchedChannelId }
+                            ?: state.liveChannels.firstOrNull()
+                    } else {
+                        state.liveChannels.firstOrNull { it.number.equals(q, true) || it.name.equals(q, true) }
+                            ?: state.liveChannels.firstOrNull { it.name.lowercase().contains(q) }
+                            ?: state.liveChannels.firstOrNull { it.currentProgram?.title?.lowercase()?.contains(q) == true }
+                            ?: state.liveChannels.firstOrNull { it.streamId in state.settings.favoriteChannelIds }
+                            ?: state.liveChannels.firstOrNull()
+                    }
+                    if (ch != null) {
+                        closeTransientOverlays()
+                        playLiveChannel(ch)
+                        summaries.add("tuned ${ch.name}")
+                    } else {
+                        summaries.add("no channel")
+                    }
+                }
+                "tune_best_sports" -> {
+                    val best = _uiState.value.liveSportsSwitcherEntries.firstOrNull()
+                    if (best != null) {
+                        switchToSportsEntry(best)
+                        summaries.add("tuned ${best.scoreText}")
+                    } else {
+                        val games = sportsRepository.getGamesFast(liveOnly = true)
+                        val firstLive = games.firstOrNull()
+                        if (firstLive != null) {
+                            openSportsGame(firstLive)
+                            summaries.add("opened ${SportsEpgEnricher.formatScoreText(firstLive)}")
+                        } else {
+                            summaries.add("no live games")
+                        }
+                    }
+                }
+                "ai_cc" -> {
+                    setAiCcEnabled(step.boolArg)
+                    summaries.add(if (step.boolArg) "AI CC on" else "AI CC off")
+                }
+                "sleep_timer" -> {
+                    val mins = step.intArg.takeIf { it > 0 } ?: 45
+                    val res = handleSleepTimer("set", mins, step.boolArg)
+                    summaries.add(res.getOrElse { "sleep timer failed" })
+                }
+                "volume_up", "volume_down", "mute" -> {
+                    val res = handlePlaybackControlForHarness(step.action, step.intArg.coerceIn(1, 5))
+                    summaries.add(res.getOrElse { step.action })
+                }
+                "launch_app" -> {
+                    val res = launchExternalAppForHarness(step.arg)
+                    summaries.add(res.message)
+                }
+                "run_shortcut" -> {
+                    val res = runShortcutForHarness(step.arg, emptyMap())
+                    summaries.add(res.message)
+                }
+            }
+        }
+        val msg = "Ran ${routine.name}: ${summaries.joinToString(", ")}"
+        return RoutineRunResult(
+            ok = true,
+            routineId = routine.id,
+            routineName = routine.name,
+            stepSummaries = summaries,
+            message = msg
         )
     }
 
@@ -2952,14 +3150,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             while (true) {
                 val state = _uiState.value
                 val inFullscreen = state.fullscreenPlayback != null
+                val hasPinned = state.pinnedScoreGameIds.isNotEmpty()
                 val shouldRefresh = isForeground && (
                     !inFullscreen ||
+                        hasPinned ||
                         (state.settings.crunchTimeAlertsEnabled && sportsRepository.hasLiveGames())
                     )
                 if (shouldRefresh) {
                     runCatching { sportsRepository.refreshDefaultLeagues(force = false) }
                 }
                 val intervalMs = when {
+                    hasPinned -> 60_000L
                     !sportsRepository.hasLiveGames() -> 600_000L
                     inFullscreen -> 90_000L
                     else -> 60_000L

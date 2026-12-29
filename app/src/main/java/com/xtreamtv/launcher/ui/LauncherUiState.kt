@@ -108,6 +108,8 @@ data class LauncherUiState(
     val hasPreviousChannel: Boolean = false,
     val activeCatchMeUp: CatchMeUpResult? = null,
     val isLoadingCatchMeUp: Boolean = false,
+    val pinnedScoreGameIds: List<String> = emptyList(),
+    val pinnedScoreGames: List<LiveSportsGame> = emptyList(),
     val embeddedTailscaleState: EmbeddedTailscaleState = EmbeddedTailscaleState(),
     val webSettingsUrl: String = "",
     val isRefreshing: Boolean = false,

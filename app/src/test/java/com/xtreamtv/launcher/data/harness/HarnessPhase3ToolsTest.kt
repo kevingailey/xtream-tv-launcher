@@ -288,13 +288,19 @@ class HarnessPhase3ToolsTest {
             val manifest = json.parseToJsonElement(httpGet("$base/api/harness/manifest").body).jsonObject
             assertEquals(3, manifest.getValue("version").jsonPrimitive.int)
             val toolsList = manifest.getValue("tools").jsonArray.map { it.jsonPrimitive.content }
-            assertEquals(24, toolsList.size)
+            assertEquals(26, toolsList.size)
             assertTrue(toolsList.contains("get_game_stats"))
             assertTrue(toolsList.contains("catch_me_up"))
+            assertTrue(toolsList.contains("run_routine"))
+            assertTrue(toolsList.contains("pin_game_score"))
             val endpointsList = manifest.getValue("endpoints").jsonArray.map { it.jsonPrimitive.content }
             assertTrue(endpointsList.contains("GET /api/harness/sports/stats"))
             assertTrue(endpointsList.contains("GET /api/harness/sports/crunch-time"))
             assertTrue(endpointsList.contains("GET /api/harness/catch-me-up"))
+            assertTrue(endpointsList.contains("GET /api/harness/routines"))
+            assertTrue(endpointsList.contains("POST /api/harness/routines/run"))
+            assertTrue(endpointsList.contains("GET /api/harness/sports/pinned"))
+            assertTrue(endpointsList.contains("POST /api/harness/sports/pin"))
 
             val crunch = json.parseToJsonElement(httpGet("$base/api/harness/sports/crunch-time").body).jsonObject
             assertEquals(1, crunch.getValue("count").jsonPrimitive.int)

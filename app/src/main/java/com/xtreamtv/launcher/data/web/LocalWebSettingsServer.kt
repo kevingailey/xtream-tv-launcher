@@ -10,7 +10,11 @@ import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
 import com.xtreamtv.launcher.data.harness.CatchMeUpResult
 import com.xtreamtv.launcher.data.harness.CrunchTimeAlert
 import com.xtreamtv.launcher.data.harness.GameStatsSummary
+import com.xtreamtv.launcher.data.harness.LiveSportsGame
+import com.xtreamtv.launcher.data.harness.RoutineRunResult
+import com.xtreamtv.launcher.data.harness.RoutineStep
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
+import com.xtreamtv.launcher.data.harness.TvRoutine
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import java.util.Base64
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
@@ -40,6 +44,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -192,6 +197,18 @@ class LocalWebSettingsServer(
     private val onRefreshLiveSports: suspend () -> Int = { 0 },
     private val onCatchMeUp: suspend (query: String, minutes: Int) -> CatchMeUpResult? = { _, _ -> null },
     private val onCrunchTimeAlerts: () -> List<CrunchTimeAlert> = { emptyList() },
+    private val onListRoutines: () -> List<TvRoutine> = { emptyList() },
+    private val onUpsertRoutine: (name: String, description: String, steps: List<RoutineStep>, id: String?) -> Result<TvRoutine> = { _, _, _, _ ->
+        Result.failure(UnsupportedOperationException("Routines unavailable"))
+    },
+    private val onDeleteRoutine: (id: String) -> Boolean = { false },
+    private val onRunRoutine: suspend (query: String) -> RoutineRunResult = { q ->
+        RoutineRunResult(ok = false, routineId = "", routineName = q, stepSummaries = emptyList(), message = "Routines unavailable")
+    },
+    private val onPinnedScoreGames: () -> List<LiveSportsGame> = { emptyList() },
+    private val onPinGameScore: suspend (query: String, action: String) -> Result<String> = { _, _ ->
+        Result.failure(UnsupportedOperationException("Score pinning unavailable"))
+    },
     private val onGetRecentCaptions: (seconds: Int) -> Pair<Boolean, String> = { false to "" },
     private val onSleepTimer: suspend (action: String, minutes: Int?, whenShowEnds: Boolean) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Sleep timer unavailable"))
@@ -1253,6 +1270,152 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", body, headOnly = isHead)
                     }
 
+                    routeMethod == "GET" && path == "/api/harness/sports/pinned" -> {
+                        val pinned = onPinnedScoreGames()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("count", pinned.size)
+                            put("games", buildJsonArray {
+                                pinned.forEach { g ->
+                                    add(buildJsonObject {
+                                        put("id", g.id)
+                                        put("league", g.league)
+                                        put("shortName", g.shortName)
+                                        put("state", g.state)
+                                        put("status", g.statusDetail)
+                                        put("awayScore", g.awayScore)
+                                        put("homeScore", g.homeScore)
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/harness/sports/pin" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val query = parsedObj.stringOrNull("eventId").orEmpty()
+                            .ifBlank { parsedObj.stringOrNull("query").orEmpty() }
+                            .ifBlank { parsedObj.stringOrNull("team").orEmpty() }
+                        val action = parsedObj.stringOrNull("action").orEmpty().ifBlank { "toggle" }
+                        onPinGameScore(query, action).onSuccess { msg ->
+                            val pinned = onPinnedScoreGames()
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("message", msg)
+                                put("count", pinned.size)
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "Failed to pin score")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/routines" -> {
+                        val routines = onListRoutines()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("routines", buildJsonArray {
+                                routines.forEach { r ->
+                                    add(buildJsonObject {
+                                        put("id", r.id)
+                                        put("name", r.name)
+                                        put("description", r.description)
+                                        put("builtIn", r.builtIn)
+                                        put("steps", buildJsonArray {
+                                            r.steps.forEach { st ->
+                                                add(buildJsonObject {
+                                                    put("action", st.action)
+                                                    put("arg", st.arg)
+                                                    put("intArg", st.intArg)
+                                                    put("boolArg", st.boolArg)
+                                                })
+                                            }
+                                        })
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/api/harness/routines" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val name = parsedObj.stringOrNull("name").orEmpty()
+                        val desc = parsedObj.stringOrNull("description").orEmpty()
+                        val id = parsedObj.stringOrNull("id")
+                        val stepsArr = (parsedObj["steps"] as? JsonArray).orEmpty()
+                        val steps = stepsArr.mapNotNull { elem ->
+                            val o = elem as? JsonObject ?: return@mapNotNull null
+                            val act = o.stringOrNull("action").orEmpty()
+                            if (act.isBlank()) return@mapNotNull null
+                            RoutineStep(
+                                action = act,
+                                arg = o.stringOrNull("arg").orEmpty(),
+                                intArg = (o["intArg"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
+                                boolArg = (o["boolArg"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
+                            )
+                        }
+                        onUpsertRoutine(name, desc, steps, id).onSuccess { r ->
+                            writeJson(output, 200, "OK", buildJsonObject {
+                                put("ok", true)
+                                put("id", r.id)
+                                put("name", r.name)
+                            }.toString())
+                        }.onFailure { err ->
+                            writeError(output, 400, "Bad Request", err.message ?: "Invalid routine")
+                        }
+                    }
+
+                    request.method == "POST" && path == "/api/harness/routines/run" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val query = parsedObj.stringOrNull("routine").orEmpty()
+                            .ifBlank { parsedObj.stringOrNull("id").orEmpty() }
+                            .ifBlank { parsedObj.stringOrNull("name").orEmpty() }
+                        val res = onRunRoutine(query)
+                        writeJson(
+                            output,
+                            if (res.ok) 200 else 404,
+                            if (res.ok) "OK" else "Not Found",
+                            buildJsonObject {
+                                put("ok", res.ok)
+                                put("routineId", res.routineId)
+                                put("routineName", res.routineName)
+                                put("message", res.message)
+                                put("stepSummaries", buildJsonArray { res.stepSummaries.forEach { add(JsonPrimitive(it)) } })
+                            }.toString()
+                        )
+                    }
+
+                    request.method == "POST" && path == "/api/harness/routines/delete" -> {
+                        val parsedObj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val id = parsedObj.stringOrNull("id").orEmpty()
+                        val deleted = onDeleteRoutine(id)
+                        writeJson(output, if (deleted) 200 else 404, if (deleted) "OK" else "Not Found", buildJsonObject {
+                            put("ok", deleted)
+                            put("id", id)
+                        }.toString())
+                    }
+
                     routeMethod == "GET" && path == "/api/harness/catch-me-up" -> {
                         val params = parseQueryParams(request.path)
                         val query = params["query"].orEmpty().ifBlank { params["team"].orEmpty() }
@@ -1362,7 +1525,9 @@ class LocalWebSettingsServer(
                                     "find_live_sports",
                                     "get_game_stats",
                                     "catch_me_up",
-                                    "what_did_they_say"
+                                    "what_did_they_say",
+                                    "run_routine",
+                                    "pin_game_score"
                                 ).forEach { add(JsonPrimitive(it)) }
                             })
                             put("endpoints", buildJsonArray {
@@ -1372,8 +1537,14 @@ class LocalWebSettingsServer(
                                     "GET /api/harness/sports",
                                     "GET /api/harness/sports/stats",
                                     "GET /api/harness/sports/crunch-time",
+                                    "GET /api/harness/sports/pinned",
+                                    "POST /api/harness/sports/pin",
                                     "POST /api/harness/sports/refresh",
                                     "GET /api/harness/catch-me-up",
+                                    "GET /api/harness/routines",
+                                    "POST /api/harness/routines",
+                                    "POST /api/harness/routines/run",
+                                    "POST /api/harness/routines/delete",
                                     "GET /api/harness/captions",
                                     "GET /api/harness/sleep-timer",
                                     "POST /api/harness/sleep-timer",

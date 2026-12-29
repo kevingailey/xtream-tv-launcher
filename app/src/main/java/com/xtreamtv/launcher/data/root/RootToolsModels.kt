@@ -10,7 +10,11 @@ enum class RemapButtonAction(val label: String) {
     SETTINGS("Settings"),
     LAST_CHANNEL("Play Last Channel"),
     TV_POWER_WAKE("Wake TV (HDMI-CEC)"),
-    TV_POWER_SLEEP("Sleep TV (HDMI-CEC)")
+    TV_POWER_SLEEP("Sleep TV (HDMI-CEC)"),
+    ROUTINE_BEDTIME("Routine: Bedtime"),
+    ROUTINE_GAME_NIGHT("Routine: Game Night"),
+    ROUTINE_MORNING("Routine: Morning Mode"),
+    ROUTINE_QUIET("Routine: Quiet Mode")
 }
 
 enum class SwappinessProfile(val label: String, val value: Int) {

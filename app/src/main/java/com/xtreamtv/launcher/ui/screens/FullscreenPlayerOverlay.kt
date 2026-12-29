@@ -138,6 +138,10 @@ fun FullscreenPlayerOverlay(
     onSwitchToSportsEntry: (LiveSportsChannelEntry) -> Unit = {},
     onTunePreviousChannel: () -> Unit = {},
     onLoadCatchMeUp: (Long) -> Unit = {},
+    pinnedScoreGames: List<LiveSportsGame> = emptyList(),
+    pinnedScoreGameIds: List<String> = emptyList(),
+    onTogglePinScoreGame: (String) -> Unit = {},
+    onClearPinnedScoreGames: () -> Unit = {},
     onSetAiCcEnabled: (Boolean) -> Unit = {},
     onSetNativeCcEnabled: (Boolean) -> Unit = {},
     onToggleBufferProfile: () -> Unit = {},
@@ -823,6 +827,67 @@ fun FullscreenPlayerOverlay(
             }
         }
 
+        // Non-focus-stealing pinned corner score bugs (up to 2 games, zero second decoder)
+        val visiblePinned = remember(pinnedScoreGames, matchedGame?.game?.id) {
+            pinnedScoreGames.filter { it.id != matchedGame?.game?.id }.take(2)
+        }
+        AnimatedVisibility(
+            visible = visiblePinned.isNotEmpty() && !anySubOverlayOpen && errorMessage == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = 20.dp, start = 28.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                visiblePinned.forEach { pg ->
+                    val isCrunch = SportsEpgEnricher.detectCrunchTimeReason(pg) != null
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(TvColors.Background.copy(alpha = 0.84f))
+                            .border(
+                                width = if (isCrunch) 1.5.dp else 1.dp,
+                                color = if (isCrunch) TvColors.HuluGreen else Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        if (pg.state == "in") {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(TvColors.HuluGreen)
+                            )
+                        }
+                        Text(
+                            text = pg.league,
+                            color = TvColors.HuluGreen,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.6.sp
+                        )
+                        Text(
+                            text = SportsEpgEnricher.formatScoreText(pg),
+                            color = TvColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (pg.statusDetail.isNotBlank()) {
+                            Text(
+                                text = pg.statusDetail,
+                                color = TvColors.TextSecondary,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Non-focus-stealing crunch-time alert toast in top-right when HUD is hidden
         AnimatedVisibility(
             visible = showCrunchToast && activeCrunchTimeAlert != null && !showOsd && !anySubOverlayOpen && errorMessage == null,
@@ -1054,6 +1119,20 @@ fun FullscreenPlayerOverlay(
                                 showStatsOverlay = true
                                 onLoadGameStats(matchedGame.game, false)
                             }
+                            val isPinnedHere = matchedGame.game.id in pinnedScoreGameIds
+                            PlayerPillButton(
+                                label = if (isPinnedHere) "Pinned ✓" else "Pin Score",
+                                accent = isPinnedHere
+                            ) {
+                                onTogglePinScoreGame(matchedGame.game.id)
+                                osdTick++
+                            }
+                        }
+                        if (pinnedScoreGames.isNotEmpty()) {
+                            PlayerPillButton("Unpin (${pinnedScoreGames.size})") {
+                                onClearPinnedScoreGames()
+                                osdTick++
+                            }
                         }
                         val canRecap = matchedGame != null || aiCcEnabled || (isSeekableStream && CaptionTimelineCache.cueCount(mediaKey) > 0)
                         if (canRecap) {
@@ -1194,6 +1273,11 @@ fun FullscreenPlayerOverlay(
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (pinnedScoreGames.isNotEmpty()) {
+                                PlayerPillButton("Unpin All") {
+                                    onClearPinnedScoreGames()
+                                }
+                            }
                             if (activeCrunchTimeAlert != null) {
                                 PlayerPillButton("Dismiss Alert") {
                                     onDismissCrunchTimeAlert(activeCrunchTimeAlert.game.id)
@@ -1214,69 +1298,78 @@ fun FullscreenPlayerOverlay(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(liveSportsSwitcherEntries, key = { it.game.id }) { entry ->
                             val isCurrent = currentChannelId == entry.channelId
-                            Surface(
-                                onClick = {
-                                    showGamesSwitcher = false
-                                    onSwitchToSportsEntry(entry)
-                                },
-                                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-                                colors = ClickableSurfaceDefaults.colors(
-                                    containerColor = if (isCurrent) TvColors.HuluGreen.copy(alpha = 0.22f) else TvColors.SurfaceElevated,
-                                    contentColor = TvColors.TextPrimary,
-                                    focusedContainerColor = TvColors.FocusRing,
-                                    focusedContentColor = TvColors.Background
-                                ),
-                                border = ClickableSurfaceDefaults.border(
-                                    border = Border(
-                                        border = androidx.compose.foundation.BorderStroke(
-                                            width = if (entry.isCrunchTime || isCurrent) 1.5.dp else 1.dp,
-                                            color = if (entry.isCrunchTime || isCurrent) TvColors.HuluGreen else Color.White.copy(alpha = 0.14f)
-                                        ),
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                ),
-                                modifier = Modifier.width(230.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = entry.game.league,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Black,
-                                            letterSpacing = 0.8.sp
+                            val isPinned = entry.game.id in pinnedScoreGameIds
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Surface(
+                                    onClick = {
+                                        showGamesSwitcher = false
+                                        onSwitchToSportsEntry(entry)
+                                    },
+                                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+                                    colors = ClickableSurfaceDefaults.colors(
+                                        containerColor = if (isCurrent) TvColors.HuluGreen.copy(alpha = 0.22f) else TvColors.SurfaceElevated,
+                                        contentColor = TvColors.TextPrimary,
+                                        focusedContainerColor = TvColors.FocusRing,
+                                        focusedContentColor = TvColors.Background
+                                    ),
+                                    border = ClickableSurfaceDefaults.border(
+                                        border = Border(
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                width = if (entry.isCrunchTime || isCurrent) 1.5.dp else 1.dp,
+                                                color = if (entry.isCrunchTime || isCurrent) TvColors.HuluGreen else Color.White.copy(alpha = 0.14f)
+                                            ),
+                                            shape = RoundedCornerShape(12.dp)
                                         )
-                                        if (entry.isCrunchTime) {
-                                            Text("CRUNCH", fontSize = 9.sp, fontWeight = FontWeight.Black)
-                                        } else if (isCurrent) {
-                                            Text("WATCHING", fontSize = 9.sp, fontWeight = FontWeight.Black)
+                                    ),
+                                    modifier = Modifier.width(230.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = entry.game.league,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Black,
+                                                letterSpacing = 0.8.sp
+                                            )
+                                            if (entry.isCrunchTime) {
+                                                Text("CRUNCH", fontSize = 9.sp, fontWeight = FontWeight.Black)
+                                            } else if (isCurrent) {
+                                                Text("WATCHING", fontSize = 9.sp, fontWeight = FontWeight.Black)
+                                            }
                                         }
+                                        Text(
+                                            text = entry.scoreText,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (entry.isCrunchTime) entry.crunchReason else entry.game.statusDetail,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = entry.channelName,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    Text(
-                                        text = entry.scoreText,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = if (entry.isCrunchTime) entry.crunchReason else entry.game.statusDetail,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = entry.channelName,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                }
+                                PlayerPillButton(
+                                    label = if (isPinned) "Pinned ✓" else "Pin Score",
+                                    accent = isPinned
+                                ) {
+                                    onTogglePinScoreGame(entry.game.id)
                                 }
                             }
                         }
