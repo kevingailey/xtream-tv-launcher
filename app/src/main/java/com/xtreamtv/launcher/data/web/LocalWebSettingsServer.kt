@@ -7,6 +7,8 @@ import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
+import com.xtreamtv.launcher.data.harness.CatchMeUpResult
+import com.xtreamtv.launcher.data.harness.CrunchTimeAlert
 import com.xtreamtv.launcher.data.harness.GameStatsSummary
 import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
@@ -188,6 +190,8 @@ class LocalWebSettingsServer(
     private val onGetGameStats: suspend (query: String, league: String, eventId: String) -> GameStatsSummary? = { _, _, _ -> null },
     private val onSportsUpdatedAtMs: () -> Long = { 0L },
     private val onRefreshLiveSports: suspend () -> Int = { 0 },
+    private val onCatchMeUp: suspend (query: String, minutes: Int) -> CatchMeUpResult? = { _, _ -> null },
+    private val onCrunchTimeAlerts: () -> List<CrunchTimeAlert> = { emptyList() },
     private val onGetRecentCaptions: (seconds: Int) -> Pair<Boolean, String> = { false to "" },
     private val onSleepTimer: suspend (action: String, minutes: Int?, whenShowEnds: Boolean) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Sleep timer unavailable"))
@@ -1227,6 +1231,49 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", body)
                     }
 
+                    routeMethod == "GET" && path == "/api/harness/sports/crunch-time" -> {
+                        val alerts = onCrunchTimeAlerts()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("count", alerts.size)
+                            put("alerts", buildJsonArray {
+                                alerts.forEach { a ->
+                                    add(buildJsonObject {
+                                        put("eventId", a.game.id)
+                                        put("league", a.game.league)
+                                        put("scoreText", a.scoreText)
+                                        put("reason", a.reason)
+                                        put("status", a.game.statusDetail)
+                                        put("channelId", a.channelId ?: "")
+                                        put("channelName", a.channelName ?: "")
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/api/harness/catch-me-up" -> {
+                        val params = parseQueryParams(request.path)
+                        val query = params["query"].orEmpty().ifBlank { params["team"].orEmpty() }
+                        val minutes = (params["minutes"]?.toIntOrNull() ?: 5).coerceIn(1, 10)
+                        val recap = onCatchMeUp(query, minutes)
+                        if (recap == null) {
+                            writeError(output, 404, "Not Found", "Catch me up unavailable")
+                        } else {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("headline", recap.headline)
+                                put("summary", recap.summary)
+                                put("source", recap.source)
+                                put("usedLlm", recap.usedLlm)
+                                put("generatedAtMs", recap.generatedAtMs)
+                                put("bullets", buildJsonArray { recap.bullets.forEach { add(JsonPrimitive(it)) } })
+                            }.toString()
+                            writeJson(output, 200, "OK", body, headOnly = isHead)
+                        }
+                    }
+
                     routeMethod == "GET" && path == "/api/harness/captions" -> {
                         val params = parseQueryParams(request.path)
                         val seconds = (params["seconds"]?.toIntOrNull() ?: 60).coerceIn(10, 90)
@@ -1314,6 +1361,7 @@ class LocalWebSettingsServer(
                                     "play_vod",
                                     "find_live_sports",
                                     "get_game_stats",
+                                    "catch_me_up",
                                     "what_did_they_say"
                                 ).forEach { add(JsonPrimitive(it)) }
                             })
@@ -1323,7 +1371,9 @@ class LocalWebSettingsServer(
                                     "POST /api/assistant/ask",
                                     "GET /api/harness/sports",
                                     "GET /api/harness/sports/stats",
+                                    "GET /api/harness/sports/crunch-time",
                                     "POST /api/harness/sports/refresh",
+                                    "GET /api/harness/catch-me-up",
                                     "GET /api/harness/captions",
                                     "GET /api/harness/sleep-timer",
                                     "POST /api/harness/sleep-timer",

@@ -1129,6 +1129,16 @@ object WebSettingsHtml {
         <span class="slider"></span>
       </label>
     </div>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">Crunch-Time Sports Alerts</div>
+        <div class="list-meta">Show a dismissible alert toast in fullscreen playback when a live game gets close late</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-crunchTimeAlertsEnabled" data-setting-key="crunchTimeAlertsEnabled">
+        <span class="slider"></span>
+      </label>
+    </div>
   </section>
 
   <section class="card" id="card-rows">
@@ -1419,7 +1429,7 @@ window.__INITIAL_STATE__ = $safeState;
     "remapAlexaAction", "remapLiveTvAction",
     "remapApp1Action", "remapApp2Action", "remapApp3Action", "remapApp4Action",
     "assistantCustomPrompt", "trimAmazonAppsOnBoot",
-    "tailscaleRemoteAdb", "tailscaleExitNode"
+    "tailscaleRemoteAdb", "tailscaleExitNode", "crunchTimeAlertsEnabled"
   ]);
 
   const TINT_GLOW = {
@@ -1727,6 +1737,7 @@ window.__INITIAL_STATE__ = $safeState;
     document.getElementById("f-password").value = draft.password || "";
     document.getElementById("f-sidebarName").value = draft.sidebarName || "xtream";
     document.getElementById("f-mutePreview").checked = Boolean(draft.mutePreview);
+    document.getElementById("f-crunchTimeAlertsEnabled").checked = Boolean(draft.crunchTimeAlertsEnabled);
     document.getElementById("f-preloadAiCaptionEngine").checked = Boolean(draft.preloadAiCaptionEngine);
     document.getElementById("f-demoMode").checked = Boolean(draft.demoMode);
     document.getElementById("f-autoStartTailscale").checked = Boolean(draft.autoStartTailscale);
@@ -1864,6 +1875,10 @@ window.__INITIAL_STATE__ = $safeState;
     draft.mutePreview = e.target.checked;
     patchSettings({ mutePreview: draft.mutePreview });
   };
+  document.getElementById("f-crunchTimeAlertsEnabled").onchange = (e) => {
+    draft.crunchTimeAlertsEnabled = e.target.checked;
+    patchSettings({ crunchTimeAlertsEnabled: draft.crunchTimeAlertsEnabled });
+  };
 
   document.getElementById("f-preloadAiCaptionEngine").onchange = (e) => {
     draft.preloadAiCaptionEngine = e.target.checked;
@@ -1916,6 +1931,7 @@ window.__INITIAL_STATE__ = $safeState;
     draft.password = document.getElementById("f-password").value;
     draft.sidebarName = document.getElementById("f-sidebarName").value;
     draft.mutePreview = document.getElementById("f-mutePreview").checked;
+    draft.crunchTimeAlertsEnabled = document.getElementById("f-crunchTimeAlertsEnabled").checked;
     draft.preloadAiCaptionEngine = document.getElementById("f-preloadAiCaptionEngine").checked;
     draft.demoMode = document.getElementById("f-demoMode").checked;
     draft.autoStartTailscale = document.getElementById("f-autoStartTailscale").checked;

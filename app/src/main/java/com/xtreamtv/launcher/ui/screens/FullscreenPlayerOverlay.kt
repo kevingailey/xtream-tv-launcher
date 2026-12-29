@@ -14,6 +14,8 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,6 +25,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,9 +79,12 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.tv.material3.Border
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
+import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionAudioTapProcessor
@@ -87,8 +94,11 @@ import com.xtreamtv.launcher.data.captions.CaptionTranscriptBuffer
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
 import java.util.concurrent.atomic.AtomicLong
 import com.xtreamtv.launcher.data.captions.OnDeviceCaptionEngine
+import com.xtreamtv.launcher.data.harness.CatchMeUpResult
 import com.xtreamtv.launcher.data.harness.ChannelSportsBadge
+import com.xtreamtv.launcher.data.harness.CrunchTimeAlert
 import com.xtreamtv.launcher.data.harness.GameStatsSummary
+import com.xtreamtv.launcher.data.harness.LiveSportsChannelEntry
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.harness.MatchedPlayingGame
 import com.xtreamtv.launcher.data.harness.SportsEpgEnricher
@@ -105,7 +115,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
-@kotlin.OptIn(ExperimentalTvMaterial3Api::class)
+@kotlin.OptIn(ExperimentalTvMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FullscreenPlayerOverlay(
     target: FullscreenPlaybackTarget,
@@ -118,6 +128,16 @@ fun FullscreenPlayerOverlay(
     activeGameStats: GameStatsSummary? = null,
     isLoadingGameStats: Boolean = false,
     onLoadGameStats: (LiveSportsGame, Boolean) -> Unit = { _, _ -> },
+    activeCrunchTimeAlert: CrunchTimeAlert? = null,
+    liveSportsSwitcherEntries: List<LiveSportsChannelEntry> = emptyList(),
+    hasPreviousChannel: Boolean = false,
+    activeCatchMeUp: CatchMeUpResult? = null,
+    isLoadingCatchMeUp: Boolean = false,
+    onJumpToCrunchTimeAlert: (CrunchTimeAlert) -> Unit = {},
+    onDismissCrunchTimeAlert: (String) -> Unit = {},
+    onSwitchToSportsEntry: (LiveSportsChannelEntry) -> Unit = {},
+    onTunePreviousChannel: () -> Unit = {},
+    onLoadCatchMeUp: (Long) -> Unit = {},
     onSetAiCcEnabled: (Boolean) -> Unit = {},
     onSetNativeCcEnabled: (Boolean) -> Unit = {},
     onToggleBufferProfile: () -> Unit = {},
@@ -134,6 +154,8 @@ fun FullscreenPlayerOverlay(
     val rootFocusRequester = remember { FocusRequester() }
     val firstOsdFocus = remember { FocusRequester() }
     val statsCloseFocus = remember { FocusRequester() }
+    val gamesSwitcherFocus = remember { FocusRequester() }
+    val recapCloseFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val modelManager = remember(context) { AiCaptionModelManager.forContext(context) }
     val modelState by remember(modelManager, aiCaptionModel) {
@@ -167,7 +189,24 @@ fun FullscreenPlayerOverlay(
     var replayingCachedCc by remember(target) { mutableStateOf(false) }
     var cachedCaptionLines by remember(target) { mutableStateOf<List<String>>(emptyList()) }
     var showStatsOverlay by remember(target) { mutableStateOf(false) }
+    var showGamesSwitcher by remember(target) { mutableStateOf(false) }
+    var showRecapOverlay by remember(target) { mutableStateOf(false) }
+    var toastAlertIdShown by remember { mutableStateOf<String?>(null) }
+    var showCrunchToast by remember { mutableStateOf(false) }
     var captionProbeTick by remember(target) { mutableIntStateOf(0) }
+    val anySubOverlayOpen = showStatsOverlay || showGamesSwitcher || showRecapOverlay
+
+    LaunchedEffect(activeCrunchTimeAlert?.game?.id) {
+        val alertId = activeCrunchTimeAlert?.game?.id
+        if (alertId != null && alertId != toastAlertIdShown) {
+            toastAlertIdShown = alertId
+            showCrunchToast = true
+            delay(12_000L)
+            showCrunchToast = false
+        } else if (alertId == null) {
+            showCrunchToast = false
+        }
+    }
 
     val matchedGame: MatchedPlayingGame? = remember(target, sportsGames, sportsByChannelId, aiCcEnabled, captionProbeTick) {
         val recentText = if (aiCcEnabled) CaptionTranscriptBuffer.recentText(90) else ""
@@ -447,21 +486,32 @@ fun FullscreenPlayerOverlay(
         runCatching { rootFocusRequester.requestFocus() }
     }
 
-    LaunchedEffect(osdTick, showOsd, showStatsOverlay) {
-        if (showOsd && !showStatsOverlay && errorMessage == null) {
+    LaunchedEffect(osdTick, showOsd, anySubOverlayOpen) {
+        if (showOsd && !anySubOverlayOpen && errorMessage == null) {
             delay(6_500L)
             showOsd = false
             runCatching { rootFocusRequester.requestFocus() }
         }
     }
 
-    LaunchedEffect(showOsd, showStatsOverlay, target, errorMessage) {
-        if (showStatsOverlay) {
-            delay(100L)
-            runCatching { statsCloseFocus.requestFocus() }
-        } else if (showOsd && errorMessage == null) {
-            delay(120L)
-            runCatching { firstOsdFocus.requestFocus() }
+    LaunchedEffect(showOsd, showStatsOverlay, showGamesSwitcher, showRecapOverlay, target, errorMessage) {
+        when {
+            showRecapOverlay -> {
+                delay(100L)
+                runCatching { recapCloseFocus.requestFocus() }
+            }
+            showGamesSwitcher -> {
+                delay(100L)
+                runCatching { gamesSwitcherFocus.requestFocus() }
+            }
+            showStatsOverlay -> {
+                delay(100L)
+                runCatching { statsCloseFocus.requestFocus() }
+            }
+            showOsd && errorMessage == null -> {
+                delay(120L)
+                runCatching { firstOsdFocus.requestFocus() }
+            }
         }
     }
 
@@ -504,12 +554,16 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    BackHandler(enabled = showStatsOverlay) {
-        showStatsOverlay = false
+    BackHandler(enabled = anySubOverlayOpen) {
+        when {
+            showRecapOverlay -> showRecapOverlay = false
+            showGamesSwitcher -> showGamesSwitcher = false
+            showStatsOverlay -> showStatsOverlay = false
+        }
         osdTick++
         runCatching { rootFocusRequester.requestFocus() }
     }
-    BackHandler(enabled = !showStatsOverlay) { onClose() }
+    BackHandler(enabled = !anySubOverlayOpen) { onClose() }
 
     val isSeekable = target !is FullscreenPlaybackTarget.Live
 
@@ -656,7 +710,7 @@ fun FullscreenPlayerOverlay(
             else -> null
         }
         val captionBottomPad = when {
-            showStatsOverlay -> 24.dp
+            anySubOverlayOpen -> 24.dp
             showOsd && errorMessage == null && matchedGame != null -> 290.dp
             showOsd && errorMessage == null -> 210.dp
             else -> 44.dp
@@ -769,8 +823,55 @@ fun FullscreenPlayerOverlay(
             }
         }
 
+        // Non-focus-stealing crunch-time alert toast in top-right when HUD is hidden
         AnimatedVisibility(
-            visible = showOsd && !showStatsOverlay && errorMessage == null,
+            visible = showCrunchToast && activeCrunchTimeAlert != null && !showOsd && !anySubOverlayOpen && errorMessage == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 24.dp, end = 32.dp)
+        ) {
+            activeCrunchTimeAlert?.let { alert ->
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(TvColors.Background.copy(alpha = 0.90f))
+                        .border(1.dp, TvColors.HuluGreen, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "CRUNCH TIME · ${alert.game.league}",
+                        color = TvColors.HuluGreen,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.9.sp
+                    )
+                    Text(
+                        text = alert.scoreText,
+                        color = TvColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${alert.reason}${alert.channelName?.let { " · $it" }.orEmpty()}",
+                        color = TvColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Press OK to jump from HUD",
+                        color = TvColors.TextMuted,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showOsd && !anySubOverlayOpen && errorMessage == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -912,7 +1013,18 @@ fun FullscreenPlayerOverlay(
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (activeCrunchTimeAlert != null) {
+                            PlayerPillButton(
+                                label = "Jump: ${activeCrunchTimeAlert.scoreText}",
+                                primary = true
+                            ) {
+                                onJumpToCrunchTimeAlert(activeCrunchTimeAlert)
+                            }
+                        }
                         PlayerPillButton(
                             label = if (aiCcEnabled) {
                                 when (val ms = modelState) {
@@ -941,6 +1053,23 @@ fun FullscreenPlayerOverlay(
                             PlayerPillButton("Stats", accent = true) {
                                 showStatsOverlay = true
                                 onLoadGameStats(matchedGame.game, false)
+                            }
+                        }
+                        val canRecap = matchedGame != null || aiCcEnabled || (isSeekableStream && CaptionTimelineCache.cueCount(mediaKey) > 0)
+                        if (canRecap) {
+                            PlayerPillButton("Recap", accent = true) {
+                                showRecapOverlay = true
+                                onLoadCatchMeUp(positionMs)
+                            }
+                        }
+                        if (liveSportsSwitcherEntries.isNotEmpty()) {
+                            PlayerPillButton("Games (${liveSportsSwitcherEntries.size})") {
+                                showGamesSwitcher = true
+                            }
+                        }
+                        if (hasPreviousChannel && target is FullscreenPlaybackTarget.Live) {
+                            PlayerPillButton("↩ Prev") {
+                                onTunePreviousChannel()
                             }
                         }
                         when (target) {
@@ -1018,6 +1147,259 @@ fun FullscreenPlayerOverlay(
                             runCatching { rootFocusRequester.requestFocus() }
                         }
                     )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showGamesSwitcher && liveSportsSwitcherEntries.isNotEmpty(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val currentChannelId = (target as? FullscreenPlaybackTarget.Live)?.channel?.streamId
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .padding(bottom = 36.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(TvColors.Background.copy(alpha = 0.94f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "LIVE SPORTS SWITCHER",
+                                color = TvColors.HuluGreen,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.0.sp
+                            )
+                            Text(
+                                text = "${liveSportsSwitcherEntries.size} live games matched to your channels",
+                                color = TvColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (activeCrunchTimeAlert != null) {
+                                PlayerPillButton("Dismiss Alert") {
+                                    onDismissCrunchTimeAlert(activeCrunchTimeAlert.game.id)
+                                }
+                            }
+                            PlayerPillButton(
+                                label = "Close",
+                                primary = true,
+                                modifier = Modifier.focusRequester(gamesSwitcherFocus)
+                            ) {
+                                showGamesSwitcher = false
+                                osdTick++
+                                runCatching { rootFocusRequester.requestFocus() }
+                            }
+                        }
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(liveSportsSwitcherEntries, key = { it.game.id }) { entry ->
+                            val isCurrent = currentChannelId == entry.channelId
+                            Surface(
+                                onClick = {
+                                    showGamesSwitcher = false
+                                    onSwitchToSportsEntry(entry)
+                                },
+                                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+                                colors = ClickableSurfaceDefaults.colors(
+                                    containerColor = if (isCurrent) TvColors.HuluGreen.copy(alpha = 0.22f) else TvColors.SurfaceElevated,
+                                    contentColor = TvColors.TextPrimary,
+                                    focusedContainerColor = TvColors.FocusRing,
+                                    focusedContentColor = TvColors.Background
+                                ),
+                                border = ClickableSurfaceDefaults.border(
+                                    border = Border(
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            width = if (entry.isCrunchTime || isCurrent) 1.5.dp else 1.dp,
+                                            color = if (entry.isCrunchTime || isCurrent) TvColors.HuluGreen else Color.White.copy(alpha = 0.14f)
+                                        ),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                ),
+                                modifier = Modifier.width(230.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.game.league,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Black,
+                                            letterSpacing = 0.8.sp
+                                        )
+                                        if (entry.isCrunchTime) {
+                                            Text("CRUNCH", fontSize = 9.sp, fontWeight = FontWeight.Black)
+                                        } else if (isCurrent) {
+                                            Text("WATCHING", fontSize = 9.sp, fontWeight = FontWeight.Black)
+                                        }
+                                    }
+                                    Text(
+                                        text = entry.scoreText,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (entry.isCrunchTime) entry.crunchReason else entry.game.statusDetail,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = entry.channelName,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showRecapOverlay,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.76f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(TvColors.Background.copy(alpha = 0.94f))
+                        .border(1.dp, TvColors.HuluGreen.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "CATCH ME UP",
+                                    color = TvColors.HuluGreen,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 1.0.sp
+                                )
+                                activeCatchMeUp?.source?.takeIf { it.isNotBlank() }?.let { src ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.White.copy(alpha = 0.12f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(src, color = TvColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                if (isLoadingCatchMeUp) {
+                                    CircularProgressIndicator(
+                                        color = TvColors.HuluGreen,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = activeCatchMeUp?.headline ?: "Building recap…",
+                                color = TvColors.TextPrimary,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PlayerPillButton(
+                                label = if (isLoadingCatchMeUp) "Loading…" else "Refresh",
+                                accent = true
+                            ) { onLoadCatchMeUp(positionMs) }
+                            PlayerPillButton(
+                                label = "Close",
+                                primary = true,
+                                modifier = Modifier.focusRequester(recapCloseFocus)
+                            ) {
+                                showRecapOverlay = false
+                                osdTick++
+                                runCatching { rootFocusRequester.requestFocus() }
+                            }
+                        }
+                    }
+
+                    if (isLoadingCatchMeUp && activeCatchMeUp == null) {
+                        Text(
+                            text = "Pulling latest context from stats and captions…",
+                            color = TvColors.TextSecondary,
+                            fontSize = 14.sp
+                        )
+                    } else if (activeCatchMeUp != null) {
+                        Text(
+                            text = activeCatchMeUp.summary,
+                            color = TvColors.TextPrimary,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp
+                        )
+                        if (activeCatchMeUp.bullets.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(TvColors.SurfaceElevated.copy(alpha = 0.65f))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                activeCatchMeUp.bullets.forEach { bullet ->
+                                    Text(
+                                        text = "•  $bullet",
+                                        color = TvColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

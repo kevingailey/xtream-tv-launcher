@@ -167,6 +167,16 @@ class HarnessPhase3ToolsTest {
                         homeScore = "99"
                     )
                 },
+                onCatchMeUp = { q, mins ->
+                    log.add("catchup:$q:$mins")
+                    CatchMeUpResult(
+                        headline = "NBA · LAL 98–99 BOS",
+                        summary = "One-point game with two minutes left.",
+                        bullets = listOf("Tied late in 4th"),
+                        source = "Live Stats",
+                        usedLlm = false
+                    )
+                },
                 onGetRecentCaptions = { sec -> log.add("captions:$sec"); true to "Final two minutes" },
                 nowMsProvider = { nowMs }
             )
@@ -183,7 +193,8 @@ class HarnessPhase3ToolsTest {
                   {"id":"8","type":"function","function":{"name":"play_vod","arguments":"{\"resume_latest\":true}"}},
                   {"id":"9","type":"function","function":{"name":"find_live_sports","arguments":"{\"league\":\"nba\",\"live_only\":true}"}},
                   {"id":"10","type":"function","function":{"name":"what_did_they_say","arguments":"{\"seconds\":45}"}},
-                  {"id":"11","type":"function","function":{"name":"get_game_stats","arguments":"{\"query\":\"Lakers\",\"league\":\"nba\"}"}}
+                  {"id":"11","type":"function","function":{"name":"get_game_stats","arguments":"{\"query\":\"Lakers\",\"league\":\"nba\"}"}},
+                  {"id":"12","type":"function","function":{"name":"catch_me_up","arguments":"{\"query\":\"Lakers\",\"minutes\":5}"}}
                 ]}}]}
             """.trimIndent()))
             server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"Done."}}]}"""))
@@ -199,6 +210,7 @@ class HarnessPhase3ToolsTest {
             assertTrue(log.contains("sports:nba::true"))
             assertTrue(log.contains("captions:45"))
             assertTrue(log.contains("stats:Lakers:nba:"))
+            assertTrue(log.contains("catchup:Lakers:5"))
         } finally {
             server.shutdown()
         }
@@ -234,6 +246,26 @@ class HarnessPhase3ToolsTest {
                     recentPlays = listOf(PlayByPlayItem("5:12", "3rd", "Mahomes pass short right"))
                 )
             },
+            onCatchMeUp = { q, _ ->
+                CatchMeUpResult(
+                    headline = "NFL · KC 17–21 BUF",
+                    summary = "Bills lead by 4 late in the 3rd.",
+                    bullets = listOf("3rd & 4 · BUF 38"),
+                    source = "Live Stats",
+                    usedLlm = false
+                )
+            },
+            onCrunchTimeAlerts = {
+                listOf(
+                    CrunchTimeAlert(
+                        game = LiveSportsGame("NFL", "9", "KC @ BUF", "Chiefs at Bills", "in", "2:10 - 4th", "Bills", "21", "Chiefs", "17", listOf("CBS")),
+                        reason = "4-pt game · 2:10 - 4th",
+                        scoreText = "KC 17-21 BUF",
+                        channelId = "10",
+                        channelName = "CBS HD"
+                    )
+                )
+            },
             onGetRecentCaptions = { _ -> true to "Touchdown Chiefs!" },
             onSleepTimer = { action, minutes, _ ->
                 if (action == "set") {
@@ -256,10 +288,21 @@ class HarnessPhase3ToolsTest {
             val manifest = json.parseToJsonElement(httpGet("$base/api/harness/manifest").body).jsonObject
             assertEquals(3, manifest.getValue("version").jsonPrimitive.int)
             val toolsList = manifest.getValue("tools").jsonArray.map { it.jsonPrimitive.content }
-            assertEquals(23, toolsList.size)
+            assertEquals(24, toolsList.size)
             assertTrue(toolsList.contains("get_game_stats"))
+            assertTrue(toolsList.contains("catch_me_up"))
             val endpointsList = manifest.getValue("endpoints").jsonArray.map { it.jsonPrimitive.content }
             assertTrue(endpointsList.contains("GET /api/harness/sports/stats"))
+            assertTrue(endpointsList.contains("GET /api/harness/sports/crunch-time"))
+            assertTrue(endpointsList.contains("GET /api/harness/catch-me-up"))
+
+            val crunch = json.parseToJsonElement(httpGet("$base/api/harness/sports/crunch-time").body).jsonObject
+            assertEquals(1, crunch.getValue("count").jsonPrimitive.int)
+            assertEquals("CBS HD", crunch.getValue("alerts").jsonArray.first().jsonObject.getValue("channelName").jsonPrimitive.content)
+
+            val recap = json.parseToJsonElement(httpGet("$base/api/harness/catch-me-up?query=Chiefs&minutes=5").body).jsonObject
+            assertTrue(recap.getValue("ok").jsonPrimitive.boolean)
+            assertEquals("NFL · KC 17–21 BUF", recap.getValue("headline").jsonPrimitive.content)
 
             val sports = json.parseToJsonElement(httpGet("$base/api/harness/sports?league=nfl").body).jsonObject
             assertEquals(1, sports.getValue("count").jsonPrimitive.int)

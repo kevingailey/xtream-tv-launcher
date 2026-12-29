@@ -122,6 +122,7 @@ fun SettingsOverlay(
     onEnableAmazonBloat: () -> Unit = {},
     onToggleTailscaleRemoteAdb: (Boolean) -> Unit = {},
     onSaveTailscaleExitNode: (String) -> Unit = {},
+    onToggleCrunchTimeAlertsEnabled: (Boolean) -> Unit = {},
     onClose: () -> Unit
 ) {
     var serverInput by remember(state.settings.serverUrl) { mutableStateOf(state.settings.serverUrl) }
@@ -293,6 +294,11 @@ fun SettingsOverlay(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsPill("Preview Muted", state.settings.mutePreview) { onToggleMutePreview(true) }
                     SettingsPill("Preview Unmuted", !state.settings.mutePreview) { onToggleMutePreview(false) }
+                }
+                Spacer(Modifier.height(10.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsPill("Crunch-Time Alerts: ON", state.settings.crunchTimeAlertsEnabled) { onToggleCrunchTimeAlertsEnabled(true) }
+                    SettingsPill("Crunch-Time Alerts: OFF", !state.settings.crunchTimeAlertsEnabled) { onToggleCrunchTimeAlertsEnabled(false) }
                 }
                 Spacer(Modifier.height(12.dp))
                 val selectedAiModel = state.settings.aiCaptionModel

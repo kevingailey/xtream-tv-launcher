@@ -10,8 +10,8 @@ data class TranscriptEntry(
  * so the voice assistant can answer "what did they just say?".
  */
 object CaptionTranscriptBuffer {
-    const val MAX_WINDOW_MS: Long = 90_000L
-    const val MAX_ENTRIES: Int = 40
+    const val MAX_WINDOW_MS: Long = 600_000L
+    const val MAX_ENTRIES: Int = 180
 
     private val lock = Any()
     private val entries = ArrayDeque<TranscriptEntry>()
@@ -50,7 +50,7 @@ object CaptionTranscriptBuffer {
         windowSec: Int = 60,
         nowMs: Long = System.currentTimeMillis()
     ): List<TranscriptEntry> {
-        val cutoff = nowMs - windowSec.coerceIn(10, 90) * 1_000L
+        val cutoff = nowMs - windowSec.coerceIn(10, 600) * 1_000L
         return synchronized(lock) {
             pruneLocked(nowMs)
             entries.filter { it.timestampMs >= cutoff }
@@ -61,7 +61,7 @@ object CaptionTranscriptBuffer {
         windowSec: Int = 60,
         nowMs: Long = System.currentTimeMillis()
     ): String {
-        val cutoff = nowMs - windowSec.coerceIn(10, 90) * 1_000L
+        val cutoff = nowMs - windowSec.coerceIn(10, 600) * 1_000L
         return synchronized(lock) {
             pruneLocked(nowMs)
             val parts = entries

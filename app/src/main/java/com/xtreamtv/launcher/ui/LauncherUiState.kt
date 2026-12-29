@@ -2,8 +2,11 @@ package com.xtreamtv.launcher.ui
 
 import com.xtreamtv.launcher.data.assistant.AssistantUiState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
+import com.xtreamtv.launcher.data.harness.CatchMeUpResult
 import com.xtreamtv.launcher.data.harness.ChannelSportsBadge
+import com.xtreamtv.launcher.data.harness.CrunchTimeAlert
 import com.xtreamtv.launcher.data.harness.GameStatsSummary
+import com.xtreamtv.launcher.data.harness.LiveSportsChannelEntry
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
@@ -100,6 +103,11 @@ data class LauncherUiState(
     val sportsUpdatedAtMs: Long = 0L,
     val activeGameStats: GameStatsSummary? = null,
     val isLoadingGameStats: Boolean = false,
+    val activeCrunchTimeAlert: CrunchTimeAlert? = null,
+    val liveSportsSwitcherEntries: List<LiveSportsChannelEntry> = emptyList(),
+    val hasPreviousChannel: Boolean = false,
+    val activeCatchMeUp: CatchMeUpResult? = null,
+    val isLoadingCatchMeUp: Boolean = false,
     val embeddedTailscaleState: EmbeddedTailscaleState = EmbeddedTailscaleState(),
     val webSettingsUrl: String = "",
     val isRefreshing: Boolean = false,

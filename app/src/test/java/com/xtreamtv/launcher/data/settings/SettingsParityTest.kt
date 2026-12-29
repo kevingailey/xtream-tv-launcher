@@ -162,7 +162,8 @@ class SettingsParityTest {
             SettingKey.ASSISTANT_CUSTOM_PROMPT to (settingsOverlay.contains("state.settings.assistantCustomPrompt") && settingsOverlay.contains("onSaveAssistantCustomPrompt")),
             SettingKey.TRIM_AMAZON_APPS_ON_BOOT to (settingsOverlay.contains("state.settings.trimAmazonAppsOnBoot") && settingsOverlay.contains("onToggleTrimAmazonAppsOnBoot")),
             SettingKey.TAILSCALE_REMOTE_ADB to (settingsOverlay.contains("state.settings.tailscaleRemoteAdb") && settingsOverlay.contains("onToggleTailscaleRemoteAdb")),
-            SettingKey.TAILSCALE_EXIT_NODE to (settingsOverlay.contains("state.settings.tailscaleExitNode") && settingsOverlay.contains("onSaveTailscaleExitNode"))
+            SettingKey.TAILSCALE_EXIT_NODE to (settingsOverlay.contains("state.settings.tailscaleExitNode") && settingsOverlay.contains("onSaveTailscaleExitNode")),
+            SettingKey.CRUNCH_TIME_ALERTS_ENABLED to (settingsOverlay.contains("state.settings.crunchTimeAlertsEnabled") && settingsOverlay.contains("onToggleCrunchTimeAlertsEnabled"))
         )
 
         checks.forEach { (key, present) ->
@@ -282,6 +283,7 @@ class SettingsParityTest {
                 put(SettingKey.TRIM_AMAZON_APPS_ON_BOOT.jsonKey, true)
                 put(SettingKey.TAILSCALE_REMOTE_ADB.jsonKey, true)
                 put(SettingKey.TAILSCALE_EXIT_NODE.jsonKey, "home-exit.ts.net")
+                put(SettingKey.CRUNCH_TIME_ALERTS_ENABLED.jsonKey, false)
             }
 
             val postResp = httpPostJson("$base/api/settings", payload.toString())
@@ -326,7 +328,8 @@ class SettingsParityTest {
                 assistantCustomPrompt = "Prefer MLB or ESPN for live sports.",
                 trimAmazonAppsOnBoot = true,
                 tailscaleRemoteAdb = true,
-                tailscaleExitNode = "home-exit.ts.net"
+                tailscaleExitNode = "home-exit.ts.net",
+                crunchTimeAlertsEnabled = false
             )
             assertEquals(expected, store.readCurrent())
 
@@ -373,6 +376,7 @@ class SettingsParityTest {
             assertEquals(expected.trimAmazonAppsOnBoot, afterSettings.getValue("trimAmazonAppsOnBoot").jsonPrimitive.boolean)
             assertEquals(expected.tailscaleRemoteAdb, afterSettings.getValue("tailscaleRemoteAdb").jsonPrimitive.boolean)
             assertEquals(expected.tailscaleExitNode, afterSettings.getValue("tailscaleExitNode").jsonPrimitive.content)
+            assertEquals(expected.crunchTimeAlertsEnabled, afterSettings.getValue("crunchTimeAlertsEnabled").jsonPrimitive.boolean)
 
             // 5. Invalid enum value returns 400 and does NOT mutate store
             val badTintResp = httpPostJson("$base/api/settings", """{"tintColor":"NOT_A_COLOR"}""")

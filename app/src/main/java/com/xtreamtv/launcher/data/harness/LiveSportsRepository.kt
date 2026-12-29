@@ -17,6 +17,23 @@ data class MatchedPlayingGame(
     val matchSource: String
 )
 
+data class CrunchTimeAlert(
+    val game: LiveSportsGame,
+    val reason: String,
+    val scoreText: String,
+    val channelId: String?,
+    val channelName: String?
+)
+
+data class LiveSportsChannelEntry(
+    val game: LiveSportsGame,
+    val scoreText: String,
+    val channelId: String,
+    val channelName: String,
+    val isCrunchTime: Boolean,
+    val crunchReason: String = ""
+)
+
 data class ChannelSportsBadge(
     val game: LiveSportsGame,
     val scoreText: String,
@@ -312,6 +329,143 @@ object SportsEpgEnricher {
         if (token.isBlank()) return 0
         val regex = Regex("\\b${Regex.escape(token)}\\b")
         return regex.findAll(haystack).count()
+    }
+
+    fun detectCrunchTimeReason(game: LiveSportsGame): String? {
+        if (game.state != "in") return null
+        val away = game.awayScore.toIntOrNull() ?: return null
+        val home = game.homeScore.toIntOrNull() ?: return null
+        val diff = kotlin.math.abs(away - home)
+        val detail = game.statusDetail.trim()
+        val lower = detail.lowercase()
+        val clockSec = Regex("""(\d+):(\d{2})""").find(lower)?.let { m ->
+            val mins = m.groupValues[1].toIntOrNull() ?: return@let null
+            val secs = m.groupValues[2].toIntOrNull() ?: return@let null
+            mins * 60 + secs
+        }
+        val isOt = Regex("""\b(\d*ot|so|shootout)\b""").containsMatchIn(lower)
+
+        return when (game.league.uppercase()) {
+            "NBA" -> {
+                val late = isOt || (("4th" in lower || "q4" in lower) && (clockSec == null || clockSec <= 240))
+                if (diff <= 6 && late) {
+                    val margin = if (diff == 0) "Tied" else "${diff}-pt game"
+                    "$margin · $detail"
+                } else null
+            }
+            "NCAAB" -> {
+                val late = isOt || ("2nd" in lower && clockSec != null && clockSec <= 240)
+                if (diff <= 6 && late) {
+                    val margin = if (diff == 0) "Tied" else "${diff}-pt game"
+                    "$margin · $detail"
+                } else null
+            }
+            "NFL", "NCAAF" -> {
+                val late = isOt || (("4th" in lower || "q4" in lower) && clockSec != null && clockSec <= 300)
+                if (diff <= 8 && late) {
+                    val margin = if (diff == 0) "Tied" else "${diff}-pt game"
+                    "$margin · $detail"
+                } else null
+            }
+            "NHL" -> {
+                val late = isOt || ("3rd" in lower && clockSec != null && clockSec <= 300)
+                if (diff <= 1 && late) {
+                    val margin = if (diff == 0) "Tied" else "1-goal game"
+                    "$margin · $detail"
+                } else null
+            }
+            "MLB" -> {
+                val inning = Regex("""(\d+)(?:st|nd|rd|th)""").find(lower)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                if (diff <= 2 && inning >= 8) {
+                    val margin = if (diff == 0) "Tied" else "$diff-run game"
+                    "$margin · $detail"
+                } else null
+            }
+            "MLS", "EPL" -> {
+                val minute = Regex("""(\d{2,3})(?:\+\d+)?'""").find(lower)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                if (diff <= 1 && minute >= 80) {
+                    val margin = if (diff == 0) "Tied" else "1-goal game"
+                    "$margin · $detail"
+                } else null
+            }
+            else -> null
+        }
+    }
+
+    fun findCrunchTimeAlerts(
+        games: List<LiveSportsGame>,
+        channels: List<LiveChannel>,
+        sportsByChannelId: Map<String, ChannelSportsBadge>,
+        excludeGameId: String? = null,
+        dismissedEventIds: Set<String> = emptySet()
+    ): List<CrunchTimeAlert> {
+        if (games.isEmpty()) return emptyList()
+        val channelNameById = channels.associate { it.streamId to it.name }
+        val alerts = mutableListOf<CrunchTimeAlert>()
+        for (game in games) {
+            if (game.id == excludeGameId || game.id in dismissedEventIds) continue
+            val reason = detectCrunchTimeReason(game) ?: continue
+            val badgeEntry = sportsByChannelId.entries.firstOrNull { it.value.game.id == game.id }
+            val resolvedPair = if (badgeEntry != null) {
+                badgeEntry.key to (channelNameById[badgeEntry.key] ?: "")
+            } else {
+                LiveSportsClient.matchGameToChannelsAndApps(game, channels).matchedChannels.firstOrNull()
+            }
+            alerts.add(
+                CrunchTimeAlert(
+                    game = game,
+                    reason = reason,
+                    scoreText = formatScoreText(game),
+                    channelId = resolvedPair?.first,
+                    channelName = resolvedPair?.second?.takeIf { it.isNotBlank() }
+                )
+            )
+        }
+        return alerts.sortedWith(
+            compareBy<CrunchTimeAlert> { if (it.channelId != null) 0 else 1 }
+                .thenBy {
+                    val a = it.game.awayScore.toIntOrNull() ?: 99
+                    val h = it.game.homeScore.toIntOrNull() ?: 99
+                    kotlin.math.abs(a - h)
+                }
+        )
+    }
+
+    fun buildLiveSportsSwitcherEntries(
+        games: List<LiveSportsGame>,
+        channels: List<LiveChannel>,
+        sportsByChannelId: Map<String, ChannelSportsBadge>
+    ): List<LiveSportsChannelEntry> {
+        if (games.isEmpty() || channels.isEmpty()) return emptyList()
+        val channelNameById = channels.associate { it.streamId to it.name }
+        val seenIds = mutableSetOf<String>()
+        val entries = mutableListOf<LiveSportsChannelEntry>()
+        for (game in games) {
+            if (game.state != "in") continue
+            if (!seenIds.add(game.id)) continue
+            val badgeEntry = sportsByChannelId.entries.firstOrNull { it.value.game.id == game.id }
+            val resolvedPair = if (badgeEntry != null) {
+                badgeEntry.key to (channelNameById[badgeEntry.key] ?: badgeEntry.key)
+            } else {
+                LiveSportsClient.matchGameToChannelsAndApps(game, channels).matchedChannels.firstOrNull()
+            } ?: continue
+            val crunchReason = detectCrunchTimeReason(game)
+            entries.add(
+                LiveSportsChannelEntry(
+                    game = game,
+                    scoreText = formatScoreText(game),
+                    channelId = resolvedPair.first,
+                    channelName = resolvedPair.second,
+                    isCrunchTime = crunchReason != null,
+                    crunchReason = crunchReason.orEmpty()
+                )
+            )
+        }
+        return entries.sortedWith(
+            compareBy<LiveSportsChannelEntry> { if (it.isCrunchTime) 0 else 1 }
+                .thenBy { it.game.league }
+                .thenBy { it.game.startTimeIso }
+        )
     }
 }
 

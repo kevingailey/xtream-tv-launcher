@@ -101,6 +101,26 @@ object CaptionTimelineCache {
         streams[mediaKey]?.cues?.size ?: 0
     }
 
+    fun recentTextBefore(
+        mediaKey: String,
+        positionMs: Long,
+        windowMs: Long = 600_000L
+    ): String {
+        if (mediaKey.isBlank()) return ""
+        return synchronized(lock) {
+            val tl = streams[mediaKey] ?: return@synchronized ""
+            if (tl.cues.isEmpty()) return@synchronized ""
+            val selected = if (positionMs < 0L) {
+                tl.cues.takeLast(60)
+            } else {
+                val startBound = maxOf(0L, positionMs - windowMs)
+                val endBound = positionMs + 1_000L
+                tl.cues.filter { it.startMs in startBound..endBound }
+            }
+            selected.sortedBy { it.startMs }.joinToString(" ") { it.text }.trim()
+        }
+    }
+
     fun clearStream(mediaKey: String) {
         synchronized(lock) {
             streams.remove(mediaKey)

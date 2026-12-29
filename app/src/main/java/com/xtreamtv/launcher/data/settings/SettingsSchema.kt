@@ -77,7 +77,8 @@ enum class SettingKey(
     ASSISTANT_CUSTOM_PROMPT("assistantCustomPrompt", "Assistant Custom Instructions", "Voice Assistant (OpenAI API)", SettingInputType.TEXT),
     TRIM_AMAZON_APPS_ON_BOOT("trimAmazonAppsOnBoot", "Trim Idle Amazon Apps on Boot", "Root Power Tools", SettingInputType.TOGGLE),
     TAILSCALE_REMOTE_ADB("tailscaleRemoteAdb", "Remote ADB over Tailscale (:5555)", "Tailscale, Rows & Launcher", SettingInputType.TOGGLE),
-    TAILSCALE_EXIT_NODE("tailscaleExitNode", "Tailscale Exit Node", "Tailscale, Rows & Launcher", SettingInputType.TEXT)
+    TAILSCALE_EXIT_NODE("tailscaleExitNode", "Tailscale Exit Node", "Tailscale, Rows & Launcher", SettingInputType.TEXT),
+    CRUNCH_TIME_ALERTS_ENABLED("crunchTimeAlertsEnabled", "Crunch-Time Sports Alerts", "Playback & Display", SettingInputType.TOGGLE)
 }
 
 @Serializable
@@ -135,7 +136,8 @@ data class SettingsPatch(
     val assistantCustomPrompt: String? = null,
     val trimAmazonAppsOnBoot: Boolean? = null,
     val tailscaleRemoteAdb: Boolean? = null,
-    val tailscaleExitNode: String? = null
+    val tailscaleExitNode: String? = null,
+    val crunchTimeAlertsEnabled: Boolean? = null
 )
 
 object SettingsSchema {
@@ -252,6 +254,7 @@ object SettingsSchema {
         put(SettingKey.TRIM_AMAZON_APPS_ON_BOOT.jsonKey, settings.trimAmazonAppsOnBoot)
         put(SettingKey.TAILSCALE_REMOTE_ADB.jsonKey, settings.tailscaleRemoteAdb)
         put(SettingKey.TAILSCALE_EXIT_NODE.jsonKey, settings.tailscaleExitNode)
+        put(SettingKey.CRUNCH_TIME_ALERTS_ENABLED.jsonKey, settings.crunchTimeAlertsEnabled)
     }
 
     fun parsePatch(body: JsonObject): SettingsPatch {
@@ -380,6 +383,9 @@ object SettingsSchema {
         val tailscaleExitNode = body[SettingKey.TAILSCALE_EXIT_NODE.jsonKey]?.let {
             requireString(SettingKey.TAILSCALE_EXIT_NODE, it)
         }
+        val crunchTimeAlertsEnabled = body[SettingKey.CRUNCH_TIME_ALERTS_ENABLED.jsonKey]?.let {
+            requireBoolean(SettingKey.CRUNCH_TIME_ALERTS_ENABLED, it)
+        }
 
         return SettingsPatch(
             serverUrl = serverUrl,
@@ -420,7 +426,8 @@ object SettingsSchema {
             assistantCustomPrompt = assistantCustomPrompt,
             trimAmazonAppsOnBoot = trimAmazonAppsOnBoot,
             tailscaleRemoteAdb = tailscaleRemoteAdb,
-            tailscaleExitNode = tailscaleExitNode
+            tailscaleExitNode = tailscaleExitNode,
+            crunchTimeAlertsEnabled = crunchTimeAlertsEnabled
         )
     }
 
@@ -473,7 +480,8 @@ object SettingsSchema {
             assistantCustomPrompt = patch.assistantCustomPrompt?.trim()?.take(1000) ?: current.assistantCustomPrompt,
             trimAmazonAppsOnBoot = patch.trimAmazonAppsOnBoot ?: current.trimAmazonAppsOnBoot,
             tailscaleRemoteAdb = patch.tailscaleRemoteAdb ?: current.tailscaleRemoteAdb,
-            tailscaleExitNode = patch.tailscaleExitNode?.trim() ?: current.tailscaleExitNode
+            tailscaleExitNode = patch.tailscaleExitNode?.trim() ?: current.tailscaleExitNode,
+            crunchTimeAlertsEnabled = patch.crunchTimeAlertsEnabled ?: current.crunchTimeAlertsEnabled
         )
     }
 
@@ -596,7 +604,8 @@ object SettingsUiManifest {
         SettingKey.ASSISTANT_CUSTOM_PROMPT to "SettingsOverlay.kt",
         SettingKey.TRIM_AMAZON_APPS_ON_BOOT to "SettingsOverlay.kt",
         SettingKey.TAILSCALE_REMOTE_ADB to "SettingsOverlay.kt",
-        SettingKey.TAILSCALE_EXIT_NODE to "SettingsOverlay.kt"
+        SettingKey.TAILSCALE_EXIT_NODE to "SettingsOverlay.kt",
+        SettingKey.CRUNCH_TIME_ALERTS_ENABLED to "SettingsOverlay.kt"
     )
 
     val TV_UI_SETTING_KEYS: Set<SettingKey> = TV_UI_SURFACE_BY_KEY.keys

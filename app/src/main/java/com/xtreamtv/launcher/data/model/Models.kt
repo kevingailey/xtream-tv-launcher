@@ -318,7 +318,8 @@ data class LauncherSettings(
     val assistantCustomPrompt: String = "",
     val trimAmazonAppsOnBoot: Boolean = false,
     val tailscaleRemoteAdb: Boolean = false,
-    val tailscaleExitNode: String = ""
+    val tailscaleExitNode: String = "",
+    val crunchTimeAlertsEnabled: Boolean = true
 )
 
 data class TvAppInfo(

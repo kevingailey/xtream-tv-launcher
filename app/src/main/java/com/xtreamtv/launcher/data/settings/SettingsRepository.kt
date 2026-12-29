@@ -68,6 +68,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val TRIM_AMAZON_APPS_ON_BOOT = booleanPreferencesKey("trim_amazon_apps_on_boot")
         val TAILSCALE_REMOTE_ADB = booleanPreferencesKey("tailscale_remote_adb")
         val TAILSCALE_EXIT_NODE = stringPreferencesKey("tailscale_exit_node")
+        val CRUNCH_TIME_ALERTS_ENABLED = booleanPreferencesKey("crunch_time_alerts_enabled")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.dataStore.data.map(::mapPrefsToSettings)
@@ -129,7 +130,8 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             assistantCustomPrompt = prefs[Keys.ASSISTANT_CUSTOM_PROMPT].orEmpty(),
             trimAmazonAppsOnBoot = prefs[Keys.TRIM_AMAZON_APPS_ON_BOOT] ?: false,
             tailscaleRemoteAdb = prefs[Keys.TAILSCALE_REMOTE_ADB] ?: false,
-            tailscaleExitNode = prefs[Keys.TAILSCALE_EXIT_NODE].orEmpty()
+            tailscaleExitNode = prefs[Keys.TAILSCALE_EXIT_NODE].orEmpty(),
+            crunchTimeAlertsEnabled = prefs[Keys.CRUNCH_TIME_ALERTS_ENABLED] ?: true
         )
     }
 
@@ -191,6 +193,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.trimAmazonAppsOnBoot != null) prefs[Keys.TRIM_AMAZON_APPS_ON_BOOT] = updated.trimAmazonAppsOnBoot
             if (patch.tailscaleRemoteAdb != null) prefs[Keys.TAILSCALE_REMOTE_ADB] = updated.tailscaleRemoteAdb
             if (patch.tailscaleExitNode != null) prefs[Keys.TAILSCALE_EXIT_NODE] = updated.tailscaleExitNode
+            if (patch.crunchTimeAlertsEnabled != null) prefs[Keys.CRUNCH_TIME_ALERTS_ENABLED] = updated.crunchTimeAlertsEnabled
         }
         return result
     }
@@ -241,6 +244,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateTailscaleRemoteAdb(enabled: Boolean) {
         applyPatch(SettingsPatch(tailscaleRemoteAdb = enabled))
+    }
+
+    suspend fun updateCrunchTimeAlertsEnabled(enabled: Boolean) {
+        applyPatch(SettingsPatch(crunchTimeAlertsEnabled = enabled))
     }
 
     suspend fun updateTailscaleExitNode(exitNode: String) {

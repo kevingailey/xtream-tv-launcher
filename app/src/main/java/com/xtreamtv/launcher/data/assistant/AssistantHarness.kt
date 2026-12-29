@@ -1,5 +1,6 @@
 package com.xtreamtv.launcher.data.assistant
 
+import com.xtreamtv.launcher.data.harness.CatchMeUpResult
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.DeepLinkShortcut
 import com.xtreamtv.launcher.data.harness.GameStatsSummary
@@ -55,6 +56,7 @@ class AssistantHarness(
     private val onPlayVod: ((kind: String, idOrQuery: String, resumeLatest: Boolean) -> Result<String>)? = null,
     private val onFindLiveSports: (suspend (league: String, team: String, liveOnly: Boolean) -> List<SportsMatchSuggestion>)? = null,
     private val onGetGameStats: (suspend (query: String, league: String, eventId: String) -> GameStatsSummary?)? = null,
+    private val onCatchMeUp: (suspend (query: String, minutes: Int) -> CatchMeUpResult)? = null,
     private val onGetRecentCaptions: ((seconds: Int) -> Pair<Boolean, String>)? = null,
     private val onLocalTts: (suspend (text: String) -> Result<ByteArray>)? = null,
     private val onSystemTts: (suspend (text: String, voice: String) -> Result<ByteArray>)? = null,
@@ -862,6 +864,28 @@ class AssistantHarness(
                 }
             }
 
+            "catch_me_up" -> {
+                val query = args.str("query")
+                val minutes = (args.int("minutes") ?: 5).coerceIn(1, 10)
+                val handler = onCatchMeUp
+                if (handler == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Catch me up recap unavailable")
+                    }.toString() to null
+                } else {
+                    val recap = handler.invoke(query, minutes)
+                    buildJsonObject {
+                        put("ok", true)
+                        put("headline", recap.headline)
+                        put("summary", recap.summary)
+                        put("source", recap.source)
+                        put("usedLlm", recap.usedLlm)
+                        put("bullets", buildJsonArray { recap.bullets.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                    }.toString() to null
+                }
+            }
+
             else -> buildJsonObject {
                 put("ok", false)
                 put("error", "Unknown tool '${call.name}'")
@@ -914,7 +938,7 @@ class AssistantHarness(
             $appsLine
             $shortcutsLine
             $peersLine
-            Use the provided tools to change channels, jump back to the previous channel, check/toggle favorites, search the live TV guide or live sports scoreboards (and pull detailed box score stats for the current or requested game), search/resume movies and series, control playback/volume, restart live shows via Catch-Up, set a sleep timer, set/list/cancel show reminders, toggle or recall recent AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, open specific app deep links, or control other TVs on the tailnet.
+            Use the provided tools to change channels, jump back to the previous channel, check/toggle favorites, search the live TV guide or live sports scoreboards (pull detailed box score stats or quick 'catch me up' recaps for games and shows), search/resume movies and series, control playback/volume, restart live shows via Catch-Up, set a sleep timer, set/list/cancel show reminders, toggle or recall recent AI closed captions, turn the TV on/off via HDMI-CEC, launch installed apps, run saved deep-link shortcuts, open specific app deep links, or control other TVs on the tailnet.
             Keep replies short (1-2 sentences) so they read and speak naturally on a TV.$customLine
         """.trimIndent()
     }
@@ -1164,6 +1188,15 @@ class AssistantHarness(
                 put("query", propString("Optional team or matchup keyword; omit for the currently playing game"))
                 put("league", propString("Optional league (nfl, nba, mlb, nhl, ncaaf, ncaab, mls, epl)"))
                 put("event_id", propString("Optional ESPN event ID"))
+            },
+            required = emptyList()
+        ))
+        add(toolDef(
+            name = "catch_me_up",
+            description = "Summarize what happened recently in the currently playing sports game or TV show/movie using live box score stats and recent AI CC captions.",
+            properties = buildJsonObject {
+                put("query", propString("Optional team name to recap a specific game; omit for what is currently playing"))
+                put("minutes", propInt("Lookback minutes for caption recap (default 5, max 10)"))
             },
             required = emptyList()
         ))

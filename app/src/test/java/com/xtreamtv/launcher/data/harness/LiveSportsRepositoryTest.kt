@@ -353,4 +353,50 @@ class LiveSportsRepositoryTest {
         )
         assertNull(movieMatch)
     }
+
+    @Test
+    fun `detectCrunchTimeReason flags close late games across sports and excludes blowouts`() {
+        val nbaCrunch = LiveSportsGame("NBA", "1", "MIN @ DEN", "Wolves at Nuggets", "in", "2:15 - 4th", "Nuggets", "102", "Timberwolves", "99", listOf("ESPN"))
+        val nbaOt = nbaCrunch.copy(id = "2", statusDetail = "3:00 - OT", homeScore = "110", awayScore = "110")
+        val nbaBlowout = nbaCrunch.copy(id = "3", statusDetail = "2:00 - 4th", homeScore = "115", awayScore = "92")
+        val nbaEarly = nbaCrunch.copy(id = "4", statusDetail = "8:00 - 2nd", homeScore = "48", awayScore = "47")
+        val nflCrunch = LiveSportsGame("NFL", "5", "KC @ BUF", "Chiefs at Bills", "in", "4:12 - 4th", "Bills", "24", "Chiefs", "20", listOf("CBS"))
+        val nhlCrunch = LiveSportsGame("NHL", "6", "VGK @ MIN", "Knights at Wild", "in", "3:45 - 3rd", "Wild", "3", "Knights", "2", listOf("TNT"))
+        val mlbCrunch = LiveSportsGame("MLB", "7", "NYY @ BOS", "Yankees at Red Sox", "in", "Bot 9th", "Red Sox", "4", "Yankees", "3", listOf("FOX"))
+        val mlsCrunch = LiveSportsGame("MLS", "8", "LAFC @ SEA", "LAFC at Sounders", "in", "87'", "Sounders", "1", "LAFC", "1", listOf("ABC"))
+
+        assertEquals("3-pt game · 2:15 - 4th", SportsEpgEnricher.detectCrunchTimeReason(nbaCrunch))
+        assertEquals("Tied · 3:00 - OT", SportsEpgEnricher.detectCrunchTimeReason(nbaOt))
+        assertNull(SportsEpgEnricher.detectCrunchTimeReason(nbaBlowout))
+        assertNull(SportsEpgEnricher.detectCrunchTimeReason(nbaEarly))
+        assertEquals("4-pt game · 4:12 - 4th", SportsEpgEnricher.detectCrunchTimeReason(nflCrunch))
+        assertEquals("1-goal game · 3:45 - 3rd", SportsEpgEnricher.detectCrunchTimeReason(nhlCrunch))
+        assertEquals("1-run game · Bot 9th", SportsEpgEnricher.detectCrunchTimeReason(mlbCrunch))
+        assertEquals("Tied · 87'", SportsEpgEnricher.detectCrunchTimeReason(mlsCrunch))
+
+        val chEspn = LiveChannel("1", "206", "ESPN HD")
+        val chCbs = LiveChannel("2", "4", "CBS HD")
+        val map = SportsEpgEnricher.buildChannelSportsMap(listOf(nbaCrunch, nflCrunch), listOf(chEspn, chCbs))
+
+        // Excluding current game and dismissed IDs works
+        val alerts = SportsEpgEnricher.findCrunchTimeAlerts(
+            games = listOf(nbaCrunch, nflCrunch, nbaBlowout),
+            channels = listOf(chEspn, chCbs),
+            sportsByChannelId = map,
+            excludeGameId = "1",
+            dismissedEventIds = emptySet()
+        )
+        assertEquals(1, alerts.size)
+        assertEquals("5", alerts.first().game.id)
+
+        // Switcher puts crunch-time entries first
+        val switcher = SportsEpgEnricher.buildLiveSportsSwitcherEntries(
+            games = listOf(nbaEarly.copy(broadcasts = listOf("ESPN")), nflCrunch),
+            channels = listOf(chEspn, chCbs),
+            sportsByChannelId = emptyMap()
+        )
+        assertEquals(2, switcher.size)
+        assertTrue(switcher.first().isCrunchTime)
+        assertEquals("5", switcher.first().game.id)
+    }
 }

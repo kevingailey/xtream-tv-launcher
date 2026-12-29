@@ -187,6 +187,16 @@ class MainActivity : ComponentActivity() {
                             activeGameStats = uiState.activeGameStats,
                             isLoadingGameStats = uiState.isLoadingGameStats,
                             onLoadGameStats = viewModel::loadGameStats,
+                            activeCrunchTimeAlert = uiState.activeCrunchTimeAlert,
+                            liveSportsSwitcherEntries = uiState.liveSportsSwitcherEntries,
+                            hasPreviousChannel = uiState.hasPreviousChannel,
+                            activeCatchMeUp = uiState.activeCatchMeUp,
+                            isLoadingCatchMeUp = uiState.isLoadingCatchMeUp,
+                            onJumpToCrunchTimeAlert = viewModel::jumpToCrunchTimeAlert,
+                            onDismissCrunchTimeAlert = viewModel::dismissCrunchTimeAlert,
+                            onSwitchToSportsEntry = viewModel::switchToSportsEntry,
+                            onTunePreviousChannel = viewModel::tunePreviousChannelFromHud,
+                            onLoadCatchMeUp = { posMs -> viewModel.loadCatchMeUp(positionMs = posMs) },
                             onSetAiCcEnabled = viewModel::setAiCcEnabled,
                             onSetNativeCcEnabled = viewModel::setNativeCcEnabled,
                             onToggleBufferProfile = viewModel::toggleBufferProfile,
@@ -307,6 +317,7 @@ class MainActivity : ComponentActivity() {
                             onEnableAmazonBloat = { viewModel.setAmazonBloatDisabled(false) },
                             onToggleTailscaleRemoteAdb = viewModel::setTailscaleRemoteAdb,
                             onSaveTailscaleExitNode = viewModel::setTailscaleExitNode,
+                            onToggleCrunchTimeAlertsEnabled = viewModel::setCrunchTimeAlertsEnabled,
                             onClose = viewModel::closeSettings
                         )
                     }

@@ -34,7 +34,12 @@ import com.xtreamtv.launcher.data.harness.BuiltInAppDirectory
 import com.xtreamtv.launcher.data.harness.DeepLinkExecutor
 import com.xtreamtv.launcher.data.harness.DeepLinkLaunchResult
 import com.xtreamtv.launcher.data.harness.HarnessShortcutStore
+import com.xtreamtv.launcher.data.captions.CaptionTimelineCache
+import com.xtreamtv.launcher.data.harness.CatchMeUpResult
+import com.xtreamtv.launcher.data.harness.CatchMeUpService
+import com.xtreamtv.launcher.data.harness.CrunchTimeAlert
 import com.xtreamtv.launcher.data.harness.GameStatsSummary
+import com.xtreamtv.launcher.data.harness.LiveSportsChannelEntry
 import com.xtreamtv.launcher.data.harness.LiveSportsClient
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.harness.LiveSportsRepository
@@ -130,6 +135,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val sportsRepository = LiveSportsRepository(
         cacheFile = File(application.filesDir, "sports_scoreboard_cache.json")
     )
+    private val catchMeUpService by lazy { CatchMeUpService(assistantClient) }
+    private val dismissedCrunchTimeIds = mutableSetOf<String>()
     private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
     private val assistantClient = OpenAiAssistantClient(
         tailnetProxyProvider = { embeddedTailscale.state.value.forwardProxyAddr.takeIf { it.isNotBlank() } },
@@ -176,6 +183,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onPlayVod = { kind, query, resumeLatest -> playVodForHarness(kind, query, resumeLatest) },
         onFindLiveSports = { league, team, liveOnly -> findLiveSportsForHarness(league, team, liveOnly) },
         onGetGameStats = { query, league, eventId -> getGameStatsForHarness(query, league, eventId).second },
+        onCatchMeUp = { query, minutes -> catchMeUpForHarness(query = query, minutes = minutes) },
         onGetRecentCaptions = { seconds -> getRecentCaptionsForHarness(seconds) },
         onLocalTts = { text ->
             if (localTts.refreshState() !is LocalTtsState.Ready) {
@@ -266,6 +274,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onRefreshLiveSports = {
             val snap = sportsRepository.refreshDefaultLeagues(force = true)
             snap.games.size
+        },
+        onCatchMeUp = { query, minutes -> catchMeUpForHarness(query = query, minutes = minutes) },
+        onCrunchTimeAlerts = {
+            val state = _uiState.value
+            val playingId = state.fullscreenPlayback?.let {
+                SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, "")?.game?.id
+            }
+            SportsEpgEnricher.findCrunchTimeAlerts(
+                games = state.sportsGames,
+                channels = state.liveChannels,
+                sportsByChannelId = state.sportsByChannelId,
+                excludeGameId = playingId,
+                dismissedEventIds = dismissedCrunchTimeIds
+            )
         }
     )
 
@@ -1592,14 +1614,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             settingsRepository.updateLastWatchedChannelId(channel.streamId)
         }
         _uiState.update {
-            it.copy(
-                catchUpOverlay = null,
-                detailsOverlay = null,
-                fullscreenPlayback = FullscreenPlaybackTarget.Live(
-                    channel = channel,
-                    channelList = channelList.ifEmpty { listOf(channel) },
-                    streamUrl = streamUrl,
-                    isHls = streamUrl.endsWith(".m3u8", ignoreCase = true)
+            recomputeSportsHudState(
+                it.copy(
+                    catchUpOverlay = null,
+                    detailsOverlay = null,
+                    activeCatchMeUp = null,
+                    isLoadingCatchMeUp = false,
+                    fullscreenPlayback = FullscreenPlaybackTarget.Live(
+                        channel = channel,
+                        channelList = channelList.ifEmpty { listOf(channel) },
+                        streamUrl = streamUrl,
+                        isHls = streamUrl.endsWith(".m3u8", ignoreCase = true)
+                    )
                 )
             )
         }
@@ -1671,6 +1697,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 catchUpOverlay = null,
                 detailsOverlay = null,
+                activeCatchMeUp = null,
+                isLoadingCatchMeUp = false,
                 fullscreenPlayback = FullscreenPlaybackTarget.CatchUp(
                     channel = channel,
                     program = program,
@@ -1741,6 +1769,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 detailsOverlay = null,
+                activeCatchMeUp = null,
+                isLoadingCatchMeUp = false,
                 fullscreenPlayback = FullscreenPlaybackTarget.Movie(
                     movie = movie,
                     streamUrl = url,
@@ -1822,6 +1852,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 detailsOverlay = null,
+                activeCatchMeUp = null,
+                isLoadingCatchMeUp = false,
                 fullscreenPlayback = FullscreenPlaybackTarget.Episode(
                     series = series,
                     episode = episode,
@@ -1944,23 +1976,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         val url = resolveLiveStreamUrl(nextChannel, state.settings.streamFormat, state.activeBaseUrl, state.settings)
         _uiState.update {
-            it.copy(
-                fullscreenPlayback = current.copy(
-                    channel = nextChannel,
-                    streamUrl = url,
-                    isHls = url.endsWith(".m3u8", ignoreCase = true)
-                ),
-                focusedTarget = FocusedTarget.Channel(nextChannel)
+            recomputeSportsHudState(
+                it.copy(
+                    activeCatchMeUp = null,
+                    isLoadingCatchMeUp = false,
+                    fullscreenPlayback = current.copy(
+                        channel = nextChannel,
+                        streamUrl = url,
+                        isHls = url.endsWith(".m3u8", ignoreCase = true)
+                    ),
+                    focusedTarget = FocusedTarget.Channel(nextChannel)
+                )
             )
         }
     }
 
     fun closeFullscreenPlayer() {
         _uiState.update {
-            it.copy(
-                fullscreenPlayback = null,
-                activeGameStats = null,
-                isLoadingGameStats = false
+            recomputeSportsHudState(
+                it.copy(
+                    fullscreenPlayback = null,
+                    activeGameStats = null,
+                    isLoadingGameStats = false,
+                    activeCatchMeUp = null,
+                    isLoadingCatchMeUp = false
+                )
             )
         }
         if (!_uiState.value.settings.preloadAiCaptionEngine) {
@@ -2847,10 +2887,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             sportsRepository.snapshot.collectLatest { snap ->
                 _uiState.update { state ->
                     val enriched = SportsEpgEnricher.buildChannelSportsMap(snap.games, state.liveChannels)
-                    state.copy(
-                        sportsGames = snap.games,
-                        sportsByChannelId = enriched,
-                        sportsUpdatedAtMs = snap.updatedAtMs
+                    recomputeSportsHudState(
+                        state.copy(
+                            sportsGames = snap.games,
+                            sportsByChannelId = enriched,
+                            sportsUpdatedAtMs = snap.updatedAtMs
+                        )
                     )
                 }
             }
@@ -2860,11 +2902,36 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 if (state.liveChannels.isNotEmpty() && state.sportsGames.isNotEmpty() && state.sportsByChannelId.isEmpty()) {
                     val enriched = SportsEpgEnricher.buildChannelSportsMap(state.sportsGames, state.liveChannels)
                     if (enriched.isNotEmpty()) {
-                        _uiState.update { it.copy(sportsByChannelId = enriched) }
+                        _uiState.update { recomputeSportsHudState(it.copy(sportsByChannelId = enriched)) }
                     }
                 }
             }
         }
+    }
+
+    private fun recomputeSportsHudState(state: LauncherUiState): LauncherUiState {
+        val switcher = SportsEpgEnricher.buildLiveSportsSwitcherEntries(
+            games = state.sportsGames,
+            channels = state.liveChannels,
+            sportsByChannelId = state.sportsByChannelId
+        )
+        val playingGameId = state.fullscreenPlayback?.let {
+            SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, "")?.game?.id
+        }
+        val alert = if (state.settings.crunchTimeAlertsEnabled) {
+            SportsEpgEnricher.findCrunchTimeAlerts(
+                games = state.sportsGames,
+                channels = state.liveChannels,
+                sportsByChannelId = state.sportsByChannelId,
+                excludeGameId = playingGameId,
+                dismissedEventIds = dismissedCrunchTimeIds
+            ).firstOrNull()
+        } else null
+        return state.copy(
+            liveSportsSwitcherEntries = switcher,
+            activeCrunchTimeAlert = alert,
+            hasPreviousChannel = previousLiveChannelId.isNotBlank()
+        )
     }
 
     private fun startSportsRefresher() {
@@ -2872,13 +2939,149 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         sportsRefreshJob = viewModelScope.launch {
             delay(3_000L)
             while (true) {
-                if (isForeground && _uiState.value.fullscreenPlayback == null) {
+                val state = _uiState.value
+                val inFullscreen = state.fullscreenPlayback != null
+                val shouldRefresh = isForeground && (
+                    !inFullscreen ||
+                        (state.settings.crunchTimeAlertsEnabled && sportsRepository.hasLiveGames())
+                    )
+                if (shouldRefresh) {
                     runCatching { sportsRepository.refreshDefaultLeagues(force = false) }
                 }
-                val intervalMs = if (sportsRepository.hasLiveGames()) 60_000L else 600_000L
+                val intervalMs = when {
+                    !sportsRepository.hasLiveGames() -> 600_000L
+                    inFullscreen -> 90_000L
+                    else -> 60_000L
+                }
                 delay(intervalMs)
             }
         }
+    }
+
+    fun setCrunchTimeAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateCrunchTimeAlertsEnabled(enabled)
+            _uiState.update { recomputeSportsHudState(it) }
+            showTemporaryBanner(if (enabled) "Crunch-time alerts enabled" else "Crunch-time alerts disabled")
+        }
+    }
+
+    fun dismissCrunchTimeAlert(eventId: String) {
+        dismissedCrunchTimeIds.add(eventId)
+        _uiState.update { recomputeSportsHudState(it) }
+    }
+
+    fun jumpToCrunchTimeAlert(alert: CrunchTimeAlert) {
+        dismissedCrunchTimeIds.add(alert.game.id)
+        val chId = alert.channelId
+        val ch = if (chId != null) _uiState.value.liveChannels.firstOrNull { it.streamId == chId } else null
+        if (ch != null) {
+            playLiveChannel(ch)
+        } else {
+            openSportsGame(alert.game)
+        }
+    }
+
+    fun switchToSportsEntry(entry: LiveSportsChannelEntry) {
+        val ch = _uiState.value.liveChannels.firstOrNull { it.streamId == entry.channelId }
+        if (ch != null) {
+            playLiveChannel(ch)
+        } else {
+            openSportsGame(entry.game)
+        }
+    }
+
+    fun tunePreviousChannelFromHud() {
+        tunePreviousLiveChannel()
+    }
+
+    fun loadCatchMeUp(positionMs: Long = -1L, minutes: Int = 5) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingCatchMeUp = true) }
+            val result = runCatching {
+                catchMeUpForHarness(query = "", minutes = minutes, positionMs = positionMs)
+            }.getOrElse { err ->
+                CatchMeUpResult(
+                    headline = "Catch Me Up",
+                    summary = "Could not build recap right now: ${err.message}",
+                    source = "Error"
+                )
+            }
+            _uiState.update { it.copy(activeCatchMeUp = result, isLoadingCatchMeUp = false) }
+        }
+    }
+
+    suspend fun catchMeUpForHarness(
+        query: String = "",
+        minutes: Int = 5,
+        positionMs: Long = -1L
+    ): CatchMeUpResult {
+        val mins = minutes.coerceIn(1, 10)
+        val state = _uiState.value
+        val cleanQuery = query.trim()
+
+        if (cleanQuery.isNotBlank()) {
+            val summary = getGameStatsForHarness(query = cleanQuery, league = "", eventId = "").second
+            if (summary != null) {
+                return catchMeUpService.buildGameRecap(summary, "", state.settings)
+            }
+            return CatchMeUpResult(
+                headline = cleanQuery,
+                summary = "No live or recent sports game found matching '$cleanQuery'.",
+                source = "Not Found"
+            )
+        }
+
+        val target = state.fullscreenPlayback ?: return CatchMeUpResult(
+            headline = "Nothing Playing",
+            summary = "Start a live channel, game, movie, or show to get a quick recap.",
+            source = "Idle"
+        )
+
+        val games = if (state.sportsGames.isEmpty()) {
+            sportsRepository.refreshDefaultLeagues(force = false).games
+        } else {
+            state.sportsGames
+        }
+        val liveCaptionsShort = if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(90) else ""
+        val matchedGame = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, liveCaptionsShort)
+
+        if (matchedGame != null) {
+            val g = matchedGame.game
+            val summary = sportsRepository.getGameStatsSummary(g, force = false) ?: GameStatsSummary(
+                eventId = g.id,
+                league = g.league,
+                statusDetail = g.statusDetail,
+                state = g.state,
+                awayTeam = g.awayTeam,
+                awayAbbrev = g.awayAbbrev,
+                awayScore = g.awayScore,
+                homeTeam = g.homeTeam,
+                homeAbbrev = g.homeAbbrev,
+                homeScore = g.homeScore,
+                awayLinescores = g.awayLinescores,
+                homeLinescores = g.homeLinescores,
+                situationText = g.situationText,
+                leaders = g.leaders
+            )
+            val captions = if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(mins * 60) else ""
+            return catchMeUpService.buildGameRecap(summary, captions, state.settings)
+        }
+
+        val (title, subtitle) = when (target) {
+            is FullscreenPlaybackTarget.Live -> (target.channel.currentProgram?.title ?: target.channel.name) to target.channel.name
+            is FullscreenPlaybackTarget.CatchUp -> target.program.title to "${target.channel.name} · Catch-Up"
+            is FullscreenPlaybackTarget.Movie -> target.movie.name to "Movie"
+            is FullscreenPlaybackTarget.Episode -> "${target.series.name} · S${target.episode.seasonNumber}E${target.episode.episodeNumber}" to target.episode.title
+        }
+        val transcript = if (target !is FullscreenPlaybackTarget.Live) {
+            val key = CaptionTimelineCache.mediaKeyFor(target)
+            CaptionTimelineCache.recentTextBefore(key, positionMs, mins * 60_000L)
+                .ifBlank { if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(mins * 60) else "" }
+        } else {
+            if (state.aiCcEnabled) CaptionTranscriptBuffer.recentText(mins * 60) else ""
+        }
+        return catchMeUpService.buildShowRecap(title, subtitle, transcript, mins, state.settings)
     }
 
     private fun getRecentCaptionsForHarness(seconds: Int): Pair<Boolean, String> =
