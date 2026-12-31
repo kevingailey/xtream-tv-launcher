@@ -118,12 +118,22 @@ class LocalLlmManager private constructor(
     private var activeModelPath: String = ""
     @Volatile
     private var lastInferenceMs: Long = 0L
+    @Volatile
+    private var inferenceInFlight: Boolean = false
+    @Volatile
+    private var onServerStartedCallback: (() -> Unit)? = null
 
     private var idleReleaseJob: Job? = null
     private val logLock = Any()
     private val stderrTail = ArrayDeque<String>()
 
     fun lastInferenceDurationMs(): Long = lastInferenceMs
+
+    fun isInferenceInFlight(): Boolean = inferenceInFlight
+
+    fun setOnServerStarted(callback: (() -> Unit)?) {
+        onServerStartedCallback = callback
+    }
 
     fun refreshState(): LocalLlmState {
         val current = _state.value
@@ -381,7 +391,7 @@ class LocalLlmManager private constructor(
 
         val port = findFreeLocalPort()
         val mmprojFile = locateMmprojFile()
-        val cmd = mutableListOf(
+        val serverCmd = mutableListOf(
             bin.absolutePath,
             "--host", "127.0.0.1",
             "--port", port.toString(),
@@ -408,6 +418,18 @@ class LocalLlmManager private constructor(
                     "--cache-reuse", "64"
                 )
             )
+        }
+        val cmd = if (File("/system/bin/sh").canExecute()) {
+            mutableListOf(
+                "/system/bin/sh",
+                "-c",
+                "command -v nice >/dev/null 2>&1 && exec nice -n 10 \"\$@\" || exec \"\$@\"",
+                "llama-server"
+            ).apply {
+                addAll(serverCmd)
+            }
+        } else {
+            serverCmd
         }
         synchronized(logLock) { stderrTail.clear() }
         Log.i(TAG, "Starting llama-server on 127.0.0.1:$port with ${modelFile.name}")
@@ -450,6 +472,7 @@ class LocalLlmManager private constructor(
         }
 
         serverReady = true
+        runCatching { onServerStartedCallback?.invoke() }
         val bootMs = System.currentTimeMillis() - startMs
         Log.i(TAG, "llama-server ready in ${bootMs}ms on port $port (mmproj=${mmprojFile?.name ?: "none"})")
         _state.value = LocalLlmState.Ready(
@@ -472,7 +495,7 @@ class LocalLlmManager private constructor(
         idleReleaseJob?.cancel()
         return serverMutex.withLock {
             idleReleaseJob?.cancel()
-            CaptionEnginePool.setPausedForAssistantSpeech(true)
+            inferenceInFlight = true
             try {
                 val baseUrl = runCatching { ensureServerRunningLocked() }
                     .getOrElse { return@withLock Result.failure(it) }
@@ -515,7 +538,7 @@ class LocalLlmManager private constructor(
                 )
                 result
             } finally {
-                CaptionEnginePool.setPausedForAssistantSpeech(false)
+                inferenceInFlight = false
                 scheduleIdleRelease()
             }
         }
@@ -689,11 +712,11 @@ class LocalLlmManager private constructor(
             tailnetProxyProvider = { null }
         )
         private const val APPROX_FALLBACK_BYTES = 240L * 1024L * 1024L
-        private const val STARTUP_TIMEOUT_MS = 35_000L
+        private const val STARTUP_TIMEOUT_MS = 60_000L
         private const val IDLE_RELEASE_MS = 90_000L
         internal const val CONTEXT_SIZE = 6144
-        private const val INFERENCE_THREADS = 3
-        private const val BATCH_THREADS = 4
+        private const val INFERENCE_THREADS = 2
+        private const val BATCH_THREADS = 3
         private const val BATCH_SIZE = 256
         private const val UBATCH_SIZE = 128
         private const val MAX_STDERR_LINES = 40

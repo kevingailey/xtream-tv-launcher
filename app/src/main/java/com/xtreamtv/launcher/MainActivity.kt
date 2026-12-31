@@ -28,6 +28,7 @@ import com.xtreamtv.launcher.data.assistant.LocalTtsManager
 import com.xtreamtv.launcher.data.captions.AiCaptionModelManager
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.captions.ModelDownloadState
+import com.xtreamtv.launcher.data.player.VideoFrameGrabber
 import com.xtreamtv.launcher.data.player.VideoFrameRingBuffer
 import kotlinx.coroutines.launch
 import com.xtreamtv.launcher.ui.LauncherViewModel
@@ -62,8 +63,8 @@ class MainActivity : ComponentActivity() {
                 aiModelManager.stateFor(selectedAiModel)
             }.collectAsState()
 
-            LaunchedEffect(uiState.settings.preloadAiCaptionEngine, uiState.settings.aiCcAlwaysListen, selectedAiModel, aiModelState) {
-                if (uiState.settings.preloadAiCaptionEngine || uiState.settings.aiCcAlwaysListen) {
+            LaunchedEffect(uiState.settings.preloadAiCaptionEngine, selectedAiModel, aiModelState) {
+                if (uiState.settings.preloadAiCaptionEngine) {
                     val ready = aiModelState as? ModelDownloadState.Ready ?: return@LaunchedEffect
                     kotlinx.coroutines.delay(8_000L)
                     CaptionEnginePool.preload(ready.paths)
@@ -74,7 +75,8 @@ class MainActivity : ComponentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_RESUME -> viewModel.setForeground(true)
-                        Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.setForeground(false)
+                        Lifecycle.Event.ON_PAUSE -> viewModel.onActivityPaused()
+                        Lifecycle.Event.ON_STOP -> viewModel.onActivityStopped()
                         else -> Unit
                     }
                 }
@@ -161,6 +163,7 @@ class MainActivity : ComponentActivity() {
                     uiState.catchUpOverlay?.let { catchUp ->
                         CatchUpOverlay(
                             overlayState = catchUp,
+                            epg = uiState.epgByStreamId[catchUp.channel.streamId],
                             onWatchLive = { ch -> viewModel.playLiveChannel(ch) },
                             onPlayProgram = viewModel::playCatchUpProgram,
                             onClose = viewModel::closeCatchUpOverlay
@@ -185,6 +188,7 @@ class MainActivity : ComponentActivity() {
                             smartAudioProfile = uiState.settings.smartAudioProfile,
                             liveTimeshiftEnabled = uiState.settings.liveTimeshiftEnabled,
                             liveChannels = uiState.liveChannels,
+                            epgByStreamId = uiState.epgByStreamId,
                             favoriteChannelIds = uiState.settings.favoriteChannelIds,
                             onCycleSmartAudioProfile = viewModel::cycleSmartAudioProfile,
                             onSelectChannelFromMiniGuide = { ch -> viewModel.playLiveChannel(ch) },
@@ -417,9 +421,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_BACKGROUND || level >= TRIM_MEMORY_RUNNING_MODERATE) {
+        val shouldTrimLight = level >= TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_RUNNING_LOW
+        val shouldTrimSevere = level >= TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_RUNNING_CRITICAL
+        if (shouldTrimLight) {
             Coil.imageLoader(applicationContext).memoryCache?.clear()
-            viewModel.onTrimMemoryPressure()
+            viewModel.onTrimMemoryPressure(severe = shouldTrimSevere)
         }
         if (level >= TRIM_MEMORY_RUNNING_CRITICAL && viewModel.uiState.value.fullscreenPlayback == null) {
             CaptionEnginePool.releaseAll()
@@ -429,6 +435,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         VideoFrameRingBuffer.clear()
+        VideoFrameGrabber.releaseCachedBitmap()
         CaptionEnginePool.releaseAll()
         LocalTtsManager.forContext(applicationContext).releaseRuntime()
         super.onDestroy()

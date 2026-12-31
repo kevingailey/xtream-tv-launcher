@@ -3,6 +3,7 @@ package com.xtreamtv.launcher.data.harness
 import com.xtreamtv.launcher.data.assistant.ChatCompletionChoice
 import com.xtreamtv.launcher.data.assistant.LocalLlmManager
 import com.xtreamtv.launcher.data.assistant.OpenAiAssistantClient
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.VodMovie
@@ -320,6 +321,7 @@ class AiTvIntelligenceService(
         moodPrompt: String = "",
         settings: LauncherSettings,
         soulProfile: SoulProfile? = null,
+        epgByStreamId: Map<String, ChannelEpgData> = emptyMap(),
         localLlmRunner: (suspend (JsonArray, JsonArray) -> Result<ChatCompletionChoice>)? = null
     ): CuratorResult {
         val nowMs = nowMsProvider()
@@ -337,6 +339,7 @@ class AiTvIntelligenceService(
             series = series,
             moodLower = moodLower,
             soulProfile = soulProfile,
+            epgByStreamId = epgByStreamId,
             nowMs = nowMs
         )
 
@@ -418,10 +421,12 @@ class AiTvIntelligenceService(
     internal fun classifyEpgBroadcast(
         channel: LiveChannel,
         badge: ChannelSportsBadge?,
-        soulProfile: SoulProfile? = null
+        soulProfile: SoulProfile? = null,
+        epgByStreamId: Map<String, ChannelEpgData> = emptyMap()
     ): BroadcastKind {
-        val epgTitle = channel.currentProgram?.title.orEmpty()
-        val epgDesc = channel.currentProgram?.description.orEmpty()
+        val curProg = channel.resolvedCurrentProgram(epgByStreamId)
+        val epgTitle = curProg?.title.orEmpty()
+        val epgDesc = curProg?.description.orEmpty()
         val epgText = "$epgTitle $epgDesc".lowercase()
         val chNameLower = channel.name.lowercase()
         val fullHay = "$chNameLower $epgText"
@@ -477,6 +482,7 @@ class AiTvIntelligenceService(
         series: List<VodSeries>,
         moodLower: String,
         soulProfile: SoulProfile? = null,
+        epgByStreamId: Map<String, ChannelEpgData> = emptyMap(),
         nowMs: Long = nowMsProvider()
     ): List<CuratorCandidate> {
         val out = mutableListOf<CuratorCandidate>()
@@ -490,14 +496,15 @@ class AiTvIntelligenceService(
 
         val classifiedLive = channels.map { ch ->
             val badge = sportsByChannelId[ch.streamId]
-            val kind = classifyEpgBroadcast(ch, badge, soulProfile)
+            val kind = classifyEpgBroadcast(ch, badge, soulProfile, epgByStreamId)
             Triple(ch, badge, kind)
         }
 
         val liveRanked = classifiedLive.sortedByDescending { (ch, badge, kind) ->
             var score = 0
-            val curTitle = ch.currentProgram?.title.orEmpty()
-            val curDesc = ch.currentProgram?.description.orEmpty()
+            val curProg = ch.resolvedCurrentProgram(epgByStreamId)
+            val curTitle = curProg?.title.orEmpty()
+            val curDesc = curProg?.description.orEmpty()
             val hay = "${ch.name} $curTitle $curDesc".lowercase()
             val favTeamMatch = (badge != null && soulProfile?.matchesTeam(badge.game) == true) ||
                 matchesSoulTeamText(hay, soulProfile)
@@ -534,7 +541,7 @@ class AiTvIntelligenceService(
 
             if (curTitle.isNotBlank()) score += 20
             if (curDesc.isNotBlank()) score += 8
-            val nextProg = ch.nextProgram
+            val nextProg = ch.resolvedNextProgram(epgByStreamId)
             if (nextProg != null && nextProg.title.isNotBlank() && nextProg.startTimeMs > nowMs) {
                 val nextInMs = nextProg.startTimeMs - nowMs
                 if (nextInMs <= 30 * 60_000L) score += 20
@@ -545,15 +552,15 @@ class AiTvIntelligenceService(
             if (moodLower.isNotBlank() && hay.contains(moodLower)) {
                 score += 40
             }
-            if (prefersQuick && ch.currentProgram != null) {
-                val rem = ch.currentProgram.remainingMinutes(nowMs)
+            if (prefersQuick && curProg != null) {
+                val rem = curProg.remainingMinutes(nowMs)
                 if (rem in 5..35) score += 25
             }
             score
         }.take(10)
 
         for ((ch, badge, kind) in liveRanked) {
-            val prog = ch.currentProgram
+            val prog = ch.resolvedCurrentProgram(epgByStreamId)
             val progTitle = prog?.title?.takeIf { it.isNotBlank() }
             val remMin = prog?.remainingMinutes(nowMs)
             val badgeLabel = when (kind) {
@@ -597,7 +604,7 @@ class AiTvIntelligenceService(
                 .replace(whitespaceRegex, " ")
                 .trim()
                 .let { if (it.length > 120) it.take(119).trimEnd() + "…" else it }
-            val nextProg = ch.nextProgram
+            val nextProg = ch.resolvedNextProgram(epgByStreamId)
             val nextHint = if (nextProg != null && nextProg.title.isNotBlank() && nextProg.startTimeMs > nowMs) {
                 val minsAway = ((nextProg.startTimeMs - nowMs + 59_999L) / 60_000L).toInt()
                 if (minsAway <= 45) " | Next in ${minsAway}m: ${nextProg.title}" else ""

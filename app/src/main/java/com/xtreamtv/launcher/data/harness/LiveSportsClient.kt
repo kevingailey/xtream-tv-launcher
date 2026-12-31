@@ -241,7 +241,7 @@ class LiveSportsClient(
         private const val MAX_SUMMARY_CACHE_ENTRIES = 16
         private val json = Json { ignoreUnknownKeys = true }
 
-        val DEFAULT_LEAGUES: List<String> = listOf("nfl", "nba", "mlb", "nhl")
+        val DEFAULT_LEAGUES: List<String> = listOf("nfl", "nba", "mlb", "nhl", "ncaaf")
 
         val LEAGUE_PATHS: Map<String, String> = mapOf(
             "nfl" to "football/nfl",
@@ -837,20 +837,18 @@ class LiveSportsClient(
                     lower.contains("netflix") -> suggestedApps.add("Netflix")
                 }
 
-                val tokens = knownChannelKeywords.filter { lower.contains(it.lowercase()) }
-                val searchTerms = if (tokens.isNotEmpty()) tokens else listOf(raw.trim())
-                for (term in searchTerms) {
-                    if (term.length < 2) continue
-                    val termLower = term.lowercase()
+                val parts = raw.split('/', ',', '|', ';').map { it.trim() }.filter { it.isNotBlank() }
+                for (part in parts) {
+                    val partUpper = part.uppercase()
+                    if (SportsEpgEnricher.isStreamingOnlyBroadcast(partUpper)) continue
+                    val matchedNet = knownChannelKeywords.firstOrNull { kw ->
+                        partUpper == kw.uppercase()
+                    } ?: continue
+                    val netUpper = matchedNet.uppercase()
                     channels.asSequence()
-                        .filter { ch ->
-                            val cname = ch.name.lowercase()
-                            cname == termLower || cname.contains(termLower)
-                        }
+                        .filter { ch -> SportsEpgEnricher.channelMatchesLinearNetwork(ch.name.uppercase(), netUpper) }
                         .take(2)
-                        .forEach { ch ->
-                            matchedChannels.putIfAbsent(ch.streamId, ch.name)
-                        }
+                        .forEach { ch -> matchedChannels.putIfAbsent(ch.streamId, ch.name) }
                 }
             }
 

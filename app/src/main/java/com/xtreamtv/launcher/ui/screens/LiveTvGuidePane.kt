@@ -69,6 +69,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.xtreamtv.launcher.data.harness.ChannelSportsBadge
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.EpgProgram
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.MediaCategory
@@ -104,6 +105,7 @@ fun LiveTvGuidePane(
     onSwitchToGridView: () -> Unit,
     sportsGames: List<LiveSportsGame> = emptyList(),
     sportsByChannelId: Map<String, ChannelSportsBadge> = emptyMap(),
+    epgByStreamId: Map<String, ChannelEpgData> = emptyMap(),
     onSportsGameClick: (LiveSportsGame) -> Unit = {}
 ) {
     val listState = rememberLazyListState()
@@ -135,13 +137,13 @@ fun LiveTvGuidePane(
     val activeChannel = remember(channels, focusedChannelId) {
         channels.firstOrNull { it.streamId == focusedChannelId } ?: channels.firstOrNull()
     }
-    val activeCell = remember(activeChannel, focusedCell, windowStartMs, windowEndMs, nowMs) {
+    val activeCell = remember(activeChannel, focusedCell, windowStartMs, windowEndMs, nowMs, epgByStreamId) {
         val currentFocused = focusedCell
         if (currentFocused != null && activeChannel?.streamId == focusedChannelId) {
             currentFocused
         } else {
             activeChannel?.let { ch ->
-                val rowCells = LiveGuideEngine.buildRowCells(ch, windowStartMs, windowEndMs, nowMs)
+                val rowCells = LiveGuideEngine.buildRowCells(ch, windowStartMs, windowEndMs, nowMs, epgByStreamId[ch.streamId])
                 rowCells.firstOrNull { it.status == GuideCellStatus.LIVE } ?: rowCells.firstOrNull()
             }
         }
@@ -182,6 +184,7 @@ fun LiveTvGuidePane(
             cell = activeCell,
             isFavorite = activeChannel?.streamId in favoriteIds,
             sportsBadge = activeChannel?.let { sportsByChannelId[it.streamId] },
+            epg = activeChannel?.let { epgByStreamId[it.streamId] },
             nowMs = nowMs,
             timeFmt = timeFmt,
             onWatchLive = { activeChannel?.let(onWatchLive) },
@@ -354,8 +357,9 @@ fun LiveTvGuidePane(
                     .weight(1f)
             ) {
                 itemsIndexed(channels, key = { _, ch -> ch.streamId }) { rowIndex, channel ->
-                    val rowCells = remember(channel, windowStartMs, windowEndMs, nowMs) {
-                        LiveGuideEngine.buildRowCells(channel, windowStartMs, windowEndMs, nowMs)
+                    val channelEpg = epgByStreamId[channel.streamId]
+                    val rowCells = remember(channel, channelEpg, windowStartMs, windowEndMs, nowMs) {
+                        LiveGuideEngine.buildRowCells(channel, windowStartMs, windowEndMs, nowMs, channelEpg)
                     }
                     val isRowActive = activeChannel?.streamId == channel.streamId
 
@@ -452,6 +456,7 @@ private fun GuideDetailHeader(
     cell: GuideProgramCell?,
     isFavorite: Boolean,
     sportsBadge: ChannelSportsBadge?,
+    epg: ChannelEpgData?,
     nowMs: Long,
     timeFmt: SimpleDateFormat,
     onWatchLive: () -> Unit,
@@ -502,10 +507,11 @@ private fun GuideDetailHeader(
             return@Box
         }
 
-        val program = cell?.program ?: channel.currentProgram
+        val fallbackCurrent = epg?.currentProgram ?: channel.currentProgram
+        val program = cell?.program ?: fallbackCurrent
         val title = cell?.title ?: program?.title ?: channel.name
         val description = program?.description?.takeIf { it.isNotBlank() }
-            ?: channel.currentProgram?.description?.takeIf { it.isNotBlank() }
+            ?: fallbackCurrent?.description?.takeIf { it.isNotBlank() }
             ?: "Press Select on any live show to tune in, or pick a past catch-up show to replay from the start."
         val startMs = cell?.startTimeMs ?: program?.startTimeMs ?: 0L
         val endMs = cell?.endTimeMs ?: program?.endTimeMs ?: 0L

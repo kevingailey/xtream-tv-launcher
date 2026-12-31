@@ -74,6 +74,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.model.VodMovie
@@ -87,29 +88,22 @@ import com.xtreamtv.launcher.ui.theme.TvColors
 @Composable
 fun HeroBackdropLayer(
     focusedTarget: FocusedTarget,
-    activePreviewChannel: LiveChannel?,
+    previewUrl: String?,
     streamFormat: StreamFormat,
     mutePreview: Boolean,
     onLivePreviewStateChanged: (isPlaying: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val previewUrl = remember(activePreviewChannel, streamFormat) {
-        activePreviewChannel?.let { channel ->
-            when (streamFormat) {
-                StreamFormat.HLS -> channel.streamUrlHls.ifBlank { channel.streamUrlTs }
-                StreamFormat.MPEG_TS -> channel.streamUrlTs.ifBlank { channel.streamUrlHls }
-            }.takeIf { it.isNotBlank() }
-        }
-    }
+    val cleanPreviewUrl = previewUrl?.takeIf { it.isNotBlank() }
 
-    var isFirstFrameRendered by remember(previewUrl) { mutableStateOf(false) }
+    var isFirstFrameRendered by remember(cleanPreviewUrl) { mutableStateOf(false) }
 
-    LaunchedEffect(previewUrl, isFirstFrameRendered) {
-        onLivePreviewStateChanged(previewUrl != null && isFirstFrameRendered)
+    LaunchedEffect(cleanPreviewUrl, isFirstFrameRendered) {
+        onLivePreviewStateChanged(cleanPreviewUrl != null && isFirstFrameRendered)
     }
 
     val videoAlpha by animateFloatAsState(
-        targetValue = if (previewUrl != null && isFirstFrameRendered) 1f else 0f,
+        targetValue = if (cleanPreviewUrl != null && isFirstFrameRendered) 1f else 0f,
         animationSpec = tween(durationMillis = 360),
         label = "HeroVideoCrossfade"
     )
@@ -158,9 +152,9 @@ fun HeroBackdropLayer(
             )
         }
 
-        if (previewUrl != null) {
+        if (cleanPreviewUrl != null) {
             HeroPreviewVideoSurface(
-                previewUrl = previewUrl,
+                previewUrl = cleanPreviewUrl,
                 streamFormat = streamFormat,
                 mutePreview = mutePreview,
                 videoAlpha = videoAlpha,
@@ -314,7 +308,8 @@ fun HeroMetadataOverlay(
     onOpenSeriesDetails: (VodSeries) -> Unit,
     onConfigureServerClick: () -> Unit,
     onEnableDemoMode: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    epgByStreamId: Map<String, ChannelEpgData> = emptyMap()
 ) {
     Column(
         verticalArrangement = Arrangement.Bottom,
@@ -326,7 +321,7 @@ fun HeroMetadataOverlay(
         when (focusedTarget) {
             is FocusedTarget.Channel -> {
                 val channel = focusedTarget.channel
-                val program = channel.currentProgram
+                val program = channel.resolvedCurrentProgram(epgByStreamId)
                 val nowMs = System.currentTimeMillis()
                 val progress = program?.progressFraction(nowMs) ?: 0f
                 val isFavorite = channel.streamId in favoriteChannelIds
@@ -397,7 +392,7 @@ fun HeroMetadataOverlay(
                 val metaLine = if (program != null) {
                     buildString {
                         append("${program.elapsedMinutes(nowMs)}m elapsed · ${program.remainingMinutes(nowMs)}m left")
-                        channel.nextProgram?.takeIf {
+                        channel.resolvedNextProgram(epgByStreamId)?.takeIf {
                             !it.title.equals(program.title, ignoreCase = true)
                         }?.let { append("  ·  Next: ${it.title}") }
                     }

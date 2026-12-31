@@ -11,6 +11,7 @@ import com.xtreamtv.launcher.data.harness.GameStatsSummary
 import com.xtreamtv.launcher.data.harness.LiveSportsChannelEntry
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
 import com.xtreamtv.launcher.data.harness.XRayContextResult
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.ConnectionTestResult
 import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
@@ -68,6 +69,7 @@ data class LauncherUiState(
     val liveCategories: List<MediaCategory> = emptyList(),
     val liveChannels: List<LiveChannel> = emptyList(),
     val channelsByCategoryId: Map<String, List<LiveChannel>> = emptyMap(),
+    val epgByStreamId: Map<String, ChannelEpgData> = emptyMap(),
     val vodCategories: List<MediaCategory> = emptyList(),
     val vodMovies: List<VodMovie> = emptyList(),
     val seriesCategories: List<MediaCategory> = emptyList(),

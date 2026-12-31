@@ -263,6 +263,7 @@ class WatchAutomationStore(private val storageFile: File?) {
 
 object WatchTriggerEvaluator {
     private val soccerMinuteRegex = Regex("""(\d+)'""")
+    private val lateOvertimeRegex = Regex("""\b(ot|overtime|extra|so|pen|penalties)\b""")
     private const val CLOSE_GAME_COOLDOWN_MS = 10 * 60_000L
 
     fun matchesTeamOrLeague(query: String, game: LiveSportsGame): Boolean {
@@ -280,7 +281,7 @@ object WatchTriggerEvaluator {
     fun isLatePeriod(game: LiveSportsGame): Boolean {
         val s = game.statusDetail.lowercase()
         val lg = game.league.uppercase()
-        if (s.contains("ot") || s.contains("overtime") || s.contains("extra") || s.contains("so") || s.contains("pen")) {
+        if (lateOvertimeRegex.containsMatchIn(s)) {
             return true
         }
         return when (lg) {

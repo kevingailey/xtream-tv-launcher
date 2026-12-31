@@ -1,12 +1,15 @@
 package com.xtreamtv.launcher.data.harness
 
 import androidx.compose.runtime.Immutable
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -109,15 +112,155 @@ object SportsEpgEnricher {
         }
     }
 
+    private val dedicatedSportsNetworksUpper = dedicatedSportsNetworks.map { it.uppercase() }
+    private val generalBroadcastNetworksUpper = generalBroadcastNetworks.map { it.uppercase() }
+    private val broadcastSplitRegex = Regex("""[/,|;]+""")
+    private val streamingOnlyMarkers = listOf(
+        "+", "PLUS", " APP", "LEAGUE PASS", ".TV", "PEACOCK", "PRIME",
+        "PARAMOUNT", "MAX", "DISNEY", "HULU", "NETFLIX", "APPLE TV",
+        "DEPORTES", "NEWS"
+    )
+    private val espnSubNetworkExclusions = listOf(
+        "ESPN2", "ESPN 2", "ESPNU", "ESPN U", "ESPN3", "ESPN 3", "ESPN+",
+        "ESPN PLUS", "ESPN NEWS", "ESPNEWS", "ESPN DEPORTES", "ESPN CLASSIC", "ESPN GOAL"
+    )
+    private val networkTokenRegexCache = ConcurrentHashMap<String, Regex>()
+
+    private fun networkBoundaryRegex(netUpper: String): Regex =
+        networkTokenRegexCache.getOrPut(netUpper) {
+            Regex("""(?<![A-Z0-9])${Regex.escape(netUpper)}(?![A-Z0-9])""")
+        }
+
+    internal fun isStreamingOnlyBroadcast(partUpper: String): Boolean {
+        val trimmed = partUpper.trim()
+        if (trimmed.isEmpty()) return true
+        return streamingOnlyMarkers.any { trimmed.contains(it) } || trimmed == "APP" || trimmed == "ESPN3"
+    }
+
+    internal fun broadcastMatchesLinearNetwork(rawBroadcast: String, netUpper: String): Boolean {
+        val parts = rawBroadcast.split(broadcastSplitRegex)
+        for (rawPart in parts) {
+            val partUpper = rawPart.trim().uppercase()
+            if (isStreamingOnlyBroadcast(partUpper)) continue
+            if (partUpper == netUpper) return true
+        }
+        return false
+    }
+
+    internal fun channelMatchesLinearNetwork(chNameUpper: String, netUpper: String): Boolean {
+        if (!networkBoundaryRegex(netUpper).containsMatchIn(chNameUpper)) return false
+        if (netUpper == "ESPN") {
+            if (espnSubNetworkExclusions.any { chNameUpper.contains(it) }) return false
+        }
+        if (netUpper in generalBroadcastNetworksUpper) {
+            if (chNameUpper.contains("$netUpper NEWS") || chNameUpper.contains("$netUpper SPORTS") || chNameUpper.contains("${netUpper}N")) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private val sportCaptionCues: Map<String, Set<String>> = mapOf(
+        "FOOTBALL" to setOf(
+            "touchdown", "quarterback", "yard line", "first down", "second down", "third down",
+            "fourth down", "interception", "fumble", "completion", "incomplete pass", "field goal",
+            "punt", "kickoff", "sack", "line of scrimmage", "bowl game", "end zone", "keeps the drive",
+            "arm talent", "rush", "rushing", "passing"
+        ),
+        "HOCKEY" to setOf(
+            "power play", "hat trick", "puck", "icing", "faceoff", "face-off", "goalie",
+            "slap shot", "wrist shot", "blue line", "crease", "penalty box", "short-handed",
+            "shorthanded", "empty net", "cross-check", "breakaway", "period", "skater"
+        ),
+        "BASKETBALL" to setOf(
+            "three-pointer", "three pointer", "3-pointer", "free throw", "rebound", "dunk",
+            "layup", "jump shot", "travelling", "traveling", "shot clock", "paint", "pick and roll",
+            "fast break", "double-double", "triple-double", "foul trouble", "tip-off"
+        ),
+        "BASEBALL" to setOf(
+            "home run", "strikeout", "double play", "inning", "pitcher", "batter", "base hit",
+            "walk-off", "grand slam", "bullpen", "fastball", "slider", "curveball", "ground out",
+            "fly ball", "bunt", "stolen base", "loaded bases", "umpire"
+        ),
+        "SOCCER" to setOf(
+            "offside", "corner kick", "penalty kick", "yellow card", "red card", "keeper",
+            "goalkeeper", "striker", "midfielder", "crossbar", "free kick", "header", "stoppage time",
+            "nil-nil", "clean sheet"
+        )
+    )
+
+    private fun leagueSportFamily(league: String): String? = when (league.trim().uppercase()) {
+        "NFL", "NCAAF" -> "FOOTBALL"
+        "NHL" -> "HOCKEY"
+        "NBA", "NCAAB" -> "BASKETBALL"
+        "MLB" -> "BASEBALL"
+        "MLS", "EPL" -> "SOCCER"
+        else -> null
+    }
+
+    internal fun captionsContradictLeague(recentCaptions: String, league: String): Boolean {
+        val clean = recentCaptions.trim().lowercase()
+        if (clean.length < 24) return false
+        val targetFamily = leagueSportFamily(league) ?: return false
+        val targetHits = sportCaptionCues[targetFamily].orEmpty().count { clean.contains(it) }
+        if (targetHits > 0) return false
+        for ((family, cues) in sportCaptionCues) {
+            if (family == targetFamily) continue
+            val hits = cues.count { clean.contains(it) }
+            if (hits >= 2) return true
+        }
+        return false
+    }
+
+    private class ChannelSearchMeta(
+        val channel: LiveChannel,
+        val nameUpper: String,
+        val progTitleLower: String,
+        val progDescLower: String,
+        val epgLooksSports: Boolean
+    )
+
     fun buildChannelSportsMap(
         games: List<LiveSportsGame>,
-        channels: List<LiveChannel>
+        channels: List<LiveChannel>,
+        epgByStreamId: Map<String, ChannelEpgData> = emptyMap()
     ): Map<String, ChannelSportsBadge> {
         if (games.isEmpty() || channels.isEmpty()) return emptyMap()
         val activeGames = games
             .filter { it.state == "in" || it.state == "pre" }
             .sortedBy { if (it.state == "in") 0 else 1 }
         if (activeGames.isEmpty()) return emptyMap()
+
+        // Precompute normalized channel metadata once per call (avoids O(games * channels) String allocations)
+        val metas = ArrayList<ChannelSearchMeta>(channels.size)
+        val dedicatedNetToChannels = HashMap<String, MutableList<ChannelSearchMeta>>(dedicatedSportsNetworksUpper.size)
+        val generalNetToChannels = HashMap<String, MutableList<ChannelSearchMeta>>(generalBroadcastNetworksUpper.size)
+        val epgMetaList = ArrayList<ChannelSearchMeta>()
+
+        for (ch in channels) {
+            val curProg = ch.resolvedCurrentProgram(epgByStreamId)
+            val titleLower = curProg?.title.orEmpty().lowercase()
+            val descLower = curProg?.description.orEmpty().lowercase()
+            val nameUpper = ch.name.uppercase()
+            val epgLooksSports = titleLower.isBlank() || sportsHintKeywords.any { titleLower.contains(it) }
+            val meta = ChannelSearchMeta(ch, nameUpper, titleLower, descLower, epgLooksSports)
+            metas.add(meta)
+            if (titleLower.isNotBlank() || descLower.isNotBlank()) {
+                epgMetaList.add(meta)
+            }
+            for (net in dedicatedSportsNetworksUpper) {
+                if (channelMatchesLinearNetwork(nameUpper, net)) {
+                    dedicatedNetToChannels.getOrPut(net) { ArrayList() }.add(meta)
+                }
+            }
+            if (epgLooksSports) {
+                for (net in generalBroadcastNetworksUpper) {
+                    if (channelMatchesLinearNetwork(nameUpper, net)) {
+                        generalNetToChannels.getOrPut(net) { ArrayList() }.add(meta)
+                    }
+                }
+            }
+        }
 
         val result = LinkedHashMap<String, ChannelSportsBadge>()
 
@@ -142,42 +285,43 @@ object SportsEpgEnricher {
 
             val homeLower = game.homeTeam.trim().lowercase().takeIf { it.length >= 4 }
             val awayLower = game.awayTeam.trim().lowercase().takeIf { it.length >= 4 }
-            val gameBroadcastsUpper = game.broadcasts.map { it.uppercase() }
 
-            for (ch in channels) {
-                val existing = result[ch.streamId]
-                if (existing != null && existing.isLive) continue
-                if (existing != null && !isLive) continue
-
-                val progTitle = ch.currentProgram?.title.orEmpty().lowercase()
-                val progDesc = ch.currentProgram?.description.orEmpty().lowercase()
-                val chNameUpper = ch.name.uppercase()
-
-                // 1. High-confidence EPG team match
-                val epgHasTeam = (homeLower != null && (progTitle.contains(homeLower) || progDesc.contains(homeLower))) ||
-                    (awayLower != null && (progTitle.contains(awayLower) || progDesc.contains(awayLower)))
-                if (epgHasTeam) {
-                    result[ch.streamId] = epgBadge
-                    continue
+            // 1. High-confidence EPG team match (only scans channels that actually have EPG text)
+            if (homeLower != null || awayLower != null) {
+                for (meta in epgMetaList) {
+                    val existing = result[meta.channel.streamId]
+                    if (existing != null && existing.isLive) continue
+                    if (existing != null && !isLive) continue
+                    val hitHome = homeLower != null && (meta.progTitleLower.contains(homeLower) || meta.progDescLower.contains(homeLower))
+                    val hitAway = awayLower != null && (meta.progTitleLower.contains(awayLower) || meta.progDescLower.contains(awayLower))
+                    if (hitHome || hitAway) {
+                        result[meta.channel.streamId] = epgBadge
+                    }
                 }
+            }
 
-                // 2. Dedicated sports broadcast network match
-                val matchesDedicated = dedicatedSportsNetworks.any { net ->
-                    gameBroadcastsUpper.any { it.contains(net.uppercase()) } && chNameUpper.contains(net.uppercase())
+            if (isLive && game.broadcasts.isNotEmpty()) {
+                // 2. Dedicated sports broadcast network match (strict linear token, ignores ESPN+/Apps)
+                for (net in dedicatedSportsNetworksUpper) {
+                    val candidates = dedicatedNetToChannels[net] ?: continue
+                    if (game.broadcasts.any { broadcastMatchesLinearNetwork(it, net) }) {
+                        for (meta in candidates) {
+                            val existing = result[meta.channel.streamId]
+                            if (existing != null && existing.isLive) continue
+                            result[meta.channel.streamId] = broadcastBadge
+                        }
+                    }
                 }
-                if (matchesDedicated && isLive) {
-                    result[ch.streamId] = broadcastBadge
-                    continue
-                }
-
                 // 3. General broadcast network match ONLY when EPG is blank or sports-related
-                val matchesGeneral = generalBroadcastNetworks.any { net ->
-                    gameBroadcastsUpper.any { it == net.uppercase() || it.contains(net.uppercase()) } &&
-                        chNameUpper.contains(net.uppercase())
-                }
-                val epgLooksSports = progTitle.isBlank() || sportsHintKeywords.any { progTitle.contains(it) }
-                if (matchesGeneral && isLive && epgLooksSports) {
-                    result[ch.streamId] = broadcastBadge
+                for (net in generalBroadcastNetworksUpper) {
+                    val candidates = generalNetToChannels[net] ?: continue
+                    if (game.broadcasts.any { broadcastMatchesLinearNetwork(it, net) }) {
+                        for (meta in candidates) {
+                            val existing = result[meta.channel.streamId]
+                            if (existing != null && existing.isLive) continue
+                            result[meta.channel.streamId] = broadcastBadge
+                        }
+                    }
                 }
             }
         }
@@ -188,7 +332,8 @@ object SportsEpgEnricher {
         target: FullscreenPlaybackTarget,
         games: List<LiveSportsGame>,
         sportsByChannelId: Map<String, ChannelSportsBadge>,
-        recentCaptions: String = ""
+        recentCaptions: String = "",
+        epgByStreamId: Map<String, ChannelEpgData> = emptyMap()
     ): MatchedPlayingGame? {
         if (target is FullscreenPlaybackTarget.Movie || target is FullscreenPlaybackTarget.Episode) {
             return null
@@ -197,10 +342,23 @@ object SportsEpgEnricher {
         // Tier 1: Live channel EPG / Broadcast badge, then post-game EPG match
         if (target is FullscreenPlaybackTarget.Live) {
             sportsByChannelId[target.channel.streamId]?.let { badge ->
+                if (badge.matchSource == "EPG") {
+                    return MatchedPlayingGame(badge.game, badge.matchSource)
+                }
+                // Heuristic "Broadcast" badge: prefer strong caption team match or reject if sport contradicts captions
+                if (recentCaptions.isNotBlank()) {
+                    matchCaptionsToGame(recentCaptions, games)?.let { ccGame ->
+                        return MatchedPlayingGame(ccGame, "AI CC")
+                    }
+                    if (captionsContradictLeague(recentCaptions, badge.game.league)) {
+                        return null
+                    }
+                }
                 return MatchedPlayingGame(badge.game, badge.matchSource)
             }
-            val title = target.channel.currentProgram?.title.orEmpty()
-            val desc = target.channel.currentProgram?.description.orEmpty()
+            val curProg = target.channel.resolvedCurrentProgram(epgByStreamId)
+            val title = curProg?.title.orEmpty()
+            val desc = curProg?.description.orEmpty()
             matchTextToGame(
                 text = "$title $desc",
                 games = games.filter { it.state == "post" },
@@ -480,9 +638,20 @@ class LiveSportsRepository(
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val _snapshot = MutableStateFlow(loadPersistedSnapshot())
+    private val _snapshot = MutableStateFlow(SportsBoardSnapshot())
     val snapshot: StateFlow<SportsBoardSnapshot> = _snapshot.asStateFlow()
     private val summaryCache = ConcurrentHashMap<String, GameStatsSummary>()
+    @Volatile
+    private var lastPersistAtMs: Long = 0L
+
+    suspend fun loadPersistedAsync() = withContext(Dispatchers.IO) {
+        if (_snapshot.value.games.isNotEmpty()) return@withContext
+        val loaded = loadPersistedSnapshot()
+        if (loaded.games.isNotEmpty()) {
+            lastPersistAtMs = loaded.updatedAtMs
+            _snapshot.value = loaded
+        }
+    }
 
     fun hasLiveGames(): Boolean = _snapshot.value.games.any { it.state == "in" }
 
@@ -529,7 +698,7 @@ class LiveSportsRepository(
         }
         _snapshot.value = next
         if (fetched.isNotEmpty()) {
-            persistSnapshot(next)
+            persistSnapshot(next, force = false)
         }
         return next
     }
@@ -583,13 +752,20 @@ class LiveSportsRepository(
         }.getOrDefault(SportsBoardSnapshot())
     }
 
-    private fun persistSnapshot(snap: SportsBoardSnapshot) {
+    private suspend fun persistSnapshot(snap: SportsBoardSnapshot, force: Boolean = false) {
         val file = cacheFile ?: return
-        runCatching {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(json.encodeToString(PersistedSportsCache(updatedAtMs = snap.updatedAtMs, games = snap.games)))
-            tmp.renameTo(file)
+        val now = nowMsProvider()
+        if (!force && lastPersistAtMs > 0L && (now - lastPersistAtMs) < MIN_PERSIST_INTERVAL_MS) {
+            return
+        }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(json.encodeToString(PersistedSportsCache(updatedAtMs = snap.updatedAtMs, games = snap.games)))
+                tmp.renameTo(file)
+                lastPersistAtMs = now
+            }
         }
     }
 
@@ -598,5 +774,6 @@ class LiveSportsRepository(
         const val SUMMARY_TTL_MS: Long = 25_000L
         const val MAX_SUMMARY_ENTRIES: Int = 16
         const val MAX_PERSIST_AGE_MS: Long = 2 * 60 * 60_000L
+        const val MIN_PERSIST_INTERVAL_MS: Long = 5 * 60_000L
     }
 }

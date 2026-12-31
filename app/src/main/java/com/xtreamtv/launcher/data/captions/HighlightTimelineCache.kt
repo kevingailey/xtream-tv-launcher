@@ -146,6 +146,12 @@ object HighlightDetector {
                 return HighlightKind.TOPIC_SHIFT to shortSnippet(clean)
             }
         }
+        if (!nowInCommercial && !wasInCommercial && clean.split(' ').count { it.isNotBlank() } >= 5) {
+            val pred = MultimodalBroadcastClassifier.classify(clean)
+            if (pred != null && pred.pHighlight >= 0.85f) {
+                return HighlightKind.SPORTS_PLAY to shortSnippet(clean)
+            }
+        }
         return null
     }
 

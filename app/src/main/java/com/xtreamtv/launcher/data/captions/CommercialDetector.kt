@@ -210,7 +210,29 @@ class CommercialDetector(
                 }
                 return@synchronized
             } else {
-                nonAdConsecutive += if (showKeywordHit) 2 else 1
+                val wordCount = clean.split(' ').count { it.isNotBlank() }
+                val mlPred = if (!showKeywordHit && wordCount >= 4) {
+                    MultimodalBroadcastClassifier.classify(clean)
+                } else {
+                    null
+                }
+                if (mlPred != null && mlPred.pCommercial >= ML_COMMERCIAL_THRESHOLD) {
+                    val boost = 0.42f + (if (recentSilenceDip) 0.25f else 0f)
+                    adScore = (adScore + boost).coerceAtMost(1.5f)
+                    lastAdSignalWallMs = wallNowMs
+                    nonAdConsecutive = 0
+                    activeReason = "ML ad classifier (${(mlPred.pCommercial * 100f).toInt()}%)"
+                } else if (mlPred != null && mlPred.pStudioBanter >= ML_BANTER_THRESHOLD && recentSilenceDip) {
+                    adScore = (adScore + 0.25f).coerceAtMost(1.5f)
+                    lastAdSignalWallMs = wallNowMs
+                    nonAdConsecutive = 0
+                    activeReason = "ML break banter"
+                } else {
+                    val mlConfirmsProgram = mlPred != null &&
+                        mlPred.pProgram >= ML_PROGRAM_CONFIRM_THRESHOLD &&
+                        mlPred.pCommercial < 0.15f
+                    nonAdConsecutive += if (showKeywordHit || mlConfirmsProgram) 2 else 1
+                }
             }
 
             if (!inCommercial && adScore >= ENTRY_SCORE_THRESHOLD) {
@@ -483,6 +505,9 @@ class CommercialDetector(
 
     companion object {
         const val ENTRY_SCORE_THRESHOLD = 0.75f
+        const val ML_COMMERCIAL_THRESHOLD = 0.78f
+        const val ML_BANTER_THRESHOLD = 0.85f
+        const val ML_PROGRAM_CONFIRM_THRESHOLD = 0.80f
         const val SCORE_DECAY_PER_15S = 0.18f
         const val MIN_BREAK_EXIT_MS = 12_000L
         const val MIN_NON_RETURN_EXIT_MS = 15_000L

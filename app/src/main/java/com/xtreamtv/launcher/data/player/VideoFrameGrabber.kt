@@ -10,6 +10,8 @@ import android.view.PixelCopy
 import android.view.SurfaceView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
@@ -36,6 +38,40 @@ object VideoFrameGrabber {
     @Volatile
     private var surfaceRef: WeakReference<SurfaceView>? = null
     private val captureInFlight = AtomicBoolean(false)
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val bitmapLock = Any()
+    private val captureMutex = Mutex()
+    private var cachedBitmap: Bitmap? = null
+    private var cachedWidth = 0
+    private var cachedHeight = 0
+
+    private fun obtainBitmap(width: Int, height: Int): Bitmap? = synchronized(bitmapLock) {
+        val existing = cachedBitmap
+        if (existing != null && !existing.isRecycled && cachedWidth == width && cachedHeight == height) {
+            return existing
+        }
+        runCatching { existing?.recycle() }
+        cachedBitmap = null
+        return try {
+            Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565).also {
+                cachedBitmap = it
+                cachedWidth = width
+                cachedHeight = height
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to allocate PixelCopy bitmap: ${t.message}")
+            null
+        }
+    }
+
+    fun releaseCachedBitmap() = synchronized(bitmapLock) {
+        if (!captureInFlight.get()) {
+            runCatching { cachedBitmap?.recycle() }
+            cachedBitmap = null
+            cachedWidth = 0
+            cachedHeight = 0
+        }
+    }
 
     private val VISUAL_PHRASES = listOf(
         "who is that",
@@ -125,11 +161,14 @@ object VideoFrameGrabber {
                 return encodeJpegDataUrl(fresh.jpegBytes)
             }
         }
-        val acquired = captureInFlight.compareAndSet(false, true)
-        val pixelCopyJpeg = try {
-            captureViaPixelCopy(width, height, quality)
-        } finally {
-            if (acquired) captureInFlight.set(false)
+        val pixelCopyJpeg = if (captureInFlight.compareAndSet(false, true)) {
+            try {
+                captureViaPixelCopy(width, height, quality)
+            } finally {
+                captureInFlight.set(false)
+            }
+        } else {
+            null
         }
         if (pixelCopyJpeg != null) {
             if (!mediaKey.isNullOrBlank() && pixelCopyJpeg.size <= MAX_RING_STORE_BYTES) {
@@ -168,14 +207,8 @@ object VideoFrameGrabber {
         val surface = sv.holder?.surface ?: return null
         if (!surface.isValid || sv.width <= 0 || sv.height <= 0) return null
 
-        val bmp = try {
-            Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to allocate PixelCopy bitmap: ${t.message}")
-            return null
-        }
-
-        return try {
+        return captureMutex.withLock {
+            val bmp = obtainBitmap(width, height) ?: return@withLock null
             val copyResult = withTimeoutOrNull(1_500L) {
                 suspendCancellableCoroutine<Int> { cont ->
                     try {
@@ -185,7 +218,7 @@ object VideoFrameGrabber {
                             { result ->
                                 if (cont.isActive) cont.resume(result)
                             },
-                            Handler(Looper.getMainLooper())
+                            mainHandler
                         )
                     } catch (t: Throwable) {
                         Log.w(TAG, "PixelCopy.request threw: ${t.message}")
@@ -195,7 +228,7 @@ object VideoFrameGrabber {
             }
             if (copyResult != PixelCopy.SUCCESS) {
                 Log.w(TAG, "PixelCopy failed (result=$copyResult)")
-                return null
+                return@withLock null
             }
             withContext(Dispatchers.IO) {
                 ByteArrayOutputStream(48 * 1024).use { out ->
@@ -203,8 +236,6 @@ object VideoFrameGrabber {
                     out.toByteArray()
                 }
             }
-        } finally {
-            bmp.recycle()
         }
     }
 

@@ -320,6 +320,12 @@ class AssistantHarness(
         val userPromptText: String
         val attachedFrameUrls: List<String>
         val subagentHandler = onLocalSubagentCompletion
+        val rawUserWithCtx = if (useLocalLlm) {
+            val volatileCtx = buildLocalVolatileContext(nowMs, nowPlaying, activeToolNames)
+            if (volatileCtx.isNotBlank()) "[$volatileCtx]\n$rawPromptText" else rawPromptText
+        } else {
+            rawPromptText
+        }
         if (useLocalLlm && rawAttachedFrameUrls.isNotEmpty() && subagentHandler != null) {
             val screenDesc = runLocalVisionSubagent(
                 subagent = subagentHandler,
@@ -329,14 +335,15 @@ class AssistantHarness(
             if (!screenDesc.isNullOrBlank()) {
                 val frameLabel = lookbackFrames.firstOrNull()?.first
                 val tag = if (!frameLabel.isNullOrBlank()) "[Screen ($frameLabel): $screenDesc]" else "[Screen: $screenDesc]"
-                userPromptText = "$tag $cleanInput"
+                val volatileCtx = buildLocalVolatileContext(nowMs, nowPlaying, activeToolNames)
+                userPromptText = if (volatileCtx.isNotBlank()) "$tag [$volatileCtx]\n$cleanInput" else "$tag $cleanInput"
                 attachedFrameUrls = emptyList()
             } else {
-                userPromptText = rawPromptText
+                userPromptText = rawUserWithCtx
                 attachedFrameUrls = rawAttachedFrameUrls
             }
         } else {
-            userPromptText = rawPromptText
+            userPromptText = rawUserWithCtx
             attachedFrameUrls = rawAttachedFrameUrls
         }
         val userMessageIdx = conversation.size
@@ -448,6 +455,12 @@ class AssistantHarness(
                 break
             }
             // Subagent #2: Zero-Tool Round-2 Synthesizer (isolated ~300-500 tok call, zero tool schemas)
+            // Skip extra LLM pass if single tool already produced a concise self-contained summary.
+            val singleActionSummary = if (roundToolOutputs.size == 1) actions.lastOrNull()?.summary?.trim() else null
+            if (useLocalLlm && !singleActionSummary.isNullOrBlank() && singleActionSummary.length <= 160) {
+                finalReply = singleActionSummary
+                break
+            }
             if (useLocalLlm && subagentHandler != null && roundToolOutputs.isNotEmpty()) {
                 val synthReply = runLocalSynthesizerSubagent(
                     subagent = subagentHandler,
@@ -1625,10 +1638,44 @@ class AssistantHarness(
                 "Use the provided tools to control channels, guide, reminders, sports scores/stats/recaps, pinned score bugs, routines, VOD, playback/volume/seeking, moments/bookmarks, audio/caption settings, Live X-Ray/Tonight curation, device/network diagnostics, AI captions, HDMI-CEC power, apps, in-app search, deep links, shortcuts, watch automations/cron schedules, smart-home webhooks, web/weather lookup, SOUL.md preferences, session/quote history, and tailnet TVs. " +
                 "Keep replies short (1-2 sentences) for TV display and speech."
         }
-        // Layer 1 (stable prefix for KV cache reuse) -> Layer 2 (compact volatile footer)
+        // Layer 1 (stable prefix for KV cache reuse) -> Layer 2 (compact volatile footer for cloud only; local moves volatile context to user msg)
+        if (useLocalLlm) {
+            return basePrompt + soulLine + customLine + appsLine + shortcutsLine + routinesLine + webhooksLine
+        }
         return basePrompt +
             soulLine + customLine + appsLine + shortcutsLine + routinesLine + webhooksLine +
             "\n\nContext:\nLocal time: $nowStr\n$playingLine$ambientLine$captionsLine$peersLine"
+    }
+
+    private fun buildLocalVolatileContext(
+        nowMs: Long,
+        nowPlaying: RemoteNowPlaying,
+        activeToolNames: Set<String>?
+    ): String {
+        val nowStr = SimpleDateFormat("EEE, MMM d, yyyy h:mm a", Locale.getDefault()).format(Date(nowMs))
+        val playingLine = if (nowPlaying.isPlaying) {
+            "Playing: ${nowPlaying.title} (${nowPlaying.subtitle})"
+        } else {
+            "Screen: ${nowPlaying.screen}"
+        }
+        val includePeers = activeToolNames == null || "control_other_tv" in activeToolNames
+        val tvPeerNames = if (includePeers) onListTvPeers?.invoke().orEmpty().filter { it.online }.take(6).map { it.hostName } else emptyList()
+        val ambientLine = ambientContextProvider?.invoke()?.trim().orEmpty()
+        val liveTailRaw = if (nowPlaying.aiCcListening || nowPlaying.aiCcEnabled) {
+            onGetRecentCaptions?.invoke(25)?.second.orEmpty().trim()
+        } else ""
+        val liveTail = if (liveTailRaw.length > 100) {
+            val s = liveTailRaw.takeLast(100)
+            val sp = s.indexOf(' ')
+            if (sp in 1 until (s.length / 2)) s.substring(sp + 1).trim() else s.trim()
+        } else liveTailRaw
+        return buildList {
+            add("Time: $nowStr")
+            add(playingLine)
+            if (ambientLine.isNotBlank()) add(ambientLine)
+            if (liveTail.isNotBlank()) add("Captions: $liveTail")
+            if (tvPeerNames.isNotEmpty()) add("TVs: ${tvPeerNames.joinToString(", ")}")
+        }.joinToString(" | ")
     }
 
     private fun buildToolsSchema(): JsonArray = buildJsonArray {

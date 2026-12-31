@@ -338,12 +338,26 @@ class RootToolsManager(private val context: Context) {
         if (!Regex("""^[a-zA-Z0-9_.]+$""").matches(safePkg)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid package name '$safePkg'"))
         }
-        val res = runSu("cmd package compile -m speed -f $safePkg", timeoutSec = 90L)
+        val res = runSu(
+            "cmd package compile -m speed-profile -f $safePkg || cmd package compile -m speed -f $safePkg",
+            timeoutSec = 90L
+        )
             ?: return@withContext Result.failure(IllegalStateException("AOT compile timed out or root unavailable"))
         if (res.exitCode == 0) {
-            Result.success("AOT speed compiled $safePkg")
+            Result.success("AOT speed-profile compiled $safePkg")
         } else {
             Result.failure(IllegalStateException(res.output.ifBlank { "AOT compile failed" }))
+        }
+    }
+
+    suspend fun reniceLlamaServer(): Result<String> = withContext(Dispatchers.IO) {
+        val cmd = "for p in \$(pidof libllama_server.so 2>/dev/null); do renice -n 10 -p \"\$p\" 2>/dev/null || renice 10 \"\$p\" 2>/dev/null || true; ionice -c3 -p \"\$p\" 2>/dev/null || true; done; true"
+        val res = runSu(cmd, timeoutSec = 4L)
+            ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
+        if (res.exitCode == 0) {
+            Result.success("Deprioritized llama-server (nice 10, ionice idle)")
+        } else {
+            Result.failure(IllegalStateException(res.output.ifBlank { "Failed to renice llama-server" }))
         }
     }
 
@@ -371,14 +385,14 @@ class RootToolsManager(private val context: Context) {
             append("if [ -d /sys/block/mmcblk0/queue ]; then ")
             append("echo 0 > /sys/block/mmcblk0/queue/iostats 2>/dev/null; ")
             append("echo 0 > /sys/block/mmcblk0/queue/add_random 2>/dev/null; ")
-            append("echo 128 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null; ")
+            append("echo 512 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null; ")
             append("(grep -qw mq-deadline /sys/block/mmcblk0/queue/scheduler 2>/dev/null && echo mq-deadline > /sys/block/mmcblk0/queue/scheduler 2>/dev/null || true); ")
             append("fi; true")
         }
         val res = runSu(cmd, timeoutSec = 5L)
             ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
         if (res.exitCode == 0) {
-            Result.success("VM & eMMC tuned (vfs=150, dirty=5/10, swap=$swapClamped, ra=128)")
+            Result.success("VM & eMMC tuned (vfs=150, dirty=5/10, swap=$swapClamped, ra=512)")
         } else {
             Result.failure(IllegalStateException(res.output.ifBlank { "Kernel VM tuning failed" }))
         }

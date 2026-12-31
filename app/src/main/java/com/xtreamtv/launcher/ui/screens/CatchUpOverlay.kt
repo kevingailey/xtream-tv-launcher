@@ -43,6 +43,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.LocalContentColor as TvLocalContentColor
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.EpgProgram
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.ui.CatchUpOverlayState
@@ -55,11 +56,15 @@ import java.util.Locale
 @Composable
 fun CatchUpOverlay(
     overlayState: CatchUpOverlayState,
+    epg: ChannelEpgData? = null,
     onWatchLive: (LiveChannel) -> Unit,
     onPlayProgram: (LiveChannel, EpgProgram) -> Unit,
     onClose: () -> Unit
 ) {
     val channel = overlayState.channel
+    val catchUpPrograms = remember(channel, epg) {
+        epg?.catchUpPrograms?.takeIf { it.isNotEmpty() } ?: channel.catchUpPrograms
+    }
     val nowMs = System.currentTimeMillis()
     val initialFocus = remember { FocusRequester() }
     val timeFormatter = remember { SimpleDateFormat("EEE h:mm a", Locale.getDefault()) }
@@ -145,7 +150,7 @@ fun CatchUpOverlay(
 
             Spacer(Modifier.height(16.dp))
 
-            if (overlayState.isLoading && channel.catchUpPrograms.isEmpty()) {
+            if (overlayState.isLoading && catchUpPrograms.isEmpty()) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -154,7 +159,7 @@ fun CatchUpOverlay(
                 ) {
                     CircularProgressIndicator(color = TvColors.HuluGreen)
                 }
-            } else if (channel.catchUpPrograms.isEmpty()) {
+            } else if (catchUpPrograms.isEmpty()) {
                 Text(
                     text = "No archived guide listings returned for this channel yet. You can still restart 30 minutes back using Restart Show on Home.",
                     color = TvColors.TextSecondary,
@@ -168,7 +173,7 @@ fun CatchUpOverlay(
                         .fillMaxWidth()
                         .height(340.dp)
                 ) {
-                    items(items = channel.catchUpPrograms, key = { it.id }) { program ->
+                    items(items = catchUpPrograms, key = { it.id }) { program ->
                         val isLive = program.isLiveAt(nowMs)
                         Surface(
                             onClick = { onPlayProgram(channel, program) },

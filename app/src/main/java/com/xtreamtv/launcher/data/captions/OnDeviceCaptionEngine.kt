@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Streaming on-device caption engine combining Silero VAD + sherpa-onnx streaming Zipformer models.
@@ -85,11 +86,17 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
     @Volatile
     private var released = false
 
+    @Volatile
+    private var alive = true
+
     val model: AiCaptionModel
         get() = modelPaths.model
 
     val isReleased: Boolean
         get() = released
+
+    val isAlive: Boolean
+        get() = alive && !released
 
     @Volatile
     private var resetRequested = false
@@ -110,6 +117,8 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                     _statusMessage.value = "AI CC error: ${err.message ?: "init failed"}"
                 }
             } finally {
+                released = true
+                alive = false
                 releaseNative()
                 scope.cancel()
                 inferenceDispatcher.close()
@@ -148,7 +157,6 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
             val stale = audioChannel.tryReceive().getOrNull() ?: break
             synchronized(poolLock) { freeSlots.addLast(stale) }
         }
-        formatter.clear()
         CaptionTranscriptBuffer.clearPartial()
         _captionLines.value = emptyList()
     }
@@ -271,6 +279,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
             if (released) break
             if (resetRequested) {
                 resetRequested = false
+                formatter.clear()
                 localVad.reset()
                 localRecognizer.reset(localStream)
                 pendingLen = 0
@@ -420,20 +429,23 @@ object CaptionEnginePool {
     private var idleReleaseJob: Job? = null
     private var cached: OnDeviceCaptionEngine? = null
 
-    @Volatile
-    private var pausedForAssistantSpeech: Boolean = false
+    private val pauseCount = AtomicInteger(0)
 
-    fun isPausedForAssistantSpeech(): Boolean = pausedForAssistantSpeech
+    fun isPausedForAssistantSpeech(): Boolean = pauseCount.get() > 0
 
     fun setPausedForAssistantSpeech(paused: Boolean) {
-        pausedForAssistantSpeech = paused
+        if (paused) {
+            pauseCount.incrementAndGet()
+        } else {
+            pauseCount.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+        }
     }
 
     fun acquire(paths: AiCaptionModelPaths): OnDeviceCaptionEngine = synchronized(lock) {
         idleReleaseJob?.cancel()
         idleReleaseJob = null
         val existing = cached
-        if (existing != null && existing.model == paths.model && !existing.isReleased) {
+        if (existing != null && existing.model == paths.model && existing.isAlive) {
             existing.resetStream()
             Log.i("XtreamAiCC", "Reusing warm OnDeviceCaptionEngine (${paths.model.name})")
             return existing
@@ -448,7 +460,7 @@ object CaptionEnginePool {
         idleReleaseJob?.cancel()
         idleReleaseJob = null
         val existing = cached
-        if (existing != null && existing.model == paths.model && !existing.isReleased) {
+        if (existing != null && existing.model == paths.model && existing.isAlive) {
             return
         }
         existing?.release()

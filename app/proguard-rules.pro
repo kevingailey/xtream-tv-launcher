@@ -27,6 +27,13 @@
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**
 
+# Strip verbose/debug/info logs in release builds (saves logd CPU & hides transcript strings)
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
 # OkHttp / Coil
 -dontwarn okhttp3.**
 -dontwarn okio.**

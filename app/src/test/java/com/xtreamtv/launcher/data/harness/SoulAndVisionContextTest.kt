@@ -151,8 +151,9 @@ class SoulAndVisionContextTest {
                 onLocalChatCompletion = { messages, _ ->
                     val sys = messages[0].jsonObject["content"]!!.jsonPrimitive.content
                     assertTrue(sys.contains("Denver Broncos"))
-                    assertTrue(sys.contains("Live captions (last 25s)"))
+                    assertFalse(sys.contains("Live captions (last 25s)"))
                     val userContent = messages.last().jsonObject["content"]
+                    assertTrue(userContent.toString().contains("Captions:"))
                     if (userContent is kotlinx.serialization.json.JsonArray) {
                         sawLocalVisionImage = userContent.toString().contains("FAKEFRAME")
                     }

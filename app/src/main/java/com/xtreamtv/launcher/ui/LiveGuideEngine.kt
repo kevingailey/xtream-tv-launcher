@@ -1,6 +1,7 @@
 package com.xtreamtv.launcher.ui
 
 import androidx.compose.runtime.Immutable
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.EpgProgram
 import com.xtreamtv.launcher.data.model.LiveChannel
 import java.time.Instant
@@ -70,7 +71,10 @@ object LiveGuideEngine {
             .coerceIn(0f, 1f)
     }
 
-    fun collectChannelPrograms(channel: LiveChannel): List<EpgProgram> {
+    fun collectChannelPrograms(
+        channel: LiveChannel,
+        epg: ChannelEpgData? = null
+    ): List<EpgProgram> {
         val byId = LinkedHashMap<String, EpgProgram>()
         val byStart = HashSet<Long>()
 
@@ -82,6 +86,10 @@ object LiveGuideEngine {
             byId[program.id] = program
         }
 
+        epg?.allPrograms?.forEach(::addIfUnique)
+        epg?.catchUpPrograms?.forEach(::addIfUnique)
+        addIfUnique(epg?.currentProgram)
+        addIfUnique(epg?.nextProgram)
         channel.guidePrograms.forEach(::addIfUnique)
         channel.catchUpPrograms.forEach(::addIfUnique)
         addIfUnique(channel.currentProgram)
@@ -94,10 +102,11 @@ object LiveGuideEngine {
         channel: LiveChannel,
         windowStartMs: Long,
         windowEndMs: Long,
-        nowMs: Long
+        nowMs: Long,
+        epg: ChannelEpgData? = null
     ): List<GuideProgramCell> {
         val windowDuration = (windowEndMs - windowStartMs).coerceAtLeast(1L)
-        val overlapping = collectChannelPrograms(channel)
+        val overlapping = collectChannelPrograms(channel, epg)
             .filter { it.endTimeMs > windowStartMs && it.startTimeMs < windowEndMs }
             .sortedBy { it.startTimeMs }
 

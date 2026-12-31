@@ -109,6 +109,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.zxing.core)
     implementation(libs.commons.compress)
+    implementation(libs.androidx.profileinstaller)
     implementation(files("libs/tsbridge.aar"))
     implementation(files("libs/sherpa-onnx-1.13.8.aar"))
 

@@ -69,7 +69,30 @@ data class LiveChannel(
     val nextProgram: EpgProgram? = null,
     val catchUpPrograms: List<EpgProgram> = emptyList(),
     val guidePrograms: List<EpgProgram> = emptyList()
-)
+) {
+    fun resolvedCurrentProgram(epgMap: Map<String, ChannelEpgData>): EpgProgram? =
+        epgMap[streamId]?.currentProgram ?: currentProgram
+
+    fun resolvedNextProgram(epgMap: Map<String, ChannelEpgData>): EpgProgram? =
+        epgMap[streamId]?.nextProgram ?: nextProgram
+
+    fun resolvedGuidePrograms(epgMap: Map<String, ChannelEpgData>): List<EpgProgram> =
+        epgMap[streamId]?.allPrograms?.takeIf { it.isNotEmpty() } ?: guidePrograms
+
+    fun resolvedCatchUpPrograms(epgMap: Map<String, ChannelEpgData>): List<EpgProgram> =
+        epgMap[streamId]?.catchUpPrograms?.takeIf { it.isNotEmpty() } ?: catchUpPrograms
+
+    fun withEpg(epg: ChannelEpgData?): LiveChannel {
+        if (epg == null) return this
+        return copy(
+            currentProgram = epg.currentProgram,
+            nextProgram = epg.nextProgram,
+            catchUpPrograms = epg.catchUpPrograms,
+            guidePrograms = epg.allPrograms,
+            hasCatchUp = hasCatchUp || epg.catchUpPrograms.any { it.hasArchive }
+        )
+    }
+}
 
 enum class MediaCategoryKind {
     LIVE,

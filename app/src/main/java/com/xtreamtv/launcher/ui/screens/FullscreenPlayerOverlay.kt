@@ -130,6 +130,7 @@ import com.xtreamtv.launcher.data.model.CaptionBackgroundStyle
 import com.xtreamtv.launcher.data.model.CaptionPosition
 import com.xtreamtv.launcher.data.model.CaptionTextColor
 import com.xtreamtv.launcher.data.model.CaptionTextSize
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.FullscreenPlaybackTarget
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.SeriesEpisode
@@ -160,6 +161,7 @@ fun FullscreenPlayerOverlay(
     smartAudioProfile: SmartAudioProfile = SmartAudioProfile.SMART_TV_2_1,
     liveTimeshiftEnabled: Boolean = true,
     liveChannels: List<LiveChannel> = emptyList(),
+    epgByStreamId: Map<String, ChannelEpgData> = emptyMap(),
     favoriteChannelIds: Set<String> = emptySet(),
     onCycleSmartAudioProfile: () -> Unit = {},
     onSelectChannelFromMiniGuide: (LiveChannel) -> Unit = {},
@@ -286,9 +288,12 @@ fun FullscreenPlayerOverlay(
     var lastHandledSeekNonce by remember(target) { mutableIntStateOf(pendingSeekNonce) }
     var lastHandledXRayNonce by remember(target) { mutableIntStateOf(openXRayNonce) }
 
-    val commercialKeywords = remember(target) {
+    val commercialKeywords = remember(target, epgByStreamId) {
         when (target) {
-            is FullscreenPlaybackTarget.Live -> CommercialDetector.extractKeywords(target.channel.name, target.channel.currentProgram?.title)
+            is FullscreenPlaybackTarget.Live -> CommercialDetector.extractKeywords(
+                target.channel.name,
+                target.channel.resolvedCurrentProgram(epgByStreamId)?.title
+            )
             is FullscreenPlaybackTarget.CatchUp -> CommercialDetector.extractKeywords(target.channel.name, target.program.title)
             is FullscreenPlaybackTarget.Movie -> CommercialDetector.extractKeywords(target.movie.name)
             is FullscreenPlaybackTarget.Episode -> CommercialDetector.extractKeywords(target.series.name, target.episode.title)
@@ -645,9 +650,6 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    val aiCaptionLines by ((if (aiCcEnabled) captionEngine?.captionLines else null) ?: EMPTY_CAPTION_LINES_FLOW).collectAsState()
-    val aiStatusMessage by ((if (aiCcEnabled) captionEngine?.statusMessage else null) ?: EMPTY_CAPTION_STATUS_FLOW).collectAsState()
-
     DisposableEffect(exoPlayer, target) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -781,11 +783,15 @@ fun FullscreenPlayerOverlay(
         }
     }
 
+    var wasPlayingBeforePause by remember(exoPlayer) { mutableStateOf(true) }
+
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
+                wasPlayingBeforePause = exoPlayer.playWhenReady
                 exoPlayer.pause()
             } else if (event == Lifecycle.Event.ON_STOP) {
+                wasPlayingBeforePause = exoPlayer.playWhenReady
                 exoPlayer.pause()
                 timeshiftServer.stop()
                 liveTimeshiftActive = false
@@ -796,7 +802,7 @@ fun FullscreenPlayerOverlay(
                 ) {
                     activeUrl = primaryUrl
                 }
-                exoPlayer.playWhenReady = true
+                exoPlayer.playWhenReady = wasPlayingBeforePause
                 if (aiCcEngineActive) captionEpoch++
             }
         }
@@ -1162,19 +1168,7 @@ fun FullscreenPlayerOverlay(
             modifier = Modifier.fillMaxSize()
         )
 
-        // On-device AI / download caption overlay
-        val activeOverlayBanner = when {
-            aiCcEnabled && modelState is ModelDownloadState.Downloading -> {
-                val dl = modelState as ModelDownloadState.Downloading
-                "Downloading AI CC model… ${dl.progressPercent}%"
-            }
-            aiCcEnabled && modelState is ModelDownloadState.Error -> {
-                (modelState as ModelDownloadState.Error).message
-            }
-            aiCcEnabled && !aiStatusMessage.isNullOrBlank() -> aiStatusMessage
-            !ccNotice.isNullOrBlank() -> ccNotice
-            else -> null
-        }
+        // Isolated caption overlay scope so 5-15 Hz ASR partial updates never recompose the player root
         val captionAlignment = if (captionPosition.isTop) Alignment.TopCenter else Alignment.BottomCenter
         val captionTopPad = if (captionPosition.isTop) captionPosition.verticalOffsetDp.dp else 0.dp
         val captionBottomPad = if (captionPosition.isTop) {
@@ -1185,54 +1179,21 @@ fun FullscreenPlayerOverlay(
             showOsd && errorMessage == null -> 210.dp
             else -> captionPosition.verticalOffsetDp.dp
         }
-        val captionShadow = if (captionBackgroundStyle.useTextOutline) {
-            Shadow(color = Color.Black, offset = Offset(1.5f, 1.5f), blurRadius = 4f)
-        } else {
-            Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0.5f, 1f), blurRadius = 2f)
-        }
-        val displayedAiLines = if (replayingCachedCc) cachedCaptionLines else aiCaptionLines
-        if (activeOverlayBanner != null) {
-            Box(
-                modifier = Modifier
-                    .align(captionAlignment)
-                    .padding(top = captionTopPad, bottom = captionBottomPad, start = 48.dp, end = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = activeOverlayBanner,
-                    color = TvColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        } else if (aiCcEnabled && displayedAiLines.isNotEmpty()) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .align(captionAlignment)
-                    .padding(top = captionTopPad, bottom = captionBottomPad, start = 64.dp, end = 64.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(captionBackgroundStyle.argb))
-                    .padding(horizontal = 20.dp, vertical = 9.dp)
-            ) {
-                displayedAiLines.forEach { line ->
-                    Text(
-                        text = line,
-                        color = Color(captionTextColor.argb),
-                        fontSize = captionTextSize.spSize.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = captionTextSize.lineHeightSp.sp,
-                        style = TextStyle(shadow = captionShadow),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
+        AiCaptionLayer(
+            aiCcEnabled = aiCcEnabled,
+            captionLinesFlow = (if (aiCcEnabled) captionEngine?.captionLines else null) ?: EMPTY_CAPTION_LINES_FLOW,
+            statusMessageFlow = (if (aiCcEnabled) captionEngine?.statusMessage else null) ?: EMPTY_CAPTION_STATUS_FLOW,
+            modelState = modelState,
+            ccNotice = ccNotice,
+            replayingCachedCc = replayingCachedCc,
+            cachedCaptionLines = cachedCaptionLines,
+            captionTextColor = captionTextColor,
+            captionBackgroundStyle = captionBackgroundStyle,
+            captionTextSize = captionTextSize,
+            modifier = Modifier
+                .align(captionAlignment)
+                .padding(top = captionTopPad, bottom = captionBottomPad, start = 48.dp, end = 48.dp)
+        )
 
         if (isBuffering && errorMessage == null) {
             Column(
@@ -1477,7 +1438,7 @@ fun FullscreenPlayerOverlay(
                     when (target) {
                         is FullscreenPlaybackTarget.Live -> {
                             val ch = target.channel
-                            val program = ch.currentProgram
+                            val program = ch.resolvedCurrentProgram(epgByStreamId)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1902,7 +1863,7 @@ fun FullscreenPlayerOverlay(
                                         }
                                     }
                                     Text(
-                                        text = ch.currentProgram?.title ?: if (ch.hasCatchUp) "Catch-Up available" else "Live Channel",
+                                        text = ch.resolvedCurrentProgram(epgByStreamId)?.title ?: if (ch.hasCatchUp) "Catch-Up available" else "Live Channel",
                                         fontSize = 11.sp,
                                         color = TvColors.TextSecondary,
                                         maxLines = 1,
@@ -2988,6 +2949,81 @@ private fun SeekProgressBarWithCommercials(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold
             )
+        }
+    }
+}
+
+@Composable
+private fun AiCaptionLayer(
+    aiCcEnabled: Boolean,
+    captionLinesFlow: kotlinx.coroutines.flow.StateFlow<List<String>>,
+    statusMessageFlow: kotlinx.coroutines.flow.StateFlow<String?>,
+    modelState: ModelDownloadState,
+    ccNotice: String?,
+    replayingCachedCc: Boolean,
+    cachedCaptionLines: List<String>,
+    captionTextColor: CaptionTextColor,
+    captionBackgroundStyle: CaptionBackgroundStyle,
+    captionTextSize: CaptionTextSize,
+    modifier: Modifier = Modifier
+) {
+    val aiCaptionLines by captionLinesFlow.collectAsState()
+    val aiStatusMessage by statusMessageFlow.collectAsState()
+
+    val activeOverlayBanner = when {
+        aiCcEnabled && modelState is ModelDownloadState.Downloading -> {
+            "Downloading AI CC model… ${modelState.progressPercent}%"
+        }
+        aiCcEnabled && modelState is ModelDownloadState.Error -> modelState.message
+        aiCcEnabled && !aiStatusMessage.isNullOrBlank() -> aiStatusMessage
+        !ccNotice.isNullOrBlank() -> ccNotice
+        else -> null
+    }
+    val captionShadow = remember(captionBackgroundStyle.useTextOutline) {
+        if (captionBackgroundStyle.useTextOutline) {
+            Shadow(color = Color.Black, offset = Offset(1.5f, 1.5f), blurRadius = 4f)
+        } else {
+            Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0.5f, 1f), blurRadius = 2f)
+        }
+    }
+    val displayedAiLines = if (replayingCachedCc) cachedCaptionLines else aiCaptionLines
+    if (activeOverlayBanner != null) {
+        Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.78f))
+                .padding(horizontal = 18.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = activeOverlayBanner,
+                color = TvColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    } else if (aiCcEnabled && displayedAiLines.isNotEmpty()) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = modifier
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(captionBackgroundStyle.argb))
+                .padding(horizontal = 20.dp, vertical = 9.dp)
+        ) {
+            displayedAiLines.forEach { line ->
+                Text(
+                    text = line,
+                    color = Color(captionTextColor.argb),
+                    fontSize = captionTextSize.spSize.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = captionTextSize.lineHeightSp.sp,
+                    style = TextStyle(shadow = captionShadow),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

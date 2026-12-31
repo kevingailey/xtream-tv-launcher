@@ -59,9 +59,7 @@ class CatalogCacheRepository(private val cacheFile: File) {
                         categoryId = it.categoryId,
                         epgChannelId = it.epgChannelId,
                         hasCatchUp = it.hasCatchUp,
-                        catchUpDays = it.catchUpDays,
-                        streamUrlHls = sanitizeStreamUrl(it.streamUrlHls),
-                        streamUrlTs = sanitizeStreamUrl(it.streamUrlTs)
+                        catchUpDays = it.catchUpDays
                     )
                 },
                 vodCategories = snap.vodCategories.map { MediaCategory(it.id, it.name, MediaCategoryKind.VOD) },
@@ -122,9 +120,7 @@ class CatalogCacheRepository(private val cacheFile: File) {
                         categoryId = it.categoryId,
                         epgChannelId = it.epgChannelId,
                         hasCatchUp = it.hasCatchUp,
-                        catchUpDays = it.catchUpDays,
-                        streamUrlHls = sanitizeStreamUrl(it.streamUrlHls),
-                        streamUrlTs = sanitizeStreamUrl(it.streamUrlTs)
+                        catchUpDays = it.catchUpDays
                     )
                 },
                 vodCategories = payload.vodCategories.map { CachedCategory(it.id, it.name) },
@@ -230,9 +226,7 @@ class CatalogCacheRepository(private val cacheFile: File) {
         val categoryId: String = "",
         val epgChannelId: String? = null,
         val hasCatchUp: Boolean = false,
-        val catchUpDays: Int = 0,
-        val streamUrlHls: String = "",
-        val streamUrlTs: String = ""
+        val catchUpDays: Int = 0
     )
 
     @Serializable

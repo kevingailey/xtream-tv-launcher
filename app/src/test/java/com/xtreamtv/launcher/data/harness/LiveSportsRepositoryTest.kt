@@ -131,7 +131,8 @@ class LiveSportsRepositoryTest {
         val tempFile = File.createTempFile("sports_cache_test", ".json")
         tempFile.deleteOnExit()
         try {
-            repeat(4) { server.enqueue(MockResponse().setBody(samplePayload)) }
+            val leagueCount = LiveSportsClient.DEFAULT_LEAGUES.size
+            repeat(leagueCount) { server.enqueue(MockResponse().setBody(samplePayload)) }
             val now = 1_700_000_000_000L
             val client = LiveSportsClient(
                 baseUrl = server.url("/sports").toString().trimEnd('/'),
@@ -146,15 +147,16 @@ class LiveSportsRepositoryTest {
             assertEquals(listOf("28", "31", "30"), g.homeLinescores)
             assertEquals(2, g.leaders.size)
             val reqCountAfterRefresh = server.requestCount
-            assertEquals(4, reqCountAfterRefresh)
+            assertEquals(leagueCount, reqCountAfterRefresh)
 
             // Fresh call within TTL serves straight from memory
             val fast = repo1.getGamesFast(league = "nfl", teamQuery = "Nuggets", liveOnly = true)
             assertEquals(1, fast.size)
             assertEquals(reqCountAfterRefresh, server.requestCount)
 
-            // Fresh repository instance loads directly from disk with 0 HTTP calls
+            // Fresh repository instance loads asynchronously from disk with 0 HTTP calls
             val repo2 = LiveSportsRepository(client = client, cacheFile = tempFile, nowMsProvider = { now + 5_000L })
+            repo2.loadPersistedAsync()
             assertTrue(repo2.hasLiveGames())
             assertEquals(reqCountAfterRefresh, server.requestCount)
         } finally {
@@ -193,6 +195,72 @@ class LiveSportsRepositoryTest {
         assertEquals("MIN 84-89 DEN", map["3"]!!.scoreText)
         assertEquals("NBA · MIN 84-89 DEN · 5:17 - 3rd", SportsEpgEnricher.formatTickerPill(game))
         assertFalse(map.isEmpty())
+    }
+
+    @Test
+    fun `rejects ESPN+ and ABC32 linear false positives and guards wrong-sport Broadcast badges`() {
+        val nhlGame = LiveSportsGame(
+            league = "NHL",
+            id = "nhl1",
+            shortName = "STL @ VGK",
+            name = "St. Louis Blues at Vegas Golden Knights",
+            state = "in",
+            statusDetail = "17:57 - 3rd",
+            homeTeam = "Golden Knights",
+            homeScore = "2",
+            awayTeam = "Blues",
+            awayScore = "3",
+            broadcasts = listOf("ESPN+", "ABC32", "Scripps Sports")
+        )
+        val cfbGame = LiveSportsGame(
+            league = "NCAAF",
+            id = "cfb1",
+            shortName = "UGA @ TEX",
+            name = "Georgia Bulldogs at Texas Longhorns",
+            state = "in",
+            statusDetail = "0:58 - 4th",
+            homeTeam = "Longhorns",
+            homeScore = "24",
+            awayTeam = "Bulldogs",
+            awayScore = "21",
+            broadcasts = listOf("ESPN")
+        )
+        val espn = LiveChannel("214", "214", "ESPN (1080p)")
+        val espn2 = LiveChannel("215", "215", "ESPN2 HD")
+        val espnNews = LiveChannel("265", "265", "ESPN News")
+        val abc = LiveChannel("291", "291", "US: ABC")
+        val channels = listOf(espn, espn2, espnNews, abc)
+
+        // NHL on ESPN+ / ABC32 must NEVER match linear ESPN / ESPN News / ABC
+        val nhlMap = SportsEpgEnricher.buildChannelSportsMap(listOf(nhlGame), channels)
+        assertTrue(nhlMap.isEmpty())
+        assertTrue(LiveSportsClient.matchGameToChannelsAndApps(nhlGame, channels).matchedChannels.isEmpty())
+        assertTrue(LiveSportsClient.matchGameToChannelsAndApps(nhlGame, channels).suggestedApps.contains("ESPN"))
+
+        // NCAAF bowl game on linear ESPN matches ESPN (1080p), NOT ESPN2 or ESPN News
+        val cfbMap = SportsEpgEnricher.buildChannelSportsMap(listOf(cfbGame), channels)
+        assertEquals("cfb1", cfbMap["214"]?.game?.id)
+        assertNull(cfbMap["215"])
+        assertNull(cfbMap["265"])
+        assertNull(cfbMap["291"])
+
+        // Even if a heuristic Broadcast badge exists for NHL, football captions reject it
+        val badBadge = mapOf(
+            "214" to ChannelSportsBadge(nhlGame, "STL 3-2 VGK", "STL 3-2 VGK · 3rd", isLive = true, matchSource = "Broadcast")
+        )
+        val resolved = SportsEpgEnricher.resolvePlayingGame(
+            target = FullscreenPlaybackTarget.Live(
+                channel = espn,
+                channelList = listOf(espn),
+                streamUrl = "http://example/live.m3u8",
+                isHls = true
+            ),
+            games = listOf(nhlGame),
+            sportsByChannelId = badBadge,
+            recentCaptions = "Chambless zips it for the big completion and keeps the drive alive for a touchdown at the yard line."
+        )
+        assertNull(resolved)
+        assertTrue(LiveSportsClient.DEFAULT_LEAGUES.contains("ncaaf"))
     }
 
     @Test

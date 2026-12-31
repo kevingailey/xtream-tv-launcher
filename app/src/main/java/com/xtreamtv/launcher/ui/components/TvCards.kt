@@ -46,6 +46,7 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.xtreamtv.launcher.data.apps.AppArtwork
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.TvAppInfo
 import com.xtreamtv.launcher.data.model.VodMovie
@@ -60,10 +61,11 @@ fun LiveChannelCard(
     isFavorite: Boolean = false,
     onFocused: () -> Unit,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    epg: ChannelEpgData? = null
 ) {
     val nowMs = System.currentTimeMillis()
-    val program = channel.currentProgram
+    val program = epg?.currentProgram ?: channel.currentProgram
     val progress = program?.progressFraction(nowMs) ?: 0f
     var isFocused by remember { mutableStateOf(false) }
 

@@ -108,7 +108,7 @@ class CatalogCacheRepositoryTest {
 
         assertEquals("", tsCh.streamUrlHls)
         assertEquals("", tsCh.streamUrlTs)
-        assertEquals("http://192.168.1.10:8080/live/alice/pw/102.m3u8", lanCh.streamUrlHls)
-        assertEquals("http://192.168.1.10:8080/live/alice/pw/102.ts", lanCh.streamUrlTs)
+        assertEquals("", lanCh.streamUrlHls)
+        assertEquals("", lanCh.streamUrlTs)
     }
 }

@@ -48,15 +48,18 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.xtreamtv.launcher.data.apps.AppArtwork
 import com.xtreamtv.launcher.data.harness.LiveSportsGame
+import com.xtreamtv.launcher.data.model.ChannelEpgData
 import com.xtreamtv.launcher.data.model.EpgProgram
 import com.xtreamtv.launcher.data.model.HomeNavSection
 import com.xtreamtv.launcher.data.model.HomeRowKind
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.model.TvAppInfo
 import com.xtreamtv.launcher.data.model.VodMovie
 import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.model.WatchHistoryItem
+import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import com.xtreamtv.launcher.ui.ConnectionState
 import com.xtreamtv.launcher.ui.LauncherUiState
 import com.xtreamtv.launcher.ui.components.ContinueWatchingCard
@@ -176,9 +179,38 @@ fun LauncherHomeScreen(
         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
             when (state.activeSection) {
                 HomeNavSection.HOME -> {
+                    val previewUrl = remember(
+                        state.activePreviewChannel,
+                        state.activeBaseUrl,
+                        state.settings.username,
+                        state.settings.password,
+                        state.settings.streamFormat,
+                        state.settings.demoMode
+                    ) {
+                        state.activePreviewChannel?.let { ch ->
+                            if (!state.settings.demoMode &&
+                                state.activeBaseUrl.isNotBlank() &&
+                                state.settings.username.isNotBlank() &&
+                                state.settings.password.isNotBlank()
+                            ) {
+                                XtreamUrlBuilder.liveUrl(
+                                    state.activeBaseUrl,
+                                    state.settings.username,
+                                    state.settings.password,
+                                    ch.streamId,
+                                    state.settings.streamFormat
+                                )
+                            } else {
+                                when (state.settings.streamFormat) {
+                                    StreamFormat.HLS -> ch.streamUrlHls.ifBlank { ch.streamUrlTs }
+                                    StreamFormat.MPEG_TS -> ch.streamUrlTs.ifBlank { ch.streamUrlHls }
+                                }.takeIf { it.isNotBlank() }
+                            }
+                        }
+                    }
                     HeroBackdropLayer(
                         focusedTarget = state.focusedTarget,
-                        activePreviewChannel = state.activePreviewChannel,
+                        previewUrl = previewUrl,
                         streamFormat = state.settings.streamFormat,
                         mutePreview = state.settings.mutePreview,
                         onLivePreviewStateChanged = { isLiveVideoPlaying = it },
@@ -200,7 +232,8 @@ fun LauncherHomeScreen(
                             onOpenMovieDetails = onMovieClick,
                             onOpenSeriesDetails = onSeriesClick,
                             onConfigureServerClick = onOpenSettings,
-                            onEnableDemoMode = onEnableDemoMode
+                            onEnableDemoMode = onEnableDemoMode,
+                            epgByStreamId = state.epgByStreamId
                         )
 
                         val visibleRows = remember(state.allRows) { state.visibleHomeRows }
@@ -253,7 +286,8 @@ fun LauncherHomeScreen(
                                                         channel = ch,
                                                         isFavorite = true,
                                                         onFocused = { onChannelFocused(ch) },
-                                                        onClick = { onChannelClick(ch, favs) }
+                                                        onClick = { onChannelClick(ch, favs) },
+                                                        epg = state.epgByStreamId[ch.streamId]
                                                     )
                                                 }
                                             }
@@ -270,7 +304,8 @@ fun LauncherHomeScreen(
                                                         isFavorite = ch.streamId in state.settings.favoriteChannelIds,
                                                         onFocused = { onChannelFocused(ch) },
                                                         onClick = { onChannelClick(ch, channels) },
-                                                        modifier = if (isFirst) Modifier.focusRequester(firstFocus) else Modifier
+                                                        modifier = if (isFirst) Modifier.focusRequester(firstFocus) else Modifier,
+                                                        epg = state.epgByStreamId[ch.streamId]
                                                     )
                                                 }
                                             }
@@ -333,6 +368,7 @@ fun LauncherHomeScreen(
                             categories = state.liveCategories,
                             selectedCategoryId = state.selectedLiveCategoryId,
                             favoriteIds = state.settings.favoriteChannelIds,
+                            epgByStreamId = state.epgByStreamId,
                             onSelectCategory = onSelectLiveCategory,
                             onChannelFocused = onChannelFocused,
                             onChannelClick = { ch -> onChannelClick(ch, liveChannels) },
@@ -357,6 +393,7 @@ fun LauncherHomeScreen(
                             onSwitchToGridView = { liveTvUseGridView = true },
                             sportsGames = state.sportsGames,
                             sportsByChannelId = state.sportsByChannelId,
+                            epgByStreamId = state.epgByStreamId,
                             onSportsGameClick = onSportsGameClick
                         )
                     }
@@ -397,6 +434,7 @@ fun LauncherHomeScreen(
                         movies = state.vodMovies,
                         seriesList = state.vodSeries,
                         favoriteIds = state.settings.favoriteChannelIds,
+                        epgByStreamId = state.epgByStreamId,
                         onQueryChanged = onSearchQueryChanged,
                         onChannelFocused = onChannelFocused,
                         onChannelClick = { ch -> onChannelClick(ch, state.liveChannels) },
@@ -484,6 +522,7 @@ private fun LiveTvBrowserPane(
     categories: List<MediaCategory>,
     selectedCategoryId: String,
     favoriteIds: Set<String>,
+    epgByStreamId: Map<String, ChannelEpgData> = emptyMap(),
     onSelectCategory: (String) -> Unit,
     onChannelFocused: (LiveChannel) -> Unit,
     onChannelClick: (LiveChannel) -> Unit,
@@ -530,7 +569,8 @@ private fun LiveTvBrowserPane(
                     channel = ch,
                     isFavorite = ch.streamId in favoriteIds,
                     onFocused = { onChannelFocused(ch) },
-                    onClick = { onChannelClick(ch) }
+                    onClick = { onChannelClick(ch) },
+                    epg = epgByStreamId[ch.streamId]
                 )
             }
         }
@@ -618,6 +658,7 @@ private fun SearchBrowserPane(
     movies: List<VodMovie>,
     seriesList: List<VodSeries>,
     favoriteIds: Set<String>,
+    epgByStreamId: Map<String, ChannelEpgData> = emptyMap(),
     onQueryChanged: (String) -> Unit,
     onChannelFocused: (LiveChannel) -> Unit,
     onChannelClick: (LiveChannel) -> Unit,
@@ -640,7 +681,7 @@ private fun SearchBrowserPane(
             } else {
                 val ch = channels.filter {
                     it.name.lowercase().contains(q) ||
-                        (it.currentProgram?.title?.lowercase()?.contains(q) == true)
+                        (it.resolvedCurrentProgram(epgByStreamId)?.title?.lowercase()?.contains(q) == true)
                 }.take(20)
                 val mov = movies.filter { it.name.lowercase().contains(q) }.take(20)
                 val ser = seriesList.filter { it.name.lowercase().contains(q) }.take(20)
@@ -681,7 +722,7 @@ private fun SearchBrowserPane(
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         items(matchingChannels, key = { "sc_${it.streamId}" }) { ch ->
-                            LiveChannelCard(ch, ch.streamId in favoriteIds, { onChannelFocused(ch) }, { onChannelClick(ch) })
+                            LiveChannelCard(ch, ch.streamId in favoriteIds, { onChannelFocused(ch) }, { onChannelClick(ch) }, epg = epgByStreamId[ch.streamId])
                         }
                     }
                 }

@@ -483,7 +483,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onCrunchTimeAlerts = {
             val state = _uiState.value
             val playingId = state.fullscreenPlayback?.let {
-                SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, "")?.game?.id
+                SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, "", state.epgByStreamId)?.game?.id
             }
             SportsEpgEnricher.findCrunchTimeAlerts(
                 games = state.sportsGames,
@@ -556,11 +556,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return size > 96
         }
     }
+    private val uiEpgLruLock = Any()
+    private val uiEpgLru = object : LinkedHashMap<String, ChannelEpgData>(201, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ChannelEpgData>?): Boolean {
+            return size > 200
+        }
+    }
     private val epgInFlightIds = mutableSetOf<String>()
-    private val pendingEpgUpdates = mutableMapOf<String, LiveChannel>()
+    private val pendingEpgData = LinkedHashMap<String, ChannelEpgData>()
     private val epgSemaphore = Semaphore(4)
 
     private var dwellPreviewJob: Job? = null
+    private var backgroundTeardownJob: Job? = null
     private var refreshJob: Job? = null
     private var epgFlushJob: Job? = null
     private var bannerAutoHideJob: Job? = null
@@ -647,6 +654,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         LiveTimeshiftServer.wipeStaleSessions(application.cacheDir)
         startReminderTicker()
         startAutomationHeartbeat()
+        localLlm.setOnServerStarted {
+            viewModelScope.launch { rootTools.reniceLlamaServer() }
+        }
+        viewModelScope.launch { sportsRepository.loadPersistedAsync() }
         observeSportsBoard()
         startSportsRefresher()
     }
@@ -1082,6 +1093,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             watchHistoryRepository.history.collectLatest { items ->
                 val cw = WatchHistoryReducer.activeContinueWatching(items)
                 _uiState.update { state ->
+                    val cwKeysChanged = cw.size != state.continueWatching.size ||
+                        cw.indices.any { cw[it].key != state.continueWatching[it].key }
+                    if (!cwKeysChanged && state.allRows.isNotEmpty()) {
+                        if (state.fullscreenPlayback != null) {
+                            // Avoid churning LauncherUiState and lazy filters during active playback progress ticks
+                            return@update state.copy(watchHistory = items)
+                        }
+                        return@update state.copy(watchHistory = items, continueWatching = cw)
+                    }
                     val rows = rebuildRows(
                         liveCategories = state.liveCategories,
                         channelsByCategoryId = state.channelsByCategoryId,
@@ -1401,15 +1421,35 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         return result
     }
 
+    fun onActivityPaused() {
+        isForeground = false
+        cancelLivePreview()
+    }
+
+    fun onActivityStopped() {
+        isForeground = false
+        cancelLivePreview()
+        backgroundTeardownJob?.cancel()
+        backgroundTeardownJob = viewModelScope.launch {
+            delay(BACKGROUND_TEARDOWN_DEBOUNCE_MS)
+            if (!isForeground) {
+                CaptionEnginePool.releaseAll()
+                localTts.releaseRuntime()
+                if (!localLlm.isInferenceInFlight()) {
+                    localLlm.releaseRuntime()
+                }
+                LocalSttTranscriber.releaseWarm()
+            }
+        }
+    }
+
     fun setForeground(foreground: Boolean) {
         isForeground = foreground
         if (!foreground) {
-            cancelLivePreview()
-            CaptionEnginePool.releaseAll()
-            localTts.releaseRuntime()
-        localLlm.releaseRuntime()
-            LocalSttTranscriber.releaseWarm()
+            onActivityStopped()
         } else {
+            backgroundTeardownJob?.cancel()
+            backgroundTeardownJob = null
             loadInstalledApps()
             refreshWifi(probePortal = false)
             val focused = _uiState.value.focusedTarget
@@ -1721,19 +1761,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             } ?: return channel
         }
 
-        val updated = channel.copy(
-            currentProgram = epgData.currentProgram,
-            nextProgram = epgData.nextProgram,
-            catchUpPrograms = epgData.catchUpPrograms,
-            guidePrograms = epgData.allPrograms,
-            hasCatchUp = channel.hasCatchUp || epgData.catchUpPrograms.any { it.hasArchive }
-        )
-        enqueueChannelEpgUpdate(updated, immediate = forceRefresh)
-        return updated
+        enqueueChannelEpgData(channel.streamId, epgData, immediate = forceRefresh)
+        return channel.withEpg(epgData)
     }
 
-    private fun enqueueChannelEpgUpdate(updated: LiveChannel, immediate: Boolean) {
-        pendingEpgUpdates[updated.streamId] = updated
+    private fun enqueueChannelEpgData(streamId: String, epgData: ChannelEpgData, immediate: Boolean) {
+        pendingEpgData[streamId] = epgData
         if (immediate) {
             epgFlushJob?.cancel()
             flushPendingEpgUpdates()
@@ -1747,24 +1780,26 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun flushPendingEpgUpdates() {
-        if (pendingEpgUpdates.isEmpty()) return
-        val batch = pendingEpgUpdates.toMap()
-        pendingEpgUpdates.clear()
+        if (pendingEpgData.isEmpty()) return
+        val batch = LinkedHashMap(pendingEpgData)
+        pendingEpgData.clear()
+        val epgSnapshot = synchronized(uiEpgLruLock) {
+            batch.forEach { (id, data) -> uiEpgLru[id] = data }
+            uiEpgLru.toMap()
+        }
         _uiState.update { state ->
-            val updatedList = state.liveChannels.map { ch -> batch[ch.streamId] ?: ch }
-            val updatedGroups = updatedList.groupBy { it.categoryId }
+            val updatedCatchUp = state.catchUpOverlay?.let { ov ->
+                val epg = batch[ov.channel.streamId]
+                if (epg != null) ov.copy(channel = ov.channel.withEpg(epg), isLoading = false) else ov
+            }
             val updatedFocus = if (state.focusedTarget is FocusedTarget.Channel) {
-                batch[state.focusedTarget.channel.streamId]?.let { FocusedTarget.Channel(it) }
-                    ?: state.focusedTarget
+                val epg = batch[state.focusedTarget.channel.streamId]
+                if (epg != null) FocusedTarget.Channel(state.focusedTarget.channel.withEpg(epg)) else state.focusedTarget
             } else {
                 state.focusedTarget
             }
-            val updatedCatchUp = state.catchUpOverlay?.let { ov ->
-                batch[ov.channel.streamId]?.let { ov.copy(channel = it, isLoading = false) } ?: ov
-            }
             state.copy(
-                liveChannels = updatedList,
-                channelsByCategoryId = updatedGroups,
+                epgByStreamId = epgSnapshot,
                 focusedTarget = updatedFocus,
                 catchUpOverlay = updatedCatchUp
             )
@@ -1851,7 +1886,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         dwellPreviewJob?.cancel()
         val state = _uiState.value
         val dwellMs = state.settings.previewDwellMs
-        val hasStream = channel.streamUrlHls.isNotBlank() || channel.streamUrlTs.isNotBlank()
+        val hasStream = (!state.settings.demoMode &&
+            state.activeBaseUrl.isNotBlank() &&
+            state.settings.username.isNotBlank() &&
+            state.settings.password.isNotBlank()) ||
+            channel.streamUrlHls.isNotBlank() ||
+            channel.streamUrlTs.isNotBlank()
         if (!isForeground ||
             state.activeSection != HomeNavSection.HOME ||
             state.isSettingsOpen ||
@@ -2388,7 +2428,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             )
         }
         if (!_uiState.value.settings.preloadAiCaptionEngine) {
-            CaptionEnginePool.scheduleIdleRelease(60_000L)
+            CaptionEnginePool.scheduleIdleRelease(120_000L)
         }
         val focused = _uiState.value.focusedTarget
         if (focused is FocusedTarget.Channel) {
@@ -3322,7 +3362,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             state.sportsGames
         }
         val captions = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(90) else ""
-        val resolved = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, captions)
+        val resolved = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, captions, state.epgByStreamId)
             ?: return null to null
         val summary = sportsRepository.getGameStatsSummary(resolved.game, force = false)
         return resolved to summary
@@ -3356,19 +3396,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private fun observeSportsBoard() {
         viewModelScope.launch {
             sportsRepository.snapshot
-                .distinctUntilChangedBy { it.games to it.updatedAtMs }
+                .distinctUntilChangedBy { it.games }
                 .collectLatest { snap ->
-                    val channels = _uiState.value.liveChannels
-                    val enriched = withContext(Dispatchers.Default) {
-                        SportsEpgEnricher.buildChannelSportsMap(snap.games, channels)
+                    val currentState = _uiState.value
+                    val (enriched, hudPatch) = withContext(Dispatchers.Default) {
+                        val map = SportsEpgEnricher.buildChannelSportsMap(
+                            snap.games,
+                            currentState.liveChannels,
+                            currentState.epgByStreamId
+                        )
+                        val staged = currentState.copy(
+                            sportsGames = snap.games,
+                            sportsByChannelId = map,
+                            sportsUpdatedAtMs = snap.updatedAtMs
+                        )
+                        map to computeSportsHudValues(staged)
                     }
                     _uiState.update { state ->
-                        recomputeSportsHudState(
-                            state.copy(
-                                sportsGames = snap.games,
-                                sportsByChannelId = enriched,
-                                sportsUpdatedAtMs = snap.updatedAtMs
-                            )
+                        state.copy(
+                            sportsGames = snap.games,
+                            sportsByChannelId = enriched,
+                            sportsUpdatedAtMs = snap.updatedAtMs,
+                            liveSportsSwitcherEntries = hudPatch.switcher,
+                            activeCrunchTimeAlert = hudPatch.alert,
+                            hasPreviousChannel = hudPatch.hasPrevious,
+                            pinnedScoreGames = hudPatch.pinnedGames
                         )
                     }
                 }
@@ -3380,18 +3432,38 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 .collectLatest { (chCount, gameCount) ->
                     val state = _uiState.value
                     if (chCount > 0 && gameCount > 0 && state.sportsByChannelId.isEmpty()) {
-                        val enriched = withContext(Dispatchers.Default) {
-                            SportsEpgEnricher.buildChannelSportsMap(state.sportsGames, state.liveChannels)
+                        val (enriched, hudPatch) = withContext(Dispatchers.Default) {
+                            val map = SportsEpgEnricher.buildChannelSportsMap(
+                                state.sportsGames,
+                                state.liveChannels,
+                                state.epgByStreamId
+                            )
+                            map to computeSportsHudValues(state.copy(sportsByChannelId = map))
                         }
                         if (enriched.isNotEmpty()) {
-                            _uiState.update { recomputeSportsHudState(it.copy(sportsByChannelId = enriched)) }
+                            _uiState.update {
+                                it.copy(
+                                    sportsByChannelId = enriched,
+                                    liveSportsSwitcherEntries = hudPatch.switcher,
+                                    activeCrunchTimeAlert = hudPatch.alert,
+                                    hasPreviousChannel = hudPatch.hasPrevious,
+                                    pinnedScoreGames = hudPatch.pinnedGames
+                                )
+                            }
                         }
                     }
                 }
         }
     }
 
-    private fun recomputeSportsHudState(state: LauncherUiState): LauncherUiState {
+    private data class SportsHudValues(
+        val switcher: List<LiveSportsChannelEntry>,
+        val alert: CrunchTimeAlert?,
+        val hasPrevious: Boolean,
+        val pinnedGames: List<LiveSportsGame>
+    )
+
+    private fun computeSportsHudValues(state: LauncherUiState): SportsHudValues {
         val soul = soulStore.current()
         val switcher = SportsEpgEnricher.buildLiveSportsSwitcherEntries(
             games = state.sportsGames,
@@ -3402,7 +3474,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 .thenByDescending { soul.matchesLeague(it.game.league) }
         )
         val playingGameId = state.fullscreenPlayback?.let {
-            SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, "")?.game?.id
+            SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, "", state.epgByStreamId)?.game?.id
         }
         val alert = if (state.settings.crunchTimeAlertsEnabled) {
             val alerts = SportsEpgEnricher.findCrunchTimeAlerts(
@@ -3417,11 +3489,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val pinnedGames = state.pinnedScoreGameIds.mapNotNull { id ->
             state.sportsGames.firstOrNull { it.id == id }
         }
+        return SportsHudValues(
+            switcher = switcher,
+            alert = alert,
+            hasPrevious = previousLiveChannelId.isNotBlank(),
+            pinnedGames = pinnedGames
+        )
+    }
+
+    private fun recomputeSportsHudState(state: LauncherUiState): LauncherUiState {
+        val hud = computeSportsHudValues(state)
         return state.copy(
-            liveSportsSwitcherEntries = switcher,
-            activeCrunchTimeAlert = alert,
-            hasPreviousChannel = previousLiveChannelId.isNotBlank(),
-            pinnedScoreGames = pinnedGames
+            liveSportsSwitcherEntries = hud.switcher,
+            activeCrunchTimeAlert = hud.alert,
+            hasPreviousChannel = hud.hasPrevious,
+            pinnedScoreGames = hud.pinnedGames
         )
     }
 
@@ -3456,7 +3538,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val target = state.fullscreenPlayback
             val captions = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(90) else ""
             target?.let {
-                SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, captions)?.game
+                SportsEpgEnricher.resolvePlayingGame(it, state.sportsGames, state.sportsByChannelId, captions, state.epgByStreamId)?.game
             } ?: state.liveSportsSwitcherEntries.firstOrNull()?.game
         } else {
             val allGames = sportsRepository.getGamesFast(teamQuery = "")
@@ -3713,7 +3795,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             state.sportsGames
         }
         val liveCaptionsShort = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(90) else ""
-        val matchedGame = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, liveCaptionsShort)
+        val matchedGame = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, liveCaptionsShort, state.epgByStreamId)
 
         if (matchedGame != null) {
             val g = matchedGame.game
@@ -3738,7 +3820,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
 
         val (title, subtitle) = when (target) {
-            is FullscreenPlaybackTarget.Live -> (target.channel.currentProgram?.title ?: target.channel.name) to target.channel.name
+            is FullscreenPlaybackTarget.Live -> (target.channel.resolvedCurrentProgram(state.epgByStreamId)?.title ?: target.channel.name) to target.channel.name
             is FullscreenPlaybackTarget.CatchUp -> target.program.title to "${target.channel.name} · Catch-Up"
             is FullscreenPlaybackTarget.Movie -> target.movie.name to "Movie"
             is FullscreenPlaybackTarget.Episode -> "${target.series.name} · S${target.episode.seasonNumber}E${target.episode.episodeNumber}" to target.episode.title
@@ -3818,7 +3900,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         } else {
             if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(60) else ""
         }
-        val matched = SportsEpgEnricher.resolvePlayingGame(target, state.sportsGames, state.sportsByChannelId, captions)
+        val matched = SportsEpgEnricher.resolvePlayingGame(target, state.sportsGames, state.sportsByChannelId, captions, state.epgByStreamId)
         val sportsLine = matched?.game?.let { g ->
             "${g.league}: ${SportsEpgEnricher.formatScoreText(g)} (${g.statusDetail})" +
                 (if (g.situationText.isNotBlank()) " · ${g.situationText}" else "")
@@ -3920,6 +4002,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             moodPrompt = cleanMood,
             settings = state.settings,
             soulProfile = soul,
+            epgByStreamId = state.epgByStreamId,
             localLlmRunner = { msgs, tools -> localLlm.completeWithLocalServer(assistantClient, msgs, tools) }
         )
         curatorCache[cacheKey] = result
@@ -3936,9 +4019,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (channels.isEmpty() || _uiState.value.settings.demoMode || _uiState.value.activeBaseUrl.isBlank()) {
             return channels
         }
+        val epgMap = _uiState.value.epgByStreamId
         val toHydrate = channels
             .asSequence()
-            .filter { it.currentProgram == null }
+            .filter { it.resolvedCurrentProgram(epgMap) == null }
             .mapNotNull { ch ->
                 val priority = when {
                     sportsByChannelId.containsKey(ch.streamId) -> 4
@@ -4486,10 +4570,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun onTrimMemoryPressure() {
+    fun onTrimMemoryPressure(severe: Boolean = true) {
         epgCache.clear()
+        synchronized(uiEpgLruLock) { uiEpgLru.clear() }
+        _uiState.update { it.copy(epgByStreamId = emptyMap()) }
         VideoFrameRingBuffer.clear()
-        localLlm.stopServer()
+        if (severe && !localLlm.isInferenceInFlight()) {
+            localLlm.stopServer()
+        }
         localTts.releaseRuntime()
         LocalSttTranscriber.releaseWarm()
     }
@@ -5495,7 +5583,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     companion object {
         private const val TAG = "XtreamLauncher"
         private const val EPG_CACHE_TTL_MS = 5 * 60_000L
-        private const val EPG_BATCH_FLUSH_MS = 150L
+        private const val EPG_BATCH_FLUSH_MS = 350L
+        private const val BACKGROUND_TEARDOWN_DEBOUNCE_MS = 20_000L
         private val curatorMajorNetworkRegex = Regex(
             """\b(ESPN|FS1|FS2|FOX\s*SPORTS|TNT|TBS|CBS|NBC|FOX|ABC|NFL|NBA|MLB|NHL|HBO|USA|PARAMOUNT|SHOWTIME|PEACOCK|TRU\s*TV|UNIVERSAL|UFC|GOLF|TENNIS|MLS|BEIN|SEC|BIG\s*TEN|BTN|ACC|YES|NESN|MSG|MARQUEE|BALLY|FANDUEL|SNY)\b""",
             RegexOption.IGNORE_CASE
