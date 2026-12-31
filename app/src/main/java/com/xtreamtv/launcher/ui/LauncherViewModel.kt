@@ -1428,6 +1428,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun onActivityStopped() {
         isForeground = false
+        localLlm.setForegroundWarm(false)
         cancelLivePreview()
         backgroundTeardownJob?.cancel()
         backgroundTeardownJob = viewModelScope.launch {
@@ -1450,6 +1451,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         } else {
             backgroundTeardownJob?.cancel()
             backgroundTeardownJob = null
+            localLlm.setForegroundWarm(true)
             loadInstalledApps()
             refreshWifi(probePortal = false)
             val focused = _uiState.value.focusedTarget

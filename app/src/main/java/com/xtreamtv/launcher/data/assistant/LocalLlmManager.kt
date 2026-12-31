@@ -121,6 +121,8 @@ class LocalLlmManager private constructor(
     @Volatile
     private var inferenceInFlight: Boolean = false
     @Volatile
+    private var keepWarmInForeground: Boolean = true
+    @Volatile
     private var onServerStartedCallback: (() -> Unit)? = null
 
     private var idleReleaseJob: Job? = null
@@ -130,6 +132,16 @@ class LocalLlmManager private constructor(
     fun lastInferenceDurationMs(): Long = lastInferenceMs
 
     fun isInferenceInFlight(): Boolean = inferenceInFlight
+
+    fun setForegroundWarm(keepWarm: Boolean) {
+        keepWarmInForeground = keepWarm
+        if (keepWarm) {
+            idleReleaseJob?.cancel()
+            idleReleaseJob = null
+        } else if (serverProcess != null) {
+            scheduleIdleRelease()
+        }
+    }
 
     fun setOnServerStarted(callback: (() -> Unit)?) {
         onServerStartedCallback = callback
@@ -579,6 +591,8 @@ class LocalLlmManager private constructor(
 
     private fun scheduleIdleRelease() {
         idleReleaseJob?.cancel()
+        idleReleaseJob = null
+        if (keepWarmInForeground) return
         idleReleaseJob = runtimeScope.launch {
             delay(IDLE_RELEASE_MS)
             serverMutex.withLock {
