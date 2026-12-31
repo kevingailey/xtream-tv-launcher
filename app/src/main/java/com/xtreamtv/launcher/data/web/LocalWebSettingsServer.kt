@@ -251,7 +251,7 @@ class LocalWebSettingsServer(
     private val onGetGameStats: suspend (query: String, league: String, eventId: String) -> GameStatsSummary? = { _, _, _ -> null },
     private val onSportsUpdatedAtMs: () -> Long = { 0L },
     private val onRefreshLiveSports: suspend () -> Int = { 0 },
-    private val onCatchMeUp: suspend (query: String, minutes: Int) -> CatchMeUpResult? = { _, _ -> null },
+    private val onCatchMeUp: suspend (query: String, minutes: Int, forceCloud: Boolean, localOnly: Boolean) -> CatchMeUpResult? = { _, _, _, _ -> null },
     private val onCrunchTimeAlerts: () -> List<CrunchTimeAlert> = { emptyList() },
     private val onListRoutines: () -> List<TvRoutine> = { emptyList() },
     private val onUpsertRoutine: (name: String, description: String, steps: List<RoutineStep>, id: String?) -> Result<TvRoutine> = { _, _, _, _ ->
@@ -270,7 +270,7 @@ class LocalWebSettingsServer(
         Result.failure(UnsupportedOperationException("Sleep timer unavailable"))
     },
     private val onSleepTimerInfo: () -> Pair<Long?, String> = { null to "" },
-    private val onLoadLiveXRay: suspend () -> XRayContextResult? = { null },
+    private val onLoadLiveXRay: suspend (forceCloud: Boolean, localOnly: Boolean) -> XRayContextResult? = { _, _ -> null },
     private val onCurateTonight: suspend (mood: String, force: Boolean) -> CuratorResult? = { _, _ -> null },
     private val onPlayCuratorPick: (kind: String, targetId: String) -> Boolean = { _, _ -> false },
     private val onSearchCaptions: (query: String) -> Triple<List<CaptionSearchHit>, List<TimelineHighlight>, Pair<Int, Boolean>> = {
@@ -1057,7 +1057,14 @@ class LocalWebSettingsServer(
                     }
 
                     request.method == "POST" && path == "/api/ai/xray" -> {
-                        val res = onLoadLiveXRay()
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val forceCloud = parsedObj?.get("force")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toBooleanStrictOrNull() }.getOrNull()
+                        } ?: false
+                        val localOnly = parsedObj?.get("localOnly")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toBooleanStrictOrNull() }.getOrNull()
+                        } ?: false
+                        val res = onLoadLiveXRay(forceCloud, localOnly)
                         if (res == null) {
                             writeError(output, 503, "Service Unavailable", "X-Ray unavailable")
                         } else {
@@ -2148,7 +2155,9 @@ class LocalWebSettingsServer(
                         val params = parseQueryParams(request.path)
                         val query = params["query"].orEmpty().ifBlank { params["team"].orEmpty() }
                         val minutes = (params["minutes"]?.toIntOrNull() ?: 5).coerceIn(1, 10)
-                        val recap = onCatchMeUp(query, minutes)
+                        val forceCloud = params["force"]?.toBooleanStrictOrNull() ?: false
+                        val localOnly = params["localOnly"]?.toBooleanStrictOrNull() ?: false
+                        val recap = onCatchMeUp(query, minutes, forceCloud, localOnly)
                         if (recap == null) {
                             writeError(output, 404, "Not Found", "Catch me up unavailable")
                         } else {

@@ -144,6 +144,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -194,8 +195,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     )
     private val catchMeUpService by lazy { CatchMeUpService(assistantClient) }
     private val aiIntelligenceService by lazy { AiTvIntelligenceService(assistantClient) }
+    private data class CachedRecapEntry(val mediaKey: String, val result: CatchMeUpResult, val generatedAtMs: Long)
+    private data class CachedXRayEntry(val mediaKey: String, val result: XRayContextResult, val generatedAtMs: Long)
+
     private val curatorCache = mutableMapOf<String, CuratorResult>()
     private val dismissedCrunchTimeIds = mutableSetOf<String>()
+    @Volatile
+    private var cachedRecapEntry: CachedRecapEntry? = null
+    @Volatile
+    private var cachedXRayEntry: CachedXRayEntry? = null
+    private var backgroundAiPreGenJob: Job? = null
     private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
     private val assistantClient = OpenAiAssistantClient(
         tailnetProxyProvider = { embeddedTailscale.state.value.forwardProxyAddr.takeIf { it.isNotBlank() } },
@@ -337,7 +346,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     IllegalStateException("On-device LLM model not downloaded. Open Settings → Voice Assistant to download LFM2-350M.")
                 )
             } else {
-                localLlm.completeWithLocalServer(assistantClient, messages, tools)
+                val s = _uiState.value.settings
+                val hasCloudBackup = !s.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) &&
+                    s.assistantChatModel.isNotBlank() &&
+                    (s.assistantApiKey.isNotBlank() ||
+                        OpenAiAssistantClient.isTailnetHostUrl(s.assistantBaseUrl) ||
+                        OpenAiAssistantClient.isLoopbackHostUrl(s.assistantBaseUrl))
+                val timeoutSec = if (s.assistantSmartRouting && hasCloudBackup && localLlm.isServerRunning()) 18L else null
+                localLlm.completeWithLocalServer(assistantClient, messages, tools, readTimeoutSec = timeoutSec)
             }
         },
         onLocalSubagentCompletion = { messages, maxTokens ->
@@ -482,7 +498,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val snap = sportsRepository.refreshDefaultLeagues(force = true)
             snap.games.size
         },
-        onCatchMeUp = { query, minutes -> catchMeUpForHarness(query = query, minutes = minutes) },
+        onCatchMeUp = { query, minutes, forceCloud, localOnly ->
+            catchMeUpForHarness(query = query, minutes = minutes, forceCloud = forceCloud, preferLocalOnly = localOnly)
+        },
         onCrunchTimeAlerts = {
             val state = _uiState.value
             val playingId = state.fullscreenPlayback?.let {
@@ -502,7 +520,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onRunRoutine = { query -> runRoutineForHarness(query) },
         onPinnedScoreGames = { _uiState.value.pinnedScoreGames },
         onPinGameScore = { query, action -> pinGameScoreForHarness(query, action) },
-        onLoadLiveXRay = { loadLiveXRayForApi() },
+        onLoadLiveXRay = { forceCloud, localOnly ->
+            loadLiveXRayForApi(positionMs = activePlaybackPositionMs, forceCloud = forceCloud, preferLocalOnly = localOnly)
+        },
         onCurateTonight = { mood, force -> curateTonightForApi(mood, force) },
         onPlayCuratorPick = { kind, targetId -> playCuratorPickById(kind, targetId) },
         onSearchCaptions = { query ->
@@ -664,6 +684,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { sportsRepository.loadPersistedAsync() }
         observeSportsBoard()
         startSportsRefresher()
+        startBackgroundRecapXRayLoop()
     }
 
     private fun registerNetworkCallback() {
@@ -3754,11 +3775,75 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         tunePreviousLiveChannel()
     }
 
-    fun loadCatchMeUp(positionMs: Long = -1L, minutes: Int = 5) {
+    private fun formatAgeSuffix(generatedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        val ageMin = ((nowMs - generatedAtMs).coerceAtLeast(0L) / 60_000L).toInt()
+        return if (ageMin <= 0) " (just now)" else " (${ageMin}m ago)"
+    }
+
+    private fun startBackgroundRecapXRayLoop() {
+        backgroundAiPreGenJob?.cancel()
+        backgroundAiPreGenJob = viewModelScope.launch {
+            var lastKey = ""
+            var keyStartMs = 0L
+            while (isActive) {
+                delay(BACKGROUND_AI_POLL_INTERVAL_MS)
+                val state = _uiState.value
+                val target = state.fullscreenPlayback
+                val currentKey = target?.let { CaptionTimelineCache.mediaKeyFor(it) }.orEmpty()
+                val now = System.currentTimeMillis()
+                if (currentKey != lastKey) {
+                    lastKey = currentKey
+                    keyStartMs = now
+                    if (cachedRecapEntry?.mediaKey != currentKey) cachedRecapEntry = null
+                    if (cachedXRayEntry?.mediaKey != currentKey) cachedXRayEntry = null
+                    if (state.activeCatchMeUp != null || state.activeXRay != null) {
+                        _uiState.update { it.copy(activeCatchMeUp = null, activeXRay = null) }
+                    }
+                    continue
+                }
+                if (currentKey.isBlank() || !isForeground || !localLlm.isModelReady()) continue
+                if (now - keyStartMs < BACKGROUND_AI_INITIAL_DELAY_MS) continue
+                if (localLlm.isInferenceInFlight() || state.assistantState.phase != AssistantPhase.IDLE) continue
+
+                val recapEntry = cachedRecapEntry
+                if (recapEntry == null || recapEntry.mediaKey != currentKey || now - recapEntry.generatedAtMs >= BACKGROUND_AI_REFRESH_INTERVAL_MS) {
+                    runCatching {
+                        catchMeUpForHarness(
+                            query = "",
+                            minutes = 5,
+                            positionMs = activePlaybackPositionMs,
+                            forceCloud = false,
+                            preferLocalOnly = true
+                        )
+                    }
+                }
+
+                delay(3_000L)
+                val afterRecapState = _uiState.value
+                val afterKey = afterRecapState.fullscreenPlayback?.let { CaptionTimelineCache.mediaKeyFor(it) }.orEmpty()
+                if (afterKey != currentKey || !isForeground || localLlm.isInferenceInFlight() || afterRecapState.assistantState.phase != AssistantPhase.IDLE) {
+                    continue
+                }
+                val nowAfter = System.currentTimeMillis()
+                val xrayEntry = cachedXRayEntry
+                if (xrayEntry == null || xrayEntry.mediaKey != currentKey || nowAfter - xrayEntry.generatedAtMs >= BACKGROUND_AI_REFRESH_INTERVAL_MS) {
+                    runCatching {
+                        loadLiveXRayForApi(
+                            positionMs = activePlaybackPositionMs,
+                            forceCloud = false,
+                            preferLocalOnly = true
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadCatchMeUp(positionMs: Long = -1L, minutes: Int = 5, forceCloud: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingCatchMeUp = true) }
             val result = runCatching {
-                catchMeUpForHarness(query = "", minutes = minutes, positionMs = positionMs)
+                catchMeUpForHarness(query = "", minutes = minutes, positionMs = positionMs, forceCloud = forceCloud)
             }.getOrElse { err ->
                 CatchMeUpResult(
                     headline = "Catch Me Up",
@@ -3773,7 +3858,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     suspend fun catchMeUpForHarness(
         query: String = "",
         minutes: Int = 5,
-        positionMs: Long = -1L
+        positionMs: Long = -1L,
+        forceCloud: Boolean = false,
+        preferLocalOnly: Boolean = false
     ): CatchMeUpResult {
         val mins = minutes.coerceIn(1, 10)
         val state = _uiState.value
@@ -3782,7 +3869,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (cleanQuery.isNotBlank()) {
             val summary = getGameStatsForHarness(query = cleanQuery, league = "", eventId = "").second
             if (summary != null) {
-                return catchMeUpService.buildGameRecap(summary, "", state.settings, soulProfile = soulStore.current())
+                return catchMeUpService.buildGameRecap(
+                    summary = summary,
+                    recentCaptions = "",
+                    settings = state.settings,
+                    soulProfile = soulStore.current(),
+                    preferLocalOnly = preferLocalOnly,
+                    forceCloud = forceCloud,
+                    localLlmRunner = if (localLlm.isModelReady()) {
+                        { msgs -> localLlm.completeWithLocalServer(assistantClient, msgs, JsonArray(emptyList()), maxTokens = 88) }
+                    } else null
+                )
             }
             return CatchMeUpResult(
                 headline = cleanQuery,
@@ -3796,6 +3893,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             summary = "Start a live channel, game, movie, or show to get a quick recap.",
             source = "Idle"
         )
+        val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
+        val nowMs = System.currentTimeMillis()
+        if (!forceCloud && !preferLocalOnly) {
+            cachedRecapEntry?.takeIf { it.mediaKey == mediaKey && nowMs - it.generatedAtMs <= BACKGROUND_AI_CACHE_MAX_AGE_MS }?.let { entry ->
+                val baseSrc = entry.result.source.substringBefore(" (")
+                return entry.result.copy(source = "$baseSrc${formatAgeSuffix(entry.generatedAtMs, nowMs)}")
+            }
+        }
 
         val games = if (state.sportsGames.isEmpty()) {
             sportsRepository.refreshDefaultLeagues(force = false).games
@@ -3824,13 +3929,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 leaders = g.leaders
             )
             val captions = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
-            return catchMeUpService.buildGameRecap(
+            val built = catchMeUpService.buildGameRecap(
                 summary = summary,
                 recentCaptions = captions,
                 settings = state.settings,
                 soulProfile = soulStore.current(),
-                localLlmRunner = { msgs -> localLlm.completeWithLocalServer(assistantClient, msgs, JsonArray(emptyList()), maxTokens = 160) }
+                preferLocalOnly = preferLocalOnly,
+                forceCloud = forceCloud,
+                localLlmRunner = if (localLlm.isModelReady()) {
+                    { msgs -> localLlm.completeWithLocalServer(assistantClient, msgs, JsonArray(emptyList()), maxTokens = 88) }
+                } else null
             )
+            cachedRecapEntry = CachedRecapEntry(mediaKey, built, nowMs)
+            return built
         }
 
         val (title, subtitle) = when (target) {
@@ -3846,25 +3957,33 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         } else {
             if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
         }
-        return catchMeUpService.buildShowRecap(
+        val built = catchMeUpService.buildShowRecap(
             title = title,
             subtitle = subtitle,
             transcript = transcript,
             minutesLookback = mins,
             settings = state.settings,
             soulProfile = soulStore.current(),
-            localLlmRunner = { msgs -> localLlm.completeWithLocalServer(assistantClient, msgs, JsonArray(emptyList()), maxTokens = 200) }
+            preferLocalOnly = preferLocalOnly,
+            forceCloud = forceCloud,
+            localLlmRunner = if (localLlm.isModelReady()) {
+                { msgs -> localLlm.completeWithLocalServer(assistantClient, msgs, JsonArray(emptyList()), maxTokens = 104) }
+            } else null
         )
+        if (built.usedLlm) {
+            cachedRecapEntry = CachedRecapEntry(mediaKey, built, nowMs)
+        }
+        return built
     }
 
     private fun getRecentCaptionsForHarness(seconds: Int): Pair<Boolean, String> =
         isAiCcListening(_uiState.value) to CaptionTranscriptBuffer.recentText(seconds)
 
-    fun loadLiveXRay(positionMs: Long = -1L) {
+    fun loadLiveXRay(positionMs: Long = -1L, forceCloud: Boolean = false) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingXRay = true) }
             val result = runCatching {
-                loadLiveXRayForApi(positionMs)
+                loadLiveXRayForApi(positionMs, forceCloud = forceCloud)
             }.getOrElse { err ->
                 XRayContextResult(
                     title = "X-Ray",
@@ -3877,7 +3996,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    suspend fun loadLiveXRayForApi(positionMs: Long = -1L): XRayContextResult {
+    suspend fun loadLiveXRayForApi(
+        positionMs: Long = -1L,
+        forceCloud: Boolean = false,
+        preferLocalOnly: Boolean = false
+    ): XRayContextResult {
         val state = _uiState.value
         val target = state.fullscreenPlayback ?: return XRayContextResult(
             title = "Nothing Playing",
@@ -3885,11 +4008,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             summary = "Start a channel, movie, or show to inspect live X-Ray context.",
             source = "Idle"
         )
+        val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
+        val nowMs = System.currentTimeMillis()
+        if (!forceCloud && !preferLocalOnly) {
+            cachedXRayEntry?.takeIf { it.mediaKey == mediaKey && nowMs - it.generatedAtMs <= BACKGROUND_AI_CACHE_MAX_AGE_MS }?.let { entry ->
+                val baseSrc = entry.result.source.substringBefore(" (")
+                return entry.result.copy(source = "$baseSrc${formatAgeSuffix(entry.generatedAtMs, nowMs)}")
+            }
+        }
         val (title, subtitle, desc, cast, director) = when (target) {
             is FullscreenPlaybackTarget.Live -> listOf(
-                target.channel.currentProgram?.title ?: target.channel.name,
+                target.channel.resolvedCurrentProgram(state.epgByStreamId)?.title ?: target.channel.name,
                 target.channel.name,
-                target.channel.currentProgram?.description.orEmpty(),
+                target.channel.resolvedCurrentProgram(state.epgByStreamId)?.description.orEmpty(),
                 "",
                 ""
             )
@@ -3915,7 +4046,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 ""
             )
         }
-        val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
         val captions = if (target !is FullscreenPlaybackTarget.Live) {
             CaptionTimelineCache.recentTextBefore(mediaKey, positionMs, 90_000L)
                 .ifBlank { if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(60) else "" }
@@ -3928,7 +4058,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 (if (g.situationText.isNotBlank()) " · ${g.situationText}" else "")
         }.orEmpty()
         val effectiveModel = state.settings.assistantVisionModel.trim().ifBlank { state.settings.assistantChatModel }
-        val shouldGrabFrame = !effectiveModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) &&
+        val shouldGrabFrame = !preferLocalOnly &&
+            !effectiveModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) &&
             effectiveModel.isNotBlank() &&
             (state.settings.assistantApiKey.isNotBlank() ||
                 state.settings.assistantBaseUrl.contains("127.") ||
@@ -3949,8 +4080,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 rootTools.captureScreenPng()
             }
         } else null
-        val useLocalVision = localLlm.hasMmproj() && state.settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
-        return aiIntelligenceService.buildLiveXRay(
+        val useLocalVision = !preferLocalOnly && localLlm.hasMmproj() && state.settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
+        val built = aiIntelligenceService.buildLiveXRay(
             title = title,
             subtitle = subtitle,
             description = desc,
@@ -3962,8 +4093,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             settings = state.settings,
             soulProfile = soulStore.current(),
             localVisionReady = useLocalVision,
-            localLlmRunner = { msgs, tools -> localLlm.completeWithLocalServer(assistantClient, msgs, tools) }
+            preferLocalOnly = preferLocalOnly,
+            forceCloud = forceCloud,
+            localLlmRunner = if (localLlm.isModelReady()) {
+                { msgs, tools -> localLlm.completeWithLocalServer(assistantClient, msgs, tools, maxTokens = 96) }
+            } else null
         )
+        if (built.usedLlm || preferLocalOnly) {
+            cachedXRayEntry = CachedXRayEntry(mediaKey, built, nowMs)
+        }
+        return built
     }
 
     fun openCuratorOverlay(mood: String = "") {
@@ -5591,6 +5730,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         reminderTickerJob?.cancel()
         automationHeartbeatJob?.cancel()
         sportsRefreshJob?.cancel()
+        backgroundAiPreGenJob?.cancel()
         sleepTimerJob?.cancel()
         voiceRecorder.cancel()
         systemStt.cancel()
@@ -5616,6 +5756,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         private const val EPG_CACHE_TTL_MS = 5 * 60_000L
         private const val EPG_BATCH_FLUSH_MS = 350L
         private const val BACKGROUND_TEARDOWN_DEBOUNCE_MS = 20_000L
+        private const val BACKGROUND_AI_POLL_INTERVAL_MS = 30_000L
+        private const val BACKGROUND_AI_INITIAL_DELAY_MS = 90_000L
+        private const val BACKGROUND_AI_REFRESH_INTERVAL_MS = 7 * 60_000L
+        private const val BACKGROUND_AI_CACHE_MAX_AGE_MS = 10 * 60_000L
         private val curatorMajorNetworkRegex = Regex(
             """\b(ESPN|FS1|FS2|FOX\s*SPORTS|TNT|TBS|CBS|NBC|FOX|ABC|NFL|NBA|MLB|NHL|HBO|USA|PARAMOUNT|SHOWTIME|PEACOCK|TRU\s*TV|UNIVERSAL|UFC|GOLF|TENNIS|MLS|BEIN|SEC|BIG\s*TEN|BTN|ACC|YES|NESN|MSG|MARQUEE|BALLY|FANDUEL|SNY)\b""",
             RegexOption.IGNORE_CASE

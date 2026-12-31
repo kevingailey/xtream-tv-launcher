@@ -1,6 +1,9 @@
 package com.xtreamtv.launcher.data.assistant
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -176,5 +179,56 @@ object LocalToolShortlister {
             name != null && name in selectedNames
         }
         return JsonArray(filtered)
+    }
+
+    /**
+     * Trims verbose tool & property descriptions for on-device llama.cpp prompt evaluation
+     * while preserving exact tool names, parameter names, types, enums, and `required` lists.
+     */
+    fun compactToolsSchema(tools: JsonArray): JsonArray {
+        val compacted = tools.map { el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@map el
+            val fn = obj["function"]?.let { runCatching { it.jsonObject }.getOrNull() } ?: return@map el
+            val params = fn["parameters"]?.let { runCatching { it.jsonObject }.getOrNull() }
+            val compactParams = params?.let { p ->
+                val rawProps = p["properties"]?.let { runCatching { it.jsonObject }.getOrNull() }
+                val compactProps = rawProps?.let { props ->
+                    buildJsonObject {
+                        props.forEach { (propName, propVal) ->
+                            val propObj = runCatching { propVal.jsonObject }.getOrNull()
+                            if (propObj != null) {
+                                put(propName, buildJsonObject {
+                                    propObj["type"]?.let { put("type", it) }
+                                    propObj["enum"]?.let { put("enum", it) }
+                                })
+                            } else {
+                                put(propName, propVal)
+                            }
+                        }
+                    }
+                }
+                buildJsonObject {
+                    p["type"]?.let { put("type", it) }
+                    if (compactProps != null) put("properties", compactProps)
+                    p["required"]?.let { put("required", it) }
+                }
+            }
+            val desc = fn["description"]?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+                ?.trim()
+                ?.let { d ->
+                    val firstSentence = d.substringBefore('.').trim()
+                    val candidate = if (firstSentence.isNotBlank()) firstSentence else d
+                    if (candidate.length <= 44) candidate else candidate.take(43).trimEnd()
+                }
+            buildJsonObject {
+                obj["type"]?.let { put("type", it) }
+                put("function", buildJsonObject {
+                    fn["name"]?.let { put("name", it) }
+                    if (!desc.isNullOrBlank()) put("description", JsonPrimitive(desc))
+                    if (compactParams != null) put("parameters", compactParams)
+                })
+            }
+        }
+        return JsonArray(compacted)
     }
 }

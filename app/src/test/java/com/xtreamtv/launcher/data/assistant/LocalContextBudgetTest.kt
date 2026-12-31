@@ -453,4 +453,43 @@ class LocalContextBudgetTest {
         assertEquals(2, fallbackLoopCalls)
         assertEquals("No Broncos game live right now.", fbReply.reply)
     }
+
+    @Test
+    fun `LocalToolShortlister compactToolsSchema shrinks prompt size while preserving schema keys`() {
+        val sampleTools = JsonArray(
+            listOf(
+                buildJsonObject {
+                    put("type", "function")
+                    put("function", buildJsonObject {
+                        put("name", "search_guide")
+                        put("description", "Search the full TV EPG guide across all live channels for shows, movies, teams, or events airing soon.")
+                        put("parameters", buildJsonObject {
+                            put("type", "object")
+                            put("properties", buildJsonObject {
+                                put("query", buildJsonObject {
+                                    put("type", "string")
+                                    put("description", "Show title, channel name, sports team, or keyword to search in the guide.")
+                                })
+                                put("hours_ahead", buildJsonObject {
+                                    put("type", "integer")
+                                    put("description", "How many hours ahead from now to search in the schedule.")
+                                })
+                            })
+                            put("required", JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive("query"))))
+                        })
+                    })
+                }
+            )
+        )
+        val rawStr = sampleTools.toString()
+        val compacted = LocalToolShortlister.compactToolsSchema(sampleTools)
+        val compactStr = compacted.toString()
+        assertTrue("Expected >= 40% reduction (raw=${rawStr.length}, compact=${compactStr.length})", compactStr.length <= rawStr.length * 0.6)
+        val fn = compacted[0].jsonObject["function"]!!.jsonObject
+        assertEquals("search_guide", fn["name"]!!.jsonPrimitive.content)
+        val params = fn["parameters"]!!.jsonObject
+        assertEquals("string", params["properties"]!!.jsonObject["query"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("integer", params["properties"]!!.jsonObject["hours_ahead"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("query", params["required"]!!.jsonArray[0].jsonPrimitive.content)
+    }
 }

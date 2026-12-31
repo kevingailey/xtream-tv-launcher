@@ -397,7 +397,9 @@ class AssistantHarness(
         )
 
         val tools = if (useLocalLlm && activeToolNames != null) {
-            LocalToolShortlister.filterToolsSchema(cachedToolsSchema, activeToolNames)
+            LocalToolShortlister.compactToolsSchema(
+                LocalToolShortlister.filterToolsSchema(cachedToolsSchema, activeToolNames)
+            )
         } else {
             cachedToolsSchema
         }
@@ -461,7 +463,9 @@ class AssistantHarness(
                     triedCloudToLocalFailover = true
                     useLocalLlm = true
                     val fallbackNames = preliminaryShortlist ?: LocalToolShortlister.selectToolNames(cleanInput)
-                    activeTools = LocalToolShortlister.filterToolsSchema(cachedToolsSchema, fallbackNames)
+                    activeTools = LocalToolShortlister.compactToolsSchema(
+                        LocalToolShortlister.filterToolsSchema(cachedToolsSchema, fallbackNames)
+                    )
                     conversation[0] = buildJsonObject {
                         put("role", "system")
                         put(

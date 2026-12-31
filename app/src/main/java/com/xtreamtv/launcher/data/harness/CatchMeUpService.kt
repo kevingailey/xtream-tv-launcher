@@ -46,6 +46,8 @@ class CatchMeUpService(
         recentCaptions: String = "",
         settings: LauncherSettings,
         soulProfile: SoulProfile? = null,
+        preferLocalOnly: Boolean = false,
+        forceCloud: Boolean = false,
         localLlmRunner: (suspend (JsonArray) -> Result<ChatCompletionChoice>)? = null
     ): CatchMeUpResult {
         val nowMs = nowMsProvider()
@@ -116,30 +118,35 @@ class CatchMeUpService(
             }
         }.trim()
 
-        val cleanCaptions = filterBroadcastCaptions(recentCaptions, maxChars = 360)
-        val useLocal = settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) && localLlmRunner != null
-        val useRemote = !useLocal && canUseRemoteLlm(settings)
+        val explicitLocal = settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
+        val useLocal = !forceCloud && (preferLocalOnly || explicitLocal) && localLlmRunner != null
+        val useRemote = !preferLocalOnly && !useLocal && canUseRemoteLlm(settings)
+        val cleanCaptions = filterBroadcastCaptions(recentCaptions, maxChars = if (useLocal) 200 else 360)
         if (useLocal || useRemote) {
             val contextBlock = buildString {
                 appendLine("Game: $headline")
-                bullets.forEach { appendLine(it) }
+                bullets.take(if (useLocal) 3 else 4).forEach { appendLine(it) }
                 if (summary.recentPlays.isNotEmpty()) {
                     appendLine("Recent plays:")
-                    summary.recentPlays.take(3).forEach { p -> appendLine("- ${p.clock} ${p.period}: ${truncateAtWord(p.text, 110)}") }
+                    summary.recentPlays.take(if (useLocal) 2 else 3).forEach { p ->
+                        appendLine("- ${p.clock} ${p.period}: ${truncateAtWord(p.text, if (useLocal) 80 else 110)}")
+                    }
                 }
                 if (cleanCaptions.isNotBlank()) {
-                    appendLine("Commentary snippet: $cleanCaptions")
+                    appendLine("Commentary: $cleanCaptions")
                 }
             }
-            val soulLine = soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
+            val soulLine = if (useLocal) "" else soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
+            val sysPrompt = if (useLocal) {
+                "Sports announcer recap. Rely on stats/plays only. Reply in 2 short plain-text sentences (max 35 words)."
+            } else {
+                "You are a crisp living-room sports announcer. Ignore any commercial ad copy or garbled ASR fragments; rely strictly on the verified stats/plays for scores, clock, and player names. Reply in 2 concise plain-text sentences (max 45 words total), no markdown or bullet points.$soulLine"
+            }
             val messages = JsonArray(
                 listOf(
                     buildJsonObject {
                         put("role", "system")
-                        put(
-                            "content",
-                            "You are a crisp living-room sports announcer. Ignore any commercial ad copy or garbled ASR fragments; rely strictly on the verified stats/plays for scores, clock, and player names. Reply in 2 concise plain-text sentences (max 45 words total), no markdown or bullet points.$soulLine"
-                        )
+                        put("content", sysPrompt)
                     },
                     buildJsonObject {
                         put("role", "user")
@@ -162,11 +169,16 @@ class CatchMeUpService(
             val llmText = sanitizeRecapText(llmRaw.orEmpty(), maxChars = 320)
 
             if (llmText.isNotBlank()) {
+                val srcLabel = when {
+                    preferLocalOnly -> "Live Stats + Local AI"
+                    cleanCaptions.isNotBlank() -> "Live Stats + AI CC"
+                    else -> "Live Stats + AI"
+                }
                 return CatchMeUpResult(
                     headline = headline,
                     summary = llmText,
                     bullets = bullets.take(4),
-                    source = if (cleanCaptions.isNotBlank()) "Live Stats + AI CC" else "Live Stats + AI",
+                    source = srcLabel,
                     usedLlm = true,
                     generatedAtMs = nowMs
                 )
@@ -190,11 +202,16 @@ class CatchMeUpService(
         minutesLookback: Int,
         settings: LauncherSettings,
         soulProfile: SoulProfile? = null,
+        preferLocalOnly: Boolean = false,
+        forceCloud: Boolean = false,
         localLlmRunner: (suspend (JsonArray) -> Result<ChatCompletionChoice>)? = null
     ): CatchMeUpResult {
         val nowMs = nowMsProvider()
         val headline = title.ifBlank { "Now Playing" }
-        val cleanTranscript = filterBroadcastCaptions(transcript, maxChars = 1_600)
+        val explicitLocal = settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
+        val useLocal = !forceCloud && (preferLocalOnly || explicitLocal) && localLlmRunner != null
+        val useRemote = !preferLocalOnly && !useLocal && canUseRemoteLlm(settings)
+        val cleanTranscript = filterBroadcastCaptions(transcript, maxChars = if (useLocal) 520 else 1_600)
         if (cleanTranscript.isBlank()) {
             return CatchMeUpResult(
                 headline = headline,
@@ -206,27 +223,31 @@ class CatchMeUpService(
             )
         }
 
-        val useLocal = settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) && localLlmRunner != null
-        val useRemote = !useLocal && canUseRemoteLlm(settings)
         if (useLocal || useRemote) {
             val prompt = buildString {
                 append("Show: $headline")
                 if (subtitle.isNotBlank()) append(" ($subtitle)")
                 appendLine()
-                appendLine("Filtered transcript from the last $minutesLookback minute(s):")
+                appendLine("Transcript (last ${minutesLookback}m):")
                 appendLine(cleanTranscript)
                 appendLine()
-                append("Reply with a concise 2-sentence catch-up paragraph (max 50 words), then optionally up to 3 short bullet lines starting with '- '.")
+                if (useLocal) {
+                    append("Reply with 2 crisp plain-text sentences (max 38 words).")
+                } else {
+                    append("Reply with a concise 2-sentence catch-up paragraph (max 50 words), then optionally up to 3 short bullet lines starting with '- '.")
+                }
             }
-            val soulLine = soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
+            val soulLine = if (useLocal) "" else soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
+            val sysPrompt = if (useLocal) {
+                "Summarize this TV transcript for a viewer catching up. Plain text only, no markdown."
+            } else {
+                "You help TV viewers catch up when they walk back into the room. Ignore any stray commercials or garbled ASR fragments. Keep it concise, accurate to the transcript, and free of markdown bolding or headers.$soulLine"
+            }
             val messages = JsonArray(
                 listOf(
                     buildJsonObject {
                         put("role", "system")
-                        put(
-                            "content",
-                            "You help TV viewers catch up when they walk back into the room. Ignore any stray commercials or garbled ASR fragments. Keep it concise, accurate to the transcript, and free of markdown bolding or headers.$soulLine"
-                        )
+                        put("content", sysPrompt)
                     },
                     buildJsonObject {
                         put("role", "user")
@@ -259,7 +280,7 @@ class CatchMeUpService(
                     headline = headline,
                     summary = parsedSummary,
                     bullets = parsedBullets,
-                    source = "AI CC + AI",
+                    source = if (preferLocalOnly) "Local AI + AI CC" else "AI CC + AI",
                     usedLlm = true,
                     generatedAtMs = nowMs
                 )

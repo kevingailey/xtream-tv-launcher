@@ -154,7 +154,7 @@ class AiTvFeaturesTest {
         val server = LocalWebSettingsServer(
             settingsStore = store,
             preferredPorts = 0..0,
-            onLoadLiveXRay = {
+            onLoadLiveXRay = { _, _ ->
                 XRayContextResult(title = "Test Show", subtitle = "CH1", summary = "All good", source = "Guide Info")
             },
             onCurateTonight = { mood, _ ->
@@ -417,6 +417,70 @@ class AiTvFeaturesTest {
             assertEquals(1, captureCount)
             assertTrue(receivedBodies[1].contains("image_url"))
             assertTrue(harness.currentHistory().none { it.text.contains("data:image") })
+        } finally {
+            runCatching { mockServer.close() }
+            serverThread.join(1_000L)
+        }
+    }
+
+    @Test
+    fun `AiTvIntelligenceService supports preferLocalOnly and forceCloud X-Ray modes`() = runTest {
+        val mockServer = java.net.ServerSocket(0)
+        var cloudHits = 0
+        val serverThread = Thread {
+            val sock = try { mockServer.accept() } catch (_: Exception) { return@Thread }
+            sock.use { s ->
+                cloudHits++
+                val bytes = """{"choices":[{"message":{"role":"assistant","content":"SUMMARY: Fresh cloud X-Ray context.\nENTITY: Host | Anchor"}}]}""".toByteArray(Charsets.UTF_8)
+                val out = s.getOutputStream()
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                out.write(bytes)
+                out.flush()
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val svc = AiTvIntelligenceService(OpenAiAssistantClient())
+            val settings = LauncherSettings(
+                assistantBaseUrl = "http://127.0.0.1:${mockServer.localPort}/v1",
+                assistantApiKey = "sk-test",
+                assistantChatModel = "deepseek-flash:coral"
+            )
+            var localCalls = 0
+            val localRunner: suspend (kotlinx.serialization.json.JsonArray, kotlinx.serialization.json.JsonArray) -> Result<com.xtreamtv.launcher.data.assistant.ChatCompletionChoice> = { _, _ ->
+                localCalls++
+                Result.success(
+                    com.xtreamtv.launcher.data.assistant.ChatCompletionChoice(
+                        content = "SUMMARY: Pre-generated local X-Ray.\nENTITY: ESPN | Live sports",
+                        rawMessage = kotlinx.serialization.json.buildJsonObject {}
+                    )
+                )
+            }
+
+            val localRes = svc.buildLiveXRay(
+                title = "SportsCenter",
+                subtitle = "ESPN",
+                description = "Highlights and scores.",
+                settings = settings,
+                preferLocalOnly = true,
+                localLlmRunner = localRunner
+            )
+            assertEquals(1, localCalls)
+            assertEquals(0, cloudHits)
+            assertTrue(localRes.source.contains("On-Device AI"))
+            assertTrue(localRes.summary.contains("Pre-generated local X-Ray"))
+
+            val cloudRes = svc.buildLiveXRay(
+                title = "SportsCenter",
+                subtitle = "ESPN",
+                description = "Highlights and scores.",
+                settings = settings,
+                forceCloud = true,
+                localLlmRunner = localRunner
+            )
+            assertEquals(1, localCalls)
+            assertEquals(1, cloudHits)
+            assertTrue(cloudRes.summary.contains("Fresh cloud X-Ray context"))
         } finally {
             runCatching { mockServer.close() }
             serverThread.join(1_000L)

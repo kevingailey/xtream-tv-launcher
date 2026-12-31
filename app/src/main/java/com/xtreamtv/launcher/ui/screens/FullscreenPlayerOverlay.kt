@@ -181,7 +181,7 @@ fun FullscreenPlayerOverlay(
     isLoadingCatchMeUp: Boolean = false,
     activeXRay: XRayContextResult? = null,
     isLoadingXRay: Boolean = false,
-    onLoadXRay: (Long) -> Unit = {},
+    onLoadXRay: (Long, Boolean) -> Unit = { _, _ -> },
     pendingSeekPositionMs: Long = -1L,
     pendingSeekLabel: String? = null,
     pendingSeekNonce: Int = 0,
@@ -194,7 +194,7 @@ fun FullscreenPlayerOverlay(
     onDismissCrunchTimeAlert: (String) -> Unit = {},
     onSwitchToSportsEntry: (LiveSportsChannelEntry) -> Unit = {},
     onTunePreviousChannel: () -> Unit = {},
-    onLoadCatchMeUp: (Long) -> Unit = {},
+    onLoadCatchMeUp: (Long, Boolean) -> Unit = { _, _ -> },
     pinnedScoreGames: List<LiveSportsGame> = emptyList(),
     pinnedScoreGameIds: List<String> = emptyList(),
     onTogglePinScoreGame: (String) -> Unit = {},
@@ -888,7 +888,7 @@ fun FullscreenPlayerOverlay(
             showMomentsOverlay = false
             showMiniGuide = false
             showXRayOverlay = true
-            onLoadXRay(atomicPlaybackPosMs.get().coerceAtLeast(0L))
+            onLoadXRay(atomicPlaybackPosMs.get().coerceAtLeast(0L), false)
         }
     }
 
@@ -1652,12 +1652,12 @@ fun FullscreenPlayerOverlay(
                         if (canRecap) {
                             PlayerPillButton("Recap", accent = true) {
                                 showRecapOverlay = true
-                                onLoadCatchMeUp(positionMs)
+                                onLoadCatchMeUp(positionMs, false)
                             }
                         }
                         PlayerPillButton("X-Ray ✦", accent = true) {
                             showXRayOverlay = true
-                            onLoadXRay(positionMs)
+                            onLoadXRay(positionMs, false)
                         }
                         if (isSeekableStream) {
                             val nextHl = HighlightTimelineCache.nextAfter(mediaKey, positionMs)
@@ -2122,9 +2122,9 @@ fun FullscreenPlayerOverlay(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             PlayerPillButton(
-                                label = if (isLoadingCatchMeUp) "Loading…" else "Refresh",
+                                label = if (isLoadingCatchMeUp) "Loading…" else "Refresh (Cloud)",
                                 accent = true
-                            ) { onLoadCatchMeUp(positionMs) }
+                            ) { onLoadCatchMeUp(positionMs, true) }
                             PlayerPillButton(
                                 label = "Close",
                                 primary = true,
@@ -2266,8 +2266,8 @@ fun FullscreenPlayerOverlay(
                                 }
                             }
                         }
-                        PlayerPillButton("Refresh X-Ray") {
-                            onLoadXRay(positionMs)
+                        PlayerPillButton(if (isLoadingXRay) "Refreshing…" else "Refresh (Cloud)") {
+                            onLoadXRay(positionMs, true)
                         }
                     }
                 }

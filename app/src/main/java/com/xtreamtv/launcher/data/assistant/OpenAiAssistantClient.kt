@@ -177,10 +177,12 @@ class OpenAiAssistantClient(
         messages: JsonArray,
         tools: JsonArray,
         temperature: Double = 0.3,
-        maxTokens: Int? = null
+        maxTokens: Int? = null,
+        readTimeoutSec: Long? = null
     ): Result<ChatCompletionChoice> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${normalizeBaseUrl(baseUrl)}/chat/completions"
+            val isLoopback = isLoopbackHostUrl(url)
             val payload = buildJsonObject {
                 put("model", model.trim().ifBlank { "gpt-4o-mini" })
                 put("messages", messages)
@@ -189,6 +191,9 @@ class OpenAiAssistantClient(
                     put("tool_choice", "auto")
                 }
                 put("temperature", temperature)
+                if (isLoopback) {
+                    put("cache_prompt", true)
+                }
                 if (maxTokens != null && maxTokens > 0) {
                     put("max_tokens", maxTokens)
                 }
@@ -198,7 +203,13 @@ class OpenAiAssistantClient(
                 .withOptionalAuth(apiKey)
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
-            clientForUrl(url).newCall(req).execute().use { resp ->
+            val baseHttp = clientForUrl(url)
+            val httpClient = if (readTimeoutSec != null && readTimeoutSec in 5L..120L) {
+                baseHttp.newBuilder().readTimeout(readTimeoutSec, TimeUnit.SECONDS).build()
+            } else {
+                baseHttp
+            }
+            httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     throw IOException("Chat HTTP ${resp.code}: ${body.take(220)}")

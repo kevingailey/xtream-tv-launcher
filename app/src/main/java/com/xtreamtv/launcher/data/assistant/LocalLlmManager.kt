@@ -426,9 +426,9 @@ class LocalLlmManager private constructor(
                     "--jinja",
                     "--no-webui",
                     "--no-warmup",
-                    "--flash-attn", "on",
-                    "--cache-type-k", "q8_0",
-                    "--cache-type-v", "q8_0",
+                    "--flash-attn", "off",
+                    "--cache-type-k", "f16",
+                    "--cache-type-v", "f16",
                     "--cache-reuse", "64"
                 )
             )
@@ -437,7 +437,7 @@ class LocalLlmManager private constructor(
             mutableListOf(
                 "/system/bin/sh",
                 "-c",
-                "command -v nice >/dev/null 2>&1 && exec nice -n 10 \"\$@\" || exec \"\$@\"",
+                "command -v nice >/dev/null 2>&1 && exec nice -n 4 \"\$@\" || exec \"\$@\"",
                 "llama-server"
             ).apply {
                 addAll(serverCmd)
@@ -504,7 +504,8 @@ class LocalLlmManager private constructor(
         client: OpenAiAssistantClient,
         messages: JsonArray,
         tools: JsonArray,
-        maxTokens: Int = 256
+        maxTokens: Int = 256,
+        readTimeoutSec: Long? = null
     ): Result<ChatCompletionChoice> {
         idleReleaseJob?.cancel()
         return serverMutex.withLock {
@@ -521,7 +522,8 @@ class LocalLlmManager private constructor(
                     messages = messages,
                     tools = tools,
                     temperature = 0.1,
-                    maxTokens = maxTokens
+                    maxTokens = maxTokens,
+                    readTimeoutSec = readTimeoutSec
                 )
                 var retry = 0
                 while (retry < 2 && result.exceptionOrNull()?.message?.contains("HTTP 503") == true) {
@@ -535,7 +537,8 @@ class LocalLlmManager private constructor(
                         messages = messages,
                         tools = tools,
                         temperature = 0.1,
-                        maxTokens = maxTokens
+                        maxTokens = maxTokens,
+                        readTimeoutSec = readTimeoutSec
                     )
                 }
                 val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
@@ -731,10 +734,10 @@ class LocalLlmManager private constructor(
         private const val STARTUP_TIMEOUT_MS = 60_000L
         private const val IDLE_RELEASE_MS = 90_000L
         internal const val CONTEXT_SIZE = 6144
-        private const val INFERENCE_THREADS = 2
-        private const val BATCH_THREADS = 3
-        private const val BATCH_SIZE = 256
-        private const val UBATCH_SIZE = 128
+        private const val INFERENCE_THREADS = 4
+        private const val BATCH_THREADS = 4
+        private const val BATCH_SIZE = 512
+        private const val UBATCH_SIZE = 256
         private const val MAX_STDERR_LINES = 40
 
         fun deriveGgufFileName(url: String): String {

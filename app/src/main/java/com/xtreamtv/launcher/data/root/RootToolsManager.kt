@@ -351,13 +351,15 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun reniceLlamaServer(): Result<String> = withContext(Dispatchers.IO) {
-        val cmd = "for p in \$(pidof libllama_server.so 2>/dev/null); do renice -n 10 -p \"\$p\" 2>/dev/null || renice 10 \"\$p\" 2>/dev/null || true; ionice -c3 -p \"\$p\" 2>/dev/null || true; done; true"
+        // LocalLlmManager already launches llama-server at `nice -n 4` (Android Toybox `renice -n`
+        // adds a relative offset, so running renice +10 here previously slammed it to nice 19).
+        val cmd = "for p in \$(pidof libllama_server.so 2>/dev/null); do ionice -c2 -n4 -p \"\$p\" 2>/dev/null || true; done; true"
         val res = runSu(cmd, timeoutSec = 4L)
             ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
         if (res.exitCode == 0) {
-            Result.success("Deprioritized llama-server (nice 10, ionice idle)")
+            Result.success("Set llama-server I/O priority to best-effort (nice 4 preserved)")
         } else {
-            Result.failure(IllegalStateException(res.output.ifBlank { "Failed to renice llama-server" }))
+            Result.failure(IllegalStateException(res.output.ifBlank { "Failed to tune llama-server I/O priority" }))
         }
     }
 

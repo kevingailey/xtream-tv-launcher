@@ -246,7 +246,7 @@ class HarnessPhase3ToolsTest {
                     recentPlays = listOf(PlayByPlayItem("5:12", "3rd", "Mahomes pass short right"))
                 )
             },
-            onCatchMeUp = { q, _ ->
+            onCatchMeUp = { q, _, _, _ ->
                 CatchMeUpResult(
                     headline = "NFL · KC 17–21 BUF",
                     summary = "Bills lead by 4 late in the 3rd.",

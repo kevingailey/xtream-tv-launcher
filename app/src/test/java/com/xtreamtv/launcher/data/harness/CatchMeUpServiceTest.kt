@@ -78,4 +78,60 @@ class CatchMeUpServiceTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun supportsPreferLocalOnlyPreGenAndForceCloudRefresh() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val svc = CatchMeUpService(OpenAiAssistantClient())
+            val settings = LauncherSettings(
+                assistantBaseUrl = server.url("/v1").toString().trimEnd('/'),
+                assistantApiKey = "sk-test",
+                assistantChatModel = "deepseek-flash:coral"
+            )
+            val summary = GameStatsSummary(
+                eventId = "g1",
+                league = "NFL",
+                statusDetail = "Q4 2:14",
+                state = "in",
+                awayTeam = "Broncos",
+                awayAbbrev = "DEN",
+                awayScore = "24",
+                homeTeam = "Chiefs",
+                homeAbbrev = "KC",
+                homeScore = "21"
+            )
+            var localCalls = 0
+            val localRunner: suspend (kotlinx.serialization.json.JsonArray) -> Result<com.xtreamtv.launcher.data.assistant.ChatCompletionChoice> = {
+                localCalls++
+                Result.success(
+                    com.xtreamtv.launcher.data.assistant.ChatCompletionChoice(
+                        content = "Broncos lead Chiefs 24 to 21 late in the fourth.",
+                        rawMessage = kotlinx.serialization.json.buildJsonObject {}
+                    )
+                )
+            }
+
+            // 1. preferLocalOnly uses local LLM with 0 cloud calls
+            val localRes = svc.buildGameRecap(summary, "Broncos drive.", settings, preferLocalOnly = true, localLlmRunner = localRunner)
+            assertEquals(1, localCalls)
+            assertEquals(0, server.requestCount)
+            assertEquals("Live Stats + Local AI", localRes.source)
+            assertTrue(localRes.usedLlm)
+
+            // 2. forceCloud bypasses local LLM and calls cloud API directly
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"choices":[{"message":{"role":"assistant","content":"Cloud recap: Broncos hold a 3-point lead with 2:14 left."}}]}""")
+            )
+            val cloudRes = svc.buildGameRecap(summary, "Broncos drive.", settings, forceCloud = true, localLlmRunner = localRunner)
+            assertEquals(1, localCalls)
+            assertEquals(1, server.requestCount)
+            assertTrue(cloudRes.summary.contains("Cloud recap"))
+        } finally {
+            server.shutdown()
+        }
+    }
 }

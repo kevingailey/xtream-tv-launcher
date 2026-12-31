@@ -101,8 +101,28 @@ class AiTvIntelligenceService(
         maxTokens: Int,
         imageDataUrl: String? = null,
         localVisionReady: Boolean = false,
+        preferLocalOnly: Boolean = false,
+        forceCloud: Boolean = false,
         localLlmRunner: (suspend (JsonArray, JsonArray) -> Result<ChatCompletionChoice>)?
     ): Triple<String, String, Boolean>? {
+        val textMessages = JsonArray(
+            listOf(
+                buildJsonObject {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                },
+                OpenAiAssistantClient.buildUserMessage(userPrompt)
+            )
+        )
+        if (preferLocalOnly) {
+            if (localLlmRunner == null) return null
+            val content = localLlmRunner(textMessages, JsonArray(emptyList())).getOrNull()?.content?.trim()
+            if (!content.isNullOrBlank()) {
+                return Triple(content, "On-Device AI", false)
+            }
+            return null
+        }
+
         val visionModel = settings.assistantVisionModel.trim().ifBlank { settings.assistantChatModel }
         val useVisionRemote = !imageDataUrl.isNullOrBlank() &&
             !visionModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) &&
@@ -136,16 +156,7 @@ class AiTvIntelligenceService(
             }
         }
 
-        val textMessages = JsonArray(
-            listOf(
-                buildJsonObject {
-                    put("role", "system")
-                    put("content", systemPrompt)
-                },
-                OpenAiAssistantClient.buildUserMessage(userPrompt)
-            )
-        )
-        if (settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) && localLlmRunner != null) {
+        if (!forceCloud && settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) && localLlmRunner != null) {
             val useLocalFrame = !imageDataUrl.isNullOrBlank() && localVisionReady
             val localMsgs = if (useLocalFrame) {
                 JsonArray(
@@ -175,6 +186,13 @@ class AiTvIntelligenceService(
                 maxTokens = maxTokens
             ).getOrNull()?.content?.trim()
             if (!content.isNullOrBlank()) return Triple(content, "AI", false)
+            if (forceCloud && localLlmRunner != null) {
+                val fallback = localLlmRunner(textMessages, JsonArray(emptyList())).getOrNull()?.content?.trim()
+                if (!fallback.isNullOrBlank()) return Triple(fallback, "On-Device AI", false)
+            }
+        } else if (forceCloud && localLlmRunner != null) {
+            val fallback = localLlmRunner(textMessages, JsonArray(emptyList())).getOrNull()?.content?.trim()
+            if (!fallback.isNullOrBlank()) return Triple(fallback, "On-Device AI", false)
         }
         return null
     }
@@ -191,13 +209,15 @@ class AiTvIntelligenceService(
         settings: LauncherSettings,
         soulProfile: SoulProfile? = null,
         localVisionReady: Boolean = false,
+        preferLocalOnly: Boolean = false,
+        forceCloud: Boolean = false,
         localLlmRunner: (suspend (JsonArray, JsonArray) -> Result<ChatCompletionChoice>)? = null
     ): XRayContextResult {
         val nowMs = nowMsProvider()
         val safeTitle = title.ifBlank { "Now Playing" }
-        val cleanCaptions = recentCaptions.trim().takeLast(2_800)
-        val cleanDesc = description.trim().take(600)
-        val soulDigest = soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(300).orEmpty()
+        val cleanCaptions = recentCaptions.trim().takeLast(if (preferLocalOnly) 220 else 2_800)
+        val cleanDesc = description.trim().take(if (preferLocalOnly) 180 else 600)
+        val soulDigest = if (preferLocalOnly) "" else soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(300).orEmpty()
 
         val prompt = buildString {
             appendLine("Title: $safeTitle")
@@ -207,25 +227,37 @@ class AiTvIntelligenceService(
             if (director.isNotBlank()) appendLine("Director: $director")
             if (cast.isNotBlank()) appendLine("Cast: $cast")
             if (sportsLine.isNotBlank()) appendLine("Live Game Context: $sportsLine")
-            if (cleanCaptions.isNotBlank()) appendLine("Recent Captions (last ~45-90s): $cleanCaptions")
-            if (!frameDataUrl.isNullOrBlank()) {
+            if (cleanCaptions.isNotBlank()) appendLine("Recent Captions: $cleanCaptions")
+            if (!preferLocalOnly && !frameDataUrl.isNullOrBlank()) {
                 appendLine("A live video frame is attached. Read any visible lower-thirds, chyrons, scorebugs, jerseys, logos, or faces.")
             }
             appendLine()
-            appendLine("Respond ONLY in this exact plain-text format (no markdown):")
-            appendLine("SUMMARY: <2 crisp sentences explaining what is happening right now>")
-            appendLine("ENTITY: <Name or Topic> | <1 concise line of context>")
-            appendLine("Include up to 4 ENTITY lines for key people, teams, places, or topics visible or mentioned.")
+            if (preferLocalOnly) {
+                appendLine("Plain text only:")
+                appendLine("SUMMARY: <1-2 crisp sentences on what is on now>")
+                appendLine("ENTITY: <Name> | <short detail> (max 2 lines)")
+            } else {
+                appendLine("Respond ONLY in this exact plain-text format (no markdown):")
+                appendLine("SUMMARY: <2 crisp sentences explaining what is happening right now>")
+                appendLine("ENTITY: <Name or Topic> | <1 concise line of context>")
+                appendLine("Include up to 4 ENTITY lines for key people, teams, places, or topics visible or mentioned.")
+            }
         }
 
         val llmOut = completePrompt(
-            systemPrompt = "You are a concise TV X-Ray assistant. Give viewers instant context on who and what is on screen without fluff or markdown.",
+            systemPrompt = if (preferLocalOnly) {
+                "Concise TV X-Ray assistant. Plain text only, no markdown."
+            } else {
+                "You are a concise TV X-Ray assistant. Give viewers instant context on who and what is on screen without fluff or markdown."
+            },
             userPrompt = prompt,
             settings = settings,
             temperature = 0.2,
-            maxTokens = 260,
-            imageDataUrl = frameDataUrl,
-            localVisionReady = localVisionReady,
+            maxTokens = if (preferLocalOnly) 96 else 260,
+            imageDataUrl = if (preferLocalOnly) null else frameDataUrl,
+            localVisionReady = localVisionReady && !preferLocalOnly,
+            preferLocalOnly = preferLocalOnly,
+            forceCloud = forceCloud,
             localLlmRunner = localLlmRunner
         )
 
