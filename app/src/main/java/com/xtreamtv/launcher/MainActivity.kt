@@ -352,6 +352,7 @@ class MainActivity : ComponentActivity() {
                             onToggleLiveTimeshiftEnabled = viewModel::setLiveTimeshiftEnabled,
                             onSelectSmartAudioProfile = viewModel::setSmartAudioProfile,
                             onToggleAssistantFeedbackLogging = viewModel::setAssistantFeedbackLogging,
+                            onToggleAssistantSmartRouting = viewModel::setAssistantSmartRouting,
                             onSaveOtaConfig = viewModel::setOtaConfig,
                             onCheckOtaUpdate = viewModel::checkOtaUpdate,
                             onInstallOtaUpdate = viewModel::installOtaUpdate,

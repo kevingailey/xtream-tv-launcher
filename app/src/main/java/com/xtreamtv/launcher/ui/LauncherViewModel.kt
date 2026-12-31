@@ -88,6 +88,7 @@ import com.xtreamtv.launcher.data.harness.SportsMatchSuggestion
 import com.xtreamtv.launcher.data.harness.TvRoutineStore
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.assistant.ShowReminderStore
+import com.xtreamtv.launcher.data.assistant.System1Router
 import com.xtreamtv.launcher.data.assistant.VoiceRecorder
 import com.xtreamtv.launcher.data.model.AppTintColor
 import java.io.File
@@ -328,6 +329,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 ?: return@AssistantHarness Result.failure(IllegalStateException("AI CC model (${model.name}) not downloaded"))
             LocalSttTranscriber.transcribeWav(ready.paths, bytes)
         },
+        isLocalLlmReadyProvider = { localLlm.isModelReady() },
+        isLocalLlmWarmProvider = { localLlm.isServerRunning() },
         onLocalChatCompletion = { messages, tools ->
             if (!localLlm.isModelReady()) {
                 Result.failure(
@@ -657,6 +660,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         localLlm.setOnServerStarted {
             viewModelScope.launch { rootTools.reniceLlamaServer() }
         }
+        System1Router.setModelDir(File(application.filesDir, "ai_llm"))
         viewModelScope.launch { sportsRepository.loadPersistedAsync() }
         observeSportsBoard()
         startSportsRefresher()
@@ -4496,6 +4500,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             settingsRepository.updateAssistantFeedbackLogging(enabled)
             showTemporaryBanner(if (enabled) "Voice feedback logging enabled" else "Voice feedback logging disabled")
+        }
+    }
+
+    fun setAssistantSmartRouting(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateAssistantSmartRouting(enabled)
+            val (_, source, _) = System1Router.statusSnapshot()
+            val mode = if (source == "neural_int8") "INT8 model" else "heuristic policy"
+            showTemporaryBanner(if (enabled) "Smart Hybrid Routing ON ($mode)" else "Smart Hybrid Routing OFF")
         }
     }
 

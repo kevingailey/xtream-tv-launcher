@@ -2419,6 +2419,12 @@ class LocalWebSettingsServer(
 
     private fun buildStateJson(settings: LauncherSettings, snapshot: WebSettingsSnapshot): JsonObject = buildJsonObject {
         put("settings", SettingsSchema.toJsonObject(settings))
+        val (s1Loaded, s1Source, s1Path) = com.xtreamtv.launcher.data.assistant.System1Router.statusSnapshot()
+        put("system1Router", buildJsonObject {
+            put("loaded", s1Loaded)
+            put("source", s1Source)
+            put("path", s1Path)
+        })
         put("rows", buildJsonArray {
             snapshot.rows.forEach { row ->
                 add(buildJsonObject {

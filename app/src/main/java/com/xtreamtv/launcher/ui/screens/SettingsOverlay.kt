@@ -128,6 +128,7 @@ fun SettingsOverlay(
     onToggleLiveTimeshiftEnabled: (Boolean) -> Unit = {},
     onSelectSmartAudioProfile: (SmartAudioProfile) -> Unit = {},
     onToggleAssistantFeedbackLogging: (Boolean) -> Unit = {},
+    onToggleAssistantSmartRouting: (Boolean) -> Unit = {},
     onSaveOtaConfig: (repo: String, token: String) -> Unit = { _, _ -> },
     onCheckOtaUpdate: () -> Unit = {},
     onInstallOtaUpdate: () -> Unit = {},
@@ -1060,6 +1061,19 @@ fun SettingsOverlay(
                     },
                     state.settings.assistantFeedbackLogging
                 ) { onToggleAssistantFeedbackLogging(!state.settings.assistantFeedbackLogging) }
+                Spacer(Modifier.height(6.dp))
+                val s1Status = remember(state.settings.assistantSmartRouting) {
+                    com.xtreamtv.launcher.data.assistant.System1Router.statusSnapshot().second
+                }
+                SettingsPill(
+                    if (state.settings.assistantSmartRouting) {
+                        val label = if (s1Status == "neural_int8") "INT8 Neural" else "Heuristic"
+                        "Smart Hybrid Routing (System-1): ON ($label)"
+                    } else {
+                        "Smart Hybrid Routing (System-1): OFF"
+                    },
+                    state.settings.assistantSmartRouting
+                ) { onToggleAssistantSmartRouting(!state.settings.assistantSmartRouting) }
             }
 
             SettingsCard("Root Power Tools (DNS, Memory & Button Remap)") {

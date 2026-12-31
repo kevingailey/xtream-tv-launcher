@@ -162,6 +162,8 @@ class LocalLlmManager private constructor(
 
     fun isModelReady(): Boolean = locateGgufFile() != null
 
+    fun isServerRunning(): Boolean = serverReady && serverProcess?.isAlive == true
+
     fun hasMmproj(): Boolean = locateMmprojFile() != null
 
     fun installLocalGgufFile(sourceFile: File): Result<String> {

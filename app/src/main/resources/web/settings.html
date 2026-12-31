@@ -1503,6 +1503,16 @@
         <span class="slider"></span>
       </label>
     </div>
+    <div class="toggle-row">
+      <div>
+        <div class="list-title">Smart Hybrid Routing (System-1)</div>
+        <div class="list-meta" id="s1RouterMeta">Routes simple TV commands to on-device LFM2.5-VL and complex reasoning to cloud API</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="f-assistantSmartRouting" data-setting-key="assistantSmartRouting">
+        <span class="slider"></span>
+      </label>
+    </div>
     <div id="asstModelChips" class="chips" style="margin-top:8px"></div>
     <div id="asstSettingsMsg"></div>
   </section>
@@ -1686,7 +1696,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     "serverUrl", "username", "password", "tintColor", "sidebarName", "sidebarIcon", "streamFormat",
     "catchUpFormat", "bufferProfile", "aiCaptionModel", "preloadAiCaptionEngine", "aiCcAlwaysListen",
     "commercialDetectionEnabled", "autoSkipCommercials", "autoMuteCommercials",
-    "liveTimeshiftEnabled", "smartAudioProfile", "assistantFeedbackLogging",
+    "liveTimeshiftEnabled", "smartAudioProfile", "assistantFeedbackLogging", "assistantSmartRouting",
     "otaGithubRepo", "otaGithubToken", "webSettingsPin",
     "captionTextColor", "captionBackgroundStyle", "captionPosition", "captionTextSize",
     "previewDwellMs", "mutePreview", "rowOrder",
@@ -2014,6 +2024,11 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     document.getElementById("f-autoMuteCommercials").checked = Boolean(draft.autoMuteCommercials);
     document.getElementById("f-liveTimeshiftEnabled").checked = Boolean(draft.liveTimeshiftEnabled);
     document.getElementById("f-assistantFeedbackLogging").checked = Boolean(draft.assistantFeedbackLogging);
+    document.getElementById("f-assistantSmartRouting").checked = Boolean(draft.assistantSmartRouting);
+    if (appState.system1Router) {
+      const s1m = document.getElementById("s1RouterMeta");
+      if (s1m) s1m.textContent = "Active engine: " + (appState.system1Router.source === "neural_int8" ? "INT8 neural model (system1_router_int8.bin)" : "Calibrated heuristic policy (push system1_router_int8.bin to upgrade)");
+    }
     document.getElementById("f-otaGithubRepo").value = draft.otaGithubRepo || "";
     document.getElementById("f-otaGithubToken").value = draft.otaGithubToken || "";
     document.getElementById("f-webSettingsPin").value = draft.webSettingsPin || "";
@@ -2218,6 +2233,10 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     draft.assistantFeedbackLogging = e.target.checked;
     patchSettings({ assistantFeedbackLogging: draft.assistantFeedbackLogging });
   };
+  document.getElementById("f-assistantSmartRouting").onchange = (e) => {
+    draft.assistantSmartRouting = e.target.checked;
+    patchSettings({ assistantSmartRouting: draft.assistantSmartRouting });
+  };
 
   document.getElementById("f-demoMode").onchange = (e) => {
     draft.demoMode = e.target.checked;
@@ -2273,6 +2292,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     draft.autoMuteCommercials = document.getElementById("f-autoMuteCommercials").checked;
     draft.liveTimeshiftEnabled = document.getElementById("f-liveTimeshiftEnabled").checked;
     draft.assistantFeedbackLogging = document.getElementById("f-assistantFeedbackLogging").checked;
+    draft.assistantSmartRouting = document.getElementById("f-assistantSmartRouting").checked;
     draft.otaGithubRepo = document.getElementById("f-otaGithubRepo").value;
     draft.otaGithubToken = document.getElementById("f-otaGithubToken").value;
     draft.webSettingsPin = document.getElementById("f-webSettingsPin").value;

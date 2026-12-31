@@ -182,6 +182,7 @@ class SettingsParityTest {
             SettingKey.OTA_GITHUB_TOKEN to (settingsOverlay.contains("state.settings.otaGithubToken") && settingsOverlay.contains("onSaveOtaConfig")),
             SettingKey.LIVE_TIMESHIFT_ENABLED to (settingsOverlay.contains("state.settings.liveTimeshiftEnabled") && settingsOverlay.contains("onToggleLiveTimeshiftEnabled")),
             SettingKey.ASSISTANT_FEEDBACK_LOGGING to (settingsOverlay.contains("state.settings.assistantFeedbackLogging") && settingsOverlay.contains("onToggleAssistantFeedbackLogging")),
+            SettingKey.ASSISTANT_SMART_ROUTING to (settingsOverlay.contains("state.settings.assistantSmartRouting") && settingsOverlay.contains("onToggleAssistantSmartRouting")),
             SettingKey.SMART_AUDIO_PROFILE to (settingsOverlay.contains("state.settings.smartAudioProfile") && settingsOverlay.contains("SmartAudioProfile.entries") && settingsOverlay.contains("onSelectSmartAudioProfile")),
             SettingKey.WEB_SETTINGS_PIN to (settingsOverlay.contains("state.settings.webSettingsPin") && settingsOverlay.contains("onSaveWebSettingsPin")),
             SettingKey.CAPTION_TEXT_COLOR to (settingsOverlay.contains("state.settings.captionTextColor") && settingsOverlay.contains("CaptionTextColor.entries") && settingsOverlay.contains("onSelectCaptionTextColor")),
@@ -318,6 +319,7 @@ class SettingsParityTest {
                 put(SettingKey.OTA_GITHUB_TOKEN.jsonKey, "ghp_test123")
                 put(SettingKey.LIVE_TIMESHIFT_ENABLED.jsonKey, true)
                 put(SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey, false)
+                put(SettingKey.ASSISTANT_SMART_ROUTING.jsonKey, true)
                 put(SettingKey.SMART_AUDIO_PROFILE.jsonKey, SmartAudioProfile.NIGHT_MODE.name)
                 put(SettingKey.WEB_SETTINGS_PIN.jsonKey, "4321")
                 put(SettingKey.CAPTION_TEXT_COLOR.jsonKey, CaptionTextColor.YELLOW.name)
@@ -380,6 +382,7 @@ class SettingsParityTest {
                 otaGithubToken = "ghp_test123",
                 liveTimeshiftEnabled = true,
                 assistantFeedbackLogging = false,
+                assistantSmartRouting = true,
                 smartAudioProfile = SmartAudioProfile.NIGHT_MODE,
                 webSettingsPin = "4321",
                 captionTextColor = CaptionTextColor.YELLOW,
@@ -448,6 +451,7 @@ class SettingsParityTest {
             assertEquals(expected.otaGithubToken, afterSettings.getValue("otaGithubToken").jsonPrimitive.content)
             assertEquals(expected.liveTimeshiftEnabled, afterSettings.getValue("liveTimeshiftEnabled").jsonPrimitive.boolean)
             assertEquals(expected.assistantFeedbackLogging, afterSettings.getValue("assistantFeedbackLogging").jsonPrimitive.boolean)
+            assertEquals(expected.assistantSmartRouting, afterSettings.getValue("assistantSmartRouting").jsonPrimitive.boolean)
             assertEquals(expected.smartAudioProfile.name, afterSettings.getValue("smartAudioProfile").jsonPrimitive.content)
             assertEquals(expected.webSettingsPin, afterSettings.getValue("webSettingsPin").jsonPrimitive.content)
             assertEquals(expected.captionTextColor.name, afterSettings.getValue("captionTextColor").jsonPrimitive.content)

@@ -410,6 +410,7 @@ data class LauncherSettings(
     val otaGithubToken: String = "",
     val liveTimeshiftEnabled: Boolean = false,
     val assistantFeedbackLogging: Boolean = true,
+    val assistantSmartRouting: Boolean = false,
     val smartAudioProfile: SmartAudioProfile = SmartAudioProfile.SMART_TV_2_1,
     val webSettingsPin: String = "",
     val captionTextColor: CaptionTextColor = CaptionTextColor.WHITE,

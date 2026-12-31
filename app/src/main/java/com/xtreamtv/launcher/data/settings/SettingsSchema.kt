@@ -94,6 +94,7 @@ enum class SettingKey(
     OTA_GITHUB_TOKEN("otaGithubToken", "GitHub PAT (Private Repo)", "Root Power Tools", SettingInputType.PASSWORD),
     LIVE_TIMESHIFT_ENABLED("liveTimeshiftEnabled", "Live TV Timeshift Buffer", "Playback & Catch-Up", SettingInputType.TOGGLE),
     ASSISTANT_FEEDBACK_LOGGING("assistantFeedbackLogging", "Log Voice Turns for LFM2 Fine-Tune", "Voice Assistant (OpenAI API)", SettingInputType.TOGGLE),
+    ASSISTANT_SMART_ROUTING("assistantSmartRouting", "Smart Hybrid Routing (System-1)", "Voice Assistant (OpenAI API)", SettingInputType.TOGGLE),
     SMART_AUDIO_PROFILE("smartAudioProfile", "Smart Audio Profile", "Playback & Catch-Up", SettingInputType.SINGLE_SELECT),
     WEB_SETTINGS_PIN("webSettingsPin", "Web Settings PIN (Hotel Wi-Fi Lock)", "Tailscale, Rows & Launcher", SettingInputType.PASSWORD),
     CAPTION_TEXT_COLOR("captionTextColor", "Caption Text Color", "Closed Captioning", SettingInputType.COLOR_SELECT),
@@ -169,6 +170,7 @@ data class SettingsPatch(
     val otaGithubToken: String? = null,
     val liveTimeshiftEnabled: Boolean? = null,
     val assistantFeedbackLogging: Boolean? = null,
+    val assistantSmartRouting: Boolean? = null,
     val smartAudioProfile: SmartAudioProfile? = null,
     val webSettingsPin: String? = null,
     val captionTextColor: CaptionTextColor? = null,
@@ -330,6 +332,7 @@ object SettingsSchema {
         put(SettingKey.OTA_GITHUB_TOKEN.jsonKey, settings.otaGithubToken)
         put(SettingKey.LIVE_TIMESHIFT_ENABLED.jsonKey, settings.liveTimeshiftEnabled)
         put(SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey, settings.assistantFeedbackLogging)
+        put(SettingKey.ASSISTANT_SMART_ROUTING.jsonKey, settings.assistantSmartRouting)
         put(SettingKey.SMART_AUDIO_PROFILE.jsonKey, settings.smartAudioProfile.name)
         put(SettingKey.WEB_SETTINGS_PIN.jsonKey, settings.webSettingsPin)
         put(SettingKey.CAPTION_TEXT_COLOR.jsonKey, settings.captionTextColor.name)
@@ -497,6 +500,9 @@ object SettingsSchema {
         val assistantFeedbackLogging = body[SettingKey.ASSISTANT_FEEDBACK_LOGGING.jsonKey]?.let {
             requireBoolean(SettingKey.ASSISTANT_FEEDBACK_LOGGING, it)
         }
+        val assistantSmartRouting = body[SettingKey.ASSISTANT_SMART_ROUTING.jsonKey]?.let {
+            requireBoolean(SettingKey.ASSISTANT_SMART_ROUTING, it)
+        }
         val smartAudioProfile = body[SettingKey.SMART_AUDIO_PROFILE.jsonKey]?.let {
             requireEnum(SettingKey.SMART_AUDIO_PROFILE, it, SmartAudioProfile.entries)
         }
@@ -567,6 +573,7 @@ object SettingsSchema {
             otaGithubToken = otaGithubToken,
             liveTimeshiftEnabled = liveTimeshiftEnabled,
             assistantFeedbackLogging = assistantFeedbackLogging,
+            assistantSmartRouting = assistantSmartRouting,
             smartAudioProfile = smartAudioProfile,
             webSettingsPin = webSettingsPin,
             captionTextColor = captionTextColor,
@@ -637,6 +644,7 @@ object SettingsSchema {
             otaGithubToken = patch.otaGithubToken?.trim() ?: current.otaGithubToken,
             liveTimeshiftEnabled = patch.liveTimeshiftEnabled ?: current.liveTimeshiftEnabled,
             assistantFeedbackLogging = patch.assistantFeedbackLogging ?: current.assistantFeedbackLogging,
+            assistantSmartRouting = patch.assistantSmartRouting ?: current.assistantSmartRouting,
             smartAudioProfile = patch.smartAudioProfile ?: current.smartAudioProfile,
             webSettingsPin = patch.webSettingsPin?.trim()?.take(16) ?: current.webSettingsPin,
             captionTextColor = patch.captionTextColor ?: current.captionTextColor,
@@ -777,6 +785,7 @@ object SettingsUiManifest {
         SettingKey.OTA_GITHUB_TOKEN to "SettingsOverlay.kt",
         SettingKey.LIVE_TIMESHIFT_ENABLED to "SettingsOverlay.kt",
         SettingKey.ASSISTANT_FEEDBACK_LOGGING to "SettingsOverlay.kt",
+        SettingKey.ASSISTANT_SMART_ROUTING to "SettingsOverlay.kt",
         SettingKey.SMART_AUDIO_PROFILE to "SettingsOverlay.kt",
         SettingKey.WEB_SETTINGS_PIN to "SettingsOverlay.kt",
         SettingKey.CAPTION_TEXT_COLOR to "SettingsOverlay.kt",

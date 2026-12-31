@@ -87,6 +87,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
         val OTA_GITHUB_TOKEN = stringPreferencesKey("ota_github_token")
         val LIVE_TIMESHIFT_ENABLED = booleanPreferencesKey("live_timeshift_enabled")
         val ASSISTANT_FEEDBACK_LOGGING = booleanPreferencesKey("assistant_feedback_logging")
+        val ASSISTANT_SMART_ROUTING = booleanPreferencesKey("assistant_smart_routing")
         val SMART_AUDIO_PROFILE = stringPreferencesKey("smart_audio_profile")
         val WEB_SETTINGS_PIN = stringPreferencesKey("web_settings_pin")
         val CAPTION_TEXT_COLOR = stringPreferencesKey("caption_text_color")
@@ -171,6 +172,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             otaGithubToken = prefs[Keys.OTA_GITHUB_TOKEN].orEmpty(),
             liveTimeshiftEnabled = prefs[Keys.LIVE_TIMESHIFT_ENABLED] ?: false,
             assistantFeedbackLogging = prefs[Keys.ASSISTANT_FEEDBACK_LOGGING] ?: true,
+            assistantSmartRouting = prefs[Keys.ASSISTANT_SMART_ROUTING] ?: false,
             smartAudioProfile = enumOrDefault(prefs[Keys.SMART_AUDIO_PROFILE], SmartAudioProfile.SMART_TV_2_1),
             webSettingsPin = prefs[Keys.WEB_SETTINGS_PIN].orEmpty(),
             captionTextColor = enumOrDefault(prefs[Keys.CAPTION_TEXT_COLOR], CaptionTextColor.WHITE),
@@ -249,6 +251,7 @@ class SettingsRepository(private val context: Context) : SettingsStore {
             if (patch.otaGithubToken != null) prefs[Keys.OTA_GITHUB_TOKEN] = updated.otaGithubToken
             if (patch.liveTimeshiftEnabled != null) prefs[Keys.LIVE_TIMESHIFT_ENABLED] = updated.liveTimeshiftEnabled
             if (patch.assistantFeedbackLogging != null) prefs[Keys.ASSISTANT_FEEDBACK_LOGGING] = updated.assistantFeedbackLogging
+            if (patch.assistantSmartRouting != null) prefs[Keys.ASSISTANT_SMART_ROUTING] = updated.assistantSmartRouting
             if (patch.smartAudioProfile != null) prefs[Keys.SMART_AUDIO_PROFILE] = updated.smartAudioProfile.name
             if (patch.webSettingsPin != null) prefs[Keys.WEB_SETTINGS_PIN] = updated.webSettingsPin
             if (patch.captionTextColor != null) prefs[Keys.CAPTION_TEXT_COLOR] = updated.captionTextColor.name
@@ -341,6 +344,10 @@ class SettingsRepository(private val context: Context) : SettingsStore {
 
     suspend fun updateAssistantFeedbackLogging(enabled: Boolean) {
         applyPatch(SettingsPatch(assistantFeedbackLogging = enabled))
+    }
+
+    suspend fun updateAssistantSmartRouting(enabled: Boolean) {
+        applyPatch(SettingsPatch(assistantSmartRouting = enabled))
     }
 
     suspend fun updateSmartAudioProfile(profile: SmartAudioProfile) {

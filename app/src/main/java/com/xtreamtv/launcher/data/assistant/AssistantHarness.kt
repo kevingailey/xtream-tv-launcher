@@ -102,6 +102,9 @@ class AssistantHarness(
     private val ambientContextProvider: (() -> String)? = null,
     private val onRecallHistory: ((kind: String, query: String, minutes: Int) -> Result<JsonObject>)? = null,
     private val isLocalVisionReadyProvider: () -> Boolean = { false },
+    private val isLocalLlmReadyProvider: () -> Boolean = { true },
+    private val isLocalLlmWarmProvider: () -> Boolean = { false },
+    private val system1Router: System1Router = System1Router,
     private val onCaptureLocalVisionFrame: (suspend () -> String?)? = null,
     private val onGetRecentVisionFrames: ((maxFrames: Int, lookbackQuery: Boolean) -> List<Pair<String, String>>)? = null,
     private val enableLocalFastPath: Boolean = true,
@@ -194,9 +197,44 @@ class AssistantHarness(
         } else {
             chatModel
         }
-        val useLocalLlm = effectiveChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
+        val explicitLocal = effectiveChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
+        val cloudReady = !explicitLocal && effectiveChatModel.isNotBlank() &&
+            (apiKey.isNotBlank() || isLocalOrPrivateEndpoint(baseUrl))
+        val localReady = onLocalChatCompletion != null && isLocalLlmReadyProvider()
         val nowMs = nowMsProvider()
         val nowPlaying = nowPlayingProvider()
+        val preliminaryShortlist = if (settings.assistantSmartRouting && !explicitLocal) {
+            LocalToolShortlister.selectToolNames(cleanInput)
+        } else {
+            null
+        }
+        val routingDecision: System1RoutingDecision? = if (settings.assistantSmartRouting && !explicitLocal) {
+            val histDepth = synchronized(historyLock) { history.size }
+            val hasLongTranscript = (nowPlaying.aiCcListening || nowPlaying.aiCcEnabled) &&
+                Regex("""(?i)\b(?:last\s+\d+\s*(?:min|minute)|summarize|recap|main\s+arguments)\b""").containsMatchIn(cleanInput)
+            val features = system1Router.extractFeatures(
+                query = cleanInput,
+                shortlistedToolCount = preliminaryShortlist?.size ?: 14,
+                isVisualQuery = wantsVision,
+                isMultiFrameLookback = wantsVisualLookback,
+                historyDepth = histDepth,
+                hasLongTranscriptContext = hasLongTranscript,
+                isLocalServerWarm = isLocalLlmWarmProvider()
+            )
+            system1Router.decide(
+                query = cleanInput,
+                features = features,
+                localReady = localReady,
+                cloudReady = cloudReady
+            )
+        } else {
+            null
+        }
+        var useLocalLlm = if (routingDecision != null) {
+            routingDecision.target == RoutingTarget.LOCAL_LFM
+        } else {
+            explicitLocal
+        }
         val localVisionReady = useLocalLlm && isLocalVisionReadyProvider()
         val wantsLocalSupplementalVision = localVisionReady && (nowPlaying.isPlaying || wantsVisualLookback) && (
             wantsVision || com.xtreamtv.launcher.data.player.VideoFrameGrabber.isScreenContextSupplementalQuery(cleanInput)
@@ -255,7 +293,7 @@ class AssistantHarness(
         }
 
         val activeToolNames: Set<String>? = if (useLocalLlm) {
-            LocalToolShortlister.selectToolNames(cleanInput)
+            preliminaryShortlist ?: LocalToolShortlister.selectToolNames(cleanInput)
         } else {
             null
         }
@@ -362,6 +400,8 @@ class AssistantHarness(
         var finalReply: String? = null
         var activeModel = effectiveChatModel
         var triedVisionFallback = false
+        var triedCloudToLocalFailover = false
+        var activeTools = tools
 
         for (round in 0 until maxRounds) {
             var result = if (useLocalLlm) {
@@ -373,11 +413,11 @@ class AssistantHarness(
                 } else {
                     enforceLocalContextBudget(
                         conversation = conversation,
-                        tools = tools,
+                        tools = activeTools,
                         hasImage = attachedFrameUrls.isNotEmpty(),
                         maxContextTokens = LocalLlmManager.CONTEXT_SIZE
                     )
-                    localHandler.invoke(JsonArray(conversation), tools)
+                    localHandler.invoke(JsonArray(conversation), activeTools)
                 }
             } else {
                 client.chatCompletion(
@@ -385,7 +425,7 @@ class AssistantHarness(
                     apiKey = apiKey,
                     model = activeModel,
                     messages = JsonArray(conversation),
-                    tools = tools
+                    tools = activeTools
                 )
             }
             if (!useLocalLlm && round == 0 && !triedVisionFallback && attachedFrameUrls.isNotEmpty() &&
@@ -400,8 +440,39 @@ class AssistantHarness(
                         apiKey = apiKey,
                         model = activeModel,
                         messages = JsonArray(conversation),
-                        tools = tools
+                        tools = activeTools
                     )
+                }
+            }
+            // Seamless cloud-to-local failover when Smart Hybrid Routing is enabled
+            if (!useLocalLlm && round == 0 && !triedCloudToLocalFailover && result.isFailure &&
+                settings.assistantSmartRouting && localReady
+            ) {
+                val localHandler = onLocalChatCompletion
+                if (localHandler != null) {
+                    triedCloudToLocalFailover = true
+                    useLocalLlm = true
+                    val fallbackNames = preliminaryShortlist ?: LocalToolShortlister.selectToolNames(cleanInput)
+                    activeTools = LocalToolShortlister.filterToolsSchema(cachedToolsSchema, fallbackNames)
+                    conversation[0] = buildJsonObject {
+                        put("role", "system")
+                        put(
+                            "content",
+                            buildSystemPrompt(
+                                nowMs = nowMs,
+                                nowPlaying = nowPlaying,
+                                useLocalLlm = true,
+                                activeToolNames = fallbackNames
+                            )
+                        )
+                    }
+                    enforceLocalContextBudget(
+                        conversation = conversation,
+                        tools = activeTools,
+                        hasImage = attachedFrameUrls.isNotEmpty(),
+                        maxContextTokens = LocalLlmManager.CONTEXT_SIZE
+                    )
+                    result = localHandler.invoke(JsonArray(conversation), activeTools)
                 }
             }
             val choice = result.getOrElse { err ->
@@ -491,11 +562,25 @@ class AssistantHarness(
             } else {
                 "Current screen: ${nowPlaying.screen}."
             }
+            val sourceTag = when {
+                triedCloudToLocalFailover -> "system1_failover_local"
+                routingDecision != null -> {
+                    val pct = if (routingDecision.target == RoutingTarget.LOCAL_LFM) {
+                        (routingDecision.pLocal * 100f).toInt()
+                    } else {
+                        ((1f - routingDecision.pLocal) * 100f).toInt()
+                    }
+                    val tgt = if (routingDecision.target == RoutingTarget.LOCAL_LFM) "local" else "cloud"
+                    "system1_${tgt}($pct%)"
+                }
+                useLocalLlm -> "on_device_lfm2"
+                else -> "remote_api"
+            }
             onRecordFeedback?.invoke(
                 cleanInput,
                 replyText,
                 recordedCalls.toList(),
-                if (useLocalLlm) "on_device_lfm2" else "remote_api",
+                sourceTag,
                 ctxLine
             )
         }
@@ -2391,6 +2476,19 @@ class AssistantHarness(
     private fun propInt(desc: String): JsonObject = buildJsonObject {
         put("type", "integer")
         put("description", desc)
+    }
+
+    private fun isLocalOrPrivateEndpoint(rawUrl: String): Boolean {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) return false
+        val host = runCatching { java.net.URI(clean).host.orEmpty() }.getOrDefault("").lowercase()
+        return host == "localhost" ||
+            host.startsWith("127.") ||
+            host.startsWith("192.168.") ||
+            host.startsWith("10.") ||
+            host.startsWith("100.") ||
+            host.endsWith(".ts.net") ||
+            host.endsWith(".local")
     }
 
     private fun JsonObject.str(key: String): String =

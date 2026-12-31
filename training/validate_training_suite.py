@@ -22,6 +22,7 @@ NOTEBOOKS = [
     ROOT / "training/moonshot_tv_vision_vl_colab.ipynb",
     ROOT / "training/finetune_zipformer_asr_colab.ipynb",
     ROOT / "training/train_commercial_classifier_colab.ipynb",
+    ROOT / "training/train_system1_router_colab.ipynb",
 ]
 
 
