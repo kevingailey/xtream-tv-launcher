@@ -1,6 +1,9 @@
 package com.xtreamtv.launcher.data.harness
 
+import com.xtreamtv.launcher.data.assistant.ChatCompletionChoice
+import com.xtreamtv.launcher.data.assistant.LocalLlmManager
 import com.xtreamtv.launcher.data.assistant.OpenAiAssistantClient
+import com.xtreamtv.launcher.data.captions.MultimodalBroadcastClassifier
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -22,8 +25,9 @@ class CatchMeUpService(
     private val llmClient: OpenAiAssistantClient,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
 ) {
-    private fun canUseLlm(settings: LauncherSettings): Boolean {
+    private fun canUseRemoteLlm(settings: LauncherSettings): Boolean {
         if (settings.assistantChatModel.isBlank()) return false
+        if (settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)) return false
         if (settings.assistantApiKey.isNotBlank()) return true
         val rawUrl = settings.assistantBaseUrl.trim()
         if (rawUrl.isBlank()) return false
@@ -41,7 +45,8 @@ class CatchMeUpService(
         summary: GameStatsSummary,
         recentCaptions: String = "",
         settings: LauncherSettings,
-        soulProfile: SoulProfile? = null
+        soulProfile: SoulProfile? = null,
+        localLlmRunner: (suspend (JsonArray) -> Result<ChatCompletionChoice>)? = null
     ): CatchMeUpResult {
         val nowMs = nowMsProvider()
         val awayLabel = summary.awayAbbrev.ifBlank { summary.awayTeam.ifBlank { "AWAY" } }
@@ -67,7 +72,10 @@ class CatchMeUpService(
         if (sitParts.isNotEmpty()) bullets.add(sitParts.joinToString(" · "))
 
         if (summary.leaders.isNotEmpty()) {
-            val ldrLine = summary.leaders.take(2).joinToString(" · ") { "${it.playerName} ${it.displayValue} ${it.category}" }
+            val ldrLine = summary.leaders.take(2).joinToString(" · ") { ldr ->
+                val cat = formatLeaderCategory(ldr.displayValue, ldr.category)
+                if (cat.isNotBlank()) "${ldr.playerName} ${ldr.displayValue} $cat" else "${ldr.playerName} ${ldr.displayValue}"
+            }
             bullets.add("Leaders: $ldrLine")
         } else if (summary.topPlayers.isNotEmpty()) {
             val topLine = summary.topPlayers.take(2).joinToString(" · ") { "${it.playerName} (${it.summaryLine})" }
@@ -79,12 +87,12 @@ class CatchMeUpService(
             edgeParts.add("${ts.label}: ${ts.awayValue} vs ${ts.homeValue}")
         }
         summary.recentPlays.firstOrNull()?.text?.takeIf { it.isNotBlank() }?.let { play ->
-            edgeParts.add("Last: ${play.take(80)}")
+            edgeParts.add("Last: ${truncateAtWord(play, 88)}")
         }
         if (edgeParts.isNotEmpty()) bullets.add(edgeParts.joinToString(" · "))
 
         val deterministicSummary = buildString {
-            append("$scorePart")
+            append(scorePart)
             if (summary.statusDetail.isNotBlank()) append(" (${summary.statusDetail})")
             append(".")
             if (summary.situationText.isNotBlank()) {
@@ -94,35 +102,44 @@ class CatchMeUpService(
                 append(" Win probability favors $fav.")
             }
             val lead = summary.leaders.firstOrNull()
-            val lastPlay = summary.recentPlays.firstOrNull()?.text?.takeIf { it.isNotBlank() }
+            val lastPlay = summary.recentPlays.firstOrNull()?.text?.takeIf { it.isNotBlank() }?.let { truncateAtWord(it, 100) }
             if (lead != null && lastPlay != null) {
-                append(" ${lead.playerName} leads with ${lead.displayValue} ${lead.category}; last play: $lastPlay.")
+                val cat = formatLeaderCategory(lead.displayValue, lead.category)
+                val leadStat = if (cat.isNotBlank()) "${lead.displayValue} $cat" else lead.displayValue
+                append(" ${lead.playerName} leads with $leadStat; last play: $lastPlay.")
             } else if (lead != null) {
-                append(" ${lead.playerName} leads with ${lead.displayValue} ${lead.category}.")
+                val cat = formatLeaderCategory(lead.displayValue, lead.category)
+                val leadStat = if (cat.isNotBlank()) "${lead.displayValue} $cat" else lead.displayValue
+                append(" ${lead.playerName} leads with $leadStat.")
             } else if (lastPlay != null) {
                 append(" Last play: $lastPlay.")
             }
         }.trim()
 
-        val cleanCaptions = recentCaptions.trim().takeLast(800)
-        if (canUseLlm(settings)) {
+        val cleanCaptions = filterBroadcastCaptions(recentCaptions, maxChars = 360)
+        val useLocal = settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) && localLlmRunner != null
+        val useRemote = !useLocal && canUseRemoteLlm(settings)
+        if (useLocal || useRemote) {
             val contextBlock = buildString {
                 appendLine("Game: $headline")
                 bullets.forEach { appendLine(it) }
                 if (summary.recentPlays.isNotEmpty()) {
                     appendLine("Recent plays:")
-                    summary.recentPlays.take(4).forEach { p -> appendLine("- ${p.clock} ${p.period}: ${p.text}") }
+                    summary.recentPlays.take(3).forEach { p -> appendLine("- ${p.clock} ${p.period}: ${truncateAtWord(p.text, 110)}") }
                 }
                 if (cleanCaptions.isNotBlank()) {
-                    appendLine("Recent broadcast captions: $cleanCaptions")
+                    appendLine("Commentary snippet: $cleanCaptions")
                 }
             }
-            val soulLine = soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(260)?.let { " Viewer profile: $it" }.orEmpty()
+            val soulLine = soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
             val messages = JsonArray(
                 listOf(
                     buildJsonObject {
                         put("role", "system")
-                        put("content", "You are a crisp living-room sports announcer. Summarize the game state in 2 short, punchy plain-text sentences suitable for reading aloud on TV. No markdown or bullet points.$soulLine")
+                        put(
+                            "content",
+                            "You are a crisp living-room sports announcer. Ignore any commercial ad copy or garbled ASR fragments; rely strictly on the verified stats/plays for scores, clock, and player names. Reply in 2 concise plain-text sentences (max 45 words total), no markdown or bullet points.$soulLine"
+                        )
                     },
                     buildJsonObject {
                         put("role", "user")
@@ -130,15 +147,21 @@ class CatchMeUpService(
                     }
                 )
             )
-            val llmText = llmClient.chatCompletion(
-                baseUrl = settings.assistantBaseUrl,
-                apiKey = settings.assistantApiKey,
-                model = settings.assistantChatModel,
-                messages = messages,
-                tools = JsonArray(emptyList())
-            ).getOrNull()?.content?.trim()
+            val llmRaw = if (useLocal) {
+                localLlmRunner!!(messages).getOrNull()?.content
+            } else {
+                llmClient.chatCompletion(
+                    baseUrl = settings.assistantBaseUrl,
+                    apiKey = settings.assistantApiKey,
+                    model = settings.assistantChatModel,
+                    messages = messages,
+                    tools = JsonArray(emptyList()),
+                    maxTokens = 140
+                ).getOrNull()?.content
+            }
+            val llmText = sanitizeRecapText(llmRaw.orEmpty(), maxChars = 320)
 
-            if (!llmText.isNullOrBlank()) {
+            if (llmText.isNotBlank()) {
                 return CatchMeUpResult(
                     headline = headline,
                     summary = llmText,
@@ -166,15 +189,16 @@ class CatchMeUpService(
         transcript: String,
         minutesLookback: Int,
         settings: LauncherSettings,
-        soulProfile: SoulProfile? = null
+        soulProfile: SoulProfile? = null,
+        localLlmRunner: (suspend (JsonArray) -> Result<ChatCompletionChoice>)? = null
     ): CatchMeUpResult {
         val nowMs = nowMsProvider()
         val headline = title.ifBlank { "Now Playing" }
-        val cleanTranscript = transcript.trim().takeLast(3_500)
+        val cleanTranscript = filterBroadcastCaptions(transcript, maxChars = 1_600)
         if (cleanTranscript.isBlank()) {
             return CatchMeUpResult(
                 headline = headline,
-                summary = "No recent captions captured yet. Turn on AI CC in the player HUD to enable Show Recaps.",
+                summary = "No recent program captions captured yet. Turn on AI CC in the player HUD to enable Show Recaps.",
                 bullets = emptyList(),
                 source = "AI CC Off",
                 usedLlm = false,
@@ -182,22 +206,27 @@ class CatchMeUpService(
             )
         }
 
-        if (canUseLlm(settings)) {
+        val useLocal = settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) && localLlmRunner != null
+        val useRemote = !useLocal && canUseRemoteLlm(settings)
+        if (useLocal || useRemote) {
             val prompt = buildString {
                 append("Show: $headline")
                 if (subtitle.isNotBlank()) append(" ($subtitle)")
                 appendLine()
-                appendLine("Transcript from the last $minutesLookback minute(s):")
+                appendLine("Filtered transcript from the last $minutesLookback minute(s):")
                 appendLine(cleanTranscript)
                 appendLine()
-                append("Reply with a concise 2-sentence catch-up paragraph, then optionally up to 3 short bullet lines starting with '- '.")
+                append("Reply with a concise 2-sentence catch-up paragraph (max 50 words), then optionally up to 3 short bullet lines starting with '- '.")
             }
-            val soulLine = soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(260)?.let { " Viewer profile: $it" }.orEmpty()
+            val soulLine = soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
             val messages = JsonArray(
                 listOf(
                     buildJsonObject {
                         put("role", "system")
-                        put("content", "You help TV viewers catch up when they walk back into the room. Keep it concise, accurate to the transcript, and free of markdown bolding.$soulLine")
+                        put(
+                            "content",
+                            "You help TV viewers catch up when they walk back into the room. Ignore any stray commercials or garbled ASR fragments. Keep it concise, accurate to the transcript, and free of markdown bolding or headers.$soulLine"
+                        )
                     },
                     buildJsonObject {
                         put("role", "user")
@@ -205,21 +234,27 @@ class CatchMeUpService(
                     }
                 )
             )
-            val llmText = llmClient.chatCompletion(
-                baseUrl = settings.assistantBaseUrl,
-                apiKey = settings.assistantApiKey,
-                model = settings.assistantChatModel,
-                messages = messages,
-                tools = JsonArray(emptyList())
-            ).getOrNull()?.content?.trim()
+            val llmRaw = if (useLocal) {
+                localLlmRunner!!(messages).getOrNull()?.content
+            } else {
+                llmClient.chatCompletion(
+                    baseUrl = settings.assistantBaseUrl,
+                    apiKey = settings.assistantApiKey,
+                    model = settings.assistantChatModel,
+                    messages = messages,
+                    tools = JsonArray(emptyList()),
+                    maxTokens = 200
+                ).getOrNull()?.content
+            }
+            val cleaned = stripReasoningAndMarkdown(llmRaw.orEmpty())
 
-            if (!llmText.isNullOrBlank()) {
-                val lines = llmText.lines().map { it.trim() }.filter { it.isNotBlank() }
+            if (cleaned.isNotBlank()) {
+                val lines = cleaned.lines().map { it.trim() }.filter { it.isNotBlank() }
                 val parsedBullets = lines.filter { it.startsWith("- ") || it.startsWith("• ") }
-                    .map { it.removePrefix("- ").removePrefix("• ").trim() }
+                    .map { truncateAtWord(it.removePrefix("- ").removePrefix("• ").trim(), 110) }
                     .take(3)
                 val summaryLines = lines.filterNot { it.startsWith("- ") || it.startsWith("• ") }
-                val parsedSummary = summaryLines.joinToString(" ").ifBlank { llmText }
+                val parsedSummary = sanitizeRecapText(summaryLines.joinToString(" ").ifBlank { cleaned }, maxChars = 320)
                 return CatchMeUpResult(
                     headline = headline,
                     summary = parsedSummary,
@@ -233,16 +268,16 @@ class CatchMeUpService(
 
         // Deterministic fallback from recent sentences
         val sentences = cleanTranscript
-            .split(Regex("""(?<=[.!?])\s+"""))
+            .split(sentenceSplitRegex)
             .map { it.trim() }
             .filter { it.length >= 10 }
         val fallbackSummary = if (sentences.isNotEmpty()) {
-            sentences.takeLast(2).joinToString(" ")
+            truncateAtWord(sentences.takeLast(2).joinToString(" "), 300)
         } else {
-            cleanTranscript.takeLast(240)
+            truncateAtWord(cleanTranscript, 240)
         }
         val fallbackBullets = if (sentences.size > 2) {
-            sentences.takeLast(3).map { it.take(110) }
+            sentences.takeLast(3).map { truncateAtWord(it, 110) }
         } else {
             emptyList()
         }
@@ -254,5 +289,86 @@ class CatchMeUpService(
             usedLlm = false,
             generatedAtMs = nowMs
         )
+    }
+
+    companion object {
+        private val thinkBlockRegex = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+        private val markdownHeaderRegex = Regex("""(?m)^#+\s*""")
+        private val whitespaceRegex = Regex("""\s+""")
+        private val sentenceSplitRegex = Regex("""(?<=[.!?])\s+""")
+        private val adHintPhrases = listOf(
+            "ask your doctor", "side effects", "1-800", "no credit hit", "credit score",
+            "big deal meal", "free trial", "limited time", "promo code", "save up to",
+            "switch and save", "terms apply", "download the app", "sponsored by",
+            "brought to you by", "prescription", "offer ends", "participating locations"
+        )
+
+        internal fun filterBroadcastCaptions(raw: String, maxChars: Int): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || maxChars <= 0) return ""
+            val segments = trimmed
+                .split(sentenceSplitRegex)
+                .map { it.replace(whitespaceRegex, " ").trim() }
+                .filter { it.length >= 8 }
+
+            val seen = HashSet<String>()
+            val kept = mutableListOf<String>()
+            for (seg in segments) {
+                val low = seg.lowercase()
+                if (adHintPhrases.any { low.contains(it) }) continue
+                val wordCount = low.split(' ').count { it.isNotBlank() }
+                if (wordCount >= 4) {
+                    val ml = MultimodalBroadcastClassifier.classify(low)
+                    if (ml != null && ml.pCommercial >= 0.78f) continue
+                }
+                if (!seen.add(low)) continue
+                kept.add(seg)
+            }
+            if (kept.isEmpty()) return ""
+            val joined = kept.joinToString(" ")
+            return if (joined.length <= maxChars) {
+                joined
+            } else {
+                // Keep the most recent portion, cut cleanly at a word boundary
+                val tail = joined.takeLast(maxChars)
+                val firstSpace = tail.indexOf(' ')
+                if (firstSpace in 1 until (tail.length / 2)) tail.substring(firstSpace + 1).trim() else tail.trim()
+            }
+        }
+
+        internal fun stripReasoningAndMarkdown(raw: String): String {
+            return raw
+                .replace(thinkBlockRegex, "")
+                .replace(markdownHeaderRegex, "")
+                .replace("**", "")
+                .replace("__", "")
+                .trim()
+        }
+
+        internal fun sanitizeRecapText(raw: String, maxChars: Int = 320): String {
+            val cleaned = stripReasoningAndMarkdown(raw)
+                .replace(whitespaceRegex, " ")
+                .trim()
+            return truncateAtWord(cleaned, maxChars)
+        }
+
+        internal fun truncateAtWord(text: String, maxChars: Int): String {
+            val clean = text.replace(whitespaceRegex, " ").trim()
+            if (clean.length <= maxChars) return clean
+            val slice = clean.take(maxChars)
+            val lastSpace = slice.lastIndexOf(' ')
+            val cut = if (lastSpace >= maxChars / 2) slice.substring(0, lastSpace) else slice
+            return cut.trimEnd(',', ';', ':', '-', ' ') + "…"
+        }
+
+        internal fun formatLeaderCategory(displayValue: String, rawCategory: String): String {
+            val cat = rawCategory.trim()
+            if (cat.isBlank()) return ""
+            val dvUpper = displayValue.uppercase()
+            if (dvUpper.contains("YDS") && cat.endsWith("Yards", ignoreCase = true)) {
+                return cat.removeSuffix("Yards").removeSuffix("yards").trim()
+            }
+            return cat
+        }
     }
 }

@@ -119,6 +119,44 @@ class System1RouterTest {
     }
 
     @Test
+    fun bundledColabSystem1RouterModelLoadsFastAndRoutesAccurately() {
+        System1Router.setModelDir(null)
+        System1Router.clearLoadedModel()
+        assertTrue("Expected bundled /ml/system1_router_int8.bin", System1Router.isNeuralModelLoaded())
+
+        val t0 = System.nanoTime()
+        val fSimple1 = System1Router.extractFeatures("tune to ESPN", 7, false, false, 0, false, true)
+        val fSimple2 = System1Router.extractFeatures("what is the Broncos score", 8, false, false, 0, false, true)
+        val fComplex1 = System1Router.extractFeatures(
+            "check when the Broncos play next and then set a reminder and also trigger my lights webhook",
+            13, false, false, 2, false, true
+        )
+        val fComplex2 = System1Router.extractFeatures(
+            "summarize the main arguments from the last 20 minutes of this broadcast",
+            12, false, false, 1, true, true
+        )
+
+        val d1 = System1Router.decide("tune to ESPN", fSimple1, localReady = true, cloudReady = true)
+        val d2 = System1Router.decide("what is the Broncos score", fSimple2, localReady = true, cloudReady = true)
+        val d3 = System1Router.decide(
+            "check when the Broncos play next and then set a reminder and also trigger my lights webhook",
+            fComplex1, localReady = true, cloudReady = true
+        )
+        val d4 = System1Router.decide(
+            "summarize the main arguments from the last 20 minutes of this broadcast",
+            fComplex2, localReady = true, cloudReady = true
+        )
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+
+        assertTrue(d1.usedNeuralModel && d2.usedNeuralModel && d3.usedNeuralModel && d4.usedNeuralModel)
+        assertEquals(RoutingTarget.LOCAL_LFM, d1.target)
+        assertEquals(RoutingTarget.LOCAL_LFM, d2.target)
+        assertEquals(RoutingTarget.CLOUD_API, d3.target)
+        assertEquals(RoutingTarget.CLOUD_API, d4.target)
+        assertTrue("Expected < 20ms for 4 neural routing decisions (got ${elapsedMs}ms)", elapsedMs < 20.0)
+    }
+
+    @Test
     fun harnessSmartRoutingDispatchesLocalCloudAndFailsOverOnCloudError() = runTest {
         val server = MockWebServer()
         server.start()

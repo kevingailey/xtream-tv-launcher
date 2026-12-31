@@ -2148,7 +2148,9 @@ fun FullscreenPlayerOverlay(
                             text = activeCatchMeUp.summary,
                             color = TvColors.TextPrimary,
                             fontSize = 15.sp,
-                            lineHeight = 22.sp
+                            lineHeight = 22.sp,
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (activeCatchMeUp.bullets.isNotEmpty()) {
                             Column(
@@ -2164,7 +2166,9 @@ fun FullscreenPlayerOverlay(
                                         text = "•  $bullet",
                                         color = TvColors.TextSecondary,
                                         fontSize = 12.sp,
-                                        lineHeight = 16.sp
+                                        lineHeight = 16.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }

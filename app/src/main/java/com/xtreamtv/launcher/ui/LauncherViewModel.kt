@@ -3822,7 +3822,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 leaders = g.leaders
             )
             val captions = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
-            return catchMeUpService.buildGameRecap(summary, captions, state.settings, soulProfile = soulStore.current())
+            return catchMeUpService.buildGameRecap(
+                summary = summary,
+                recentCaptions = captions,
+                settings = state.settings,
+                soulProfile = soulStore.current(),
+                localLlmRunner = { msgs -> localLlm.completeWithLocalServer(assistantClient, msgs, JsonArray(emptyList()), maxTokens = 160) }
+            )
         }
 
         val (title, subtitle) = when (target) {
@@ -3838,7 +3844,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         } else {
             if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
         }
-        return catchMeUpService.buildShowRecap(title, subtitle, transcript, mins, state.settings, soulProfile = soulStore.current())
+        return catchMeUpService.buildShowRecap(
+            title = title,
+            subtitle = subtitle,
+            transcript = transcript,
+            minutesLookback = mins,
+            settings = state.settings,
+            soulProfile = soulStore.current(),
+            localLlmRunner = { msgs -> localLlm.completeWithLocalServer(assistantClient, msgs, JsonArray(emptyList()), maxTokens = 200) }
+        )
     }
 
     private fun getRecentCaptionsForHarness(seconds: Int): Pair<Boolean, String> =

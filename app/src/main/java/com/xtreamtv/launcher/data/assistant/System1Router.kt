@@ -238,13 +238,21 @@ object System1Router {
 
         val w = ensureWeightsLoaded()
         if (w != null) {
-            val pLocal = inferLocalProbability(w, query, features)
+            val rawPLocal = inferLocalProbability(w, query, features)
+            val lower = query.trim().lowercase()
+            val hardCloudReason = when {
+                features.isMultiFrameLookback -> "multi_frame_lookback"
+                features.hasLongTranscriptContext -> "long_transcript_synthesis"
+                CLOUD_REASONING_PHRASES.any { lower.contains(it) } -> "open_reasoning_cue"
+                else -> null
+            }
+            val pLocal = if (hardCloudReason != null) minOf(rawPLocal, 0.35f) else rawPLocal
             val useLocal = pLocal >= w.localThreshold
             return System1RoutingDecision(
                 target = if (useLocal) RoutingTarget.LOCAL_LFM else RoutingTarget.CLOUD_API,
                 pLocal = pLocal,
                 usedNeuralModel = true,
-                reason = if (useLocal) "neural_local" else "neural_cloud"
+                reason = hardCloudReason ?: if (useLocal) "neural_local" else "neural_cloud"
             )
         }
 
