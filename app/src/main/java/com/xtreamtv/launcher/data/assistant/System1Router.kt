@@ -7,6 +7,7 @@ import kotlin.math.exp
 import kotlin.math.sqrt
 
 enum class RoutingTarget {
+    INSTANT_APP,
     LOCAL_LFM,
     CLOUD_API
 }
@@ -37,17 +38,18 @@ data class System1RoutingDecision(
     val target: RoutingTarget,
     val pLocal: Float,
     val usedNeuralModel: Boolean,
-    val reason: String
+    val reason: String,
+    val pInstant: Float = 0f
 )
 
 /**
  * Zero-dependency System-1 Cognitive Router that decides in <0.15 ms whether an assistant
- * turn should execute locally on `LFM2.5-VL-450M` (`LOCAL_LFM`) or escalate to the
- * cloud OpenAI-compatible API (`CLOUD_API`).
+ * turn should execute as an instant direct app command (`INSTANT_APP`), locally on
+ * `LFM2.5-VL-450M` (`LOCAL_LFM`), or escalate to the cloud OpenAI-compatible API (`CLOUD_API`).
  *
- * Hot-loads `system1_router_int8.bin` (`SRT1` format) from [setModelDir] first (so pushing a
- * newly trained Colab router takes effect with zero APK rebuild), then falls back to classpath
- * resource `/ml/system1_router_int8.bin`, and finally to a calibrated heuristic policy.
+ * Hot-loads `system1_router_int8.bin` (`SRT1` format, 2-class or 3-class) from [setModelDir] first
+ * (so pushing a newly trained Colab router takes effect with zero APK rebuild), then falls back to
+ * classpath resource `/ml/system1_router_int8.bin`, and finally to a calibrated heuristic policy.
  */
 object System1Router {
     const val MODEL_FILE_NAME = "system1_router_int8.bin"
@@ -224,8 +226,18 @@ object System1Router {
         query: String,
         features: System1ContextFeatures,
         localReady: Boolean,
-        cloudReady: Boolean
+        cloudReady: Boolean,
+        hasInstantMatch: Boolean = false
     ): System1RoutingDecision {
+        if (hasInstantMatch) {
+            return System1RoutingDecision(
+                target = RoutingTarget.INSTANT_APP,
+                pLocal = 1.0f,
+                usedNeuralModel = ensureWeightsLoaded() != null,
+                reason = "instant_app_command",
+                pInstant = 1.0f
+            )
+        }
         if (!cloudReady && localReady) {
             return System1RoutingDecision(RoutingTarget.LOCAL_LFM, 1.0f, false, "cloud_unavailable")
         }
@@ -238,7 +250,12 @@ object System1Router {
 
         val w = ensureWeightsLoaded()
         if (w != null) {
-            val rawPLocal = inferLocalProbability(w, query, features)
+            val (pInstant, pLocalRaw, _) = inferProbabilities(w, query, features)
+            val combinedLocal = if (w.numClasses == 3) {
+                (pInstant + pLocalRaw).coerceIn(0f, 1f)
+            } else {
+                pLocalRaw
+            }
             val lower = query.trim().lowercase()
             val hardCloudReason = when {
                 features.isMultiFrameLookback -> "multi_frame_lookback"
@@ -246,13 +263,19 @@ object System1Router {
                 CLOUD_REASONING_PHRASES.any { lower.contains(it) } -> "open_reasoning_cue"
                 else -> null
             }
-            val pLocal = if (hardCloudReason != null) minOf(rawPLocal, 0.35f) else rawPLocal
-            val useLocal = pLocal >= w.localThreshold
+            val effectiveLocal = if (hardCloudReason != null) minOf(combinedLocal, 0.35f) else combinedLocal
+            val useLocal = effectiveLocal >= w.localThreshold
+            val reason = hardCloudReason ?: when {
+                w.numClasses == 3 && pInstant >= pLocalRaw && useLocal -> "neural_instant_to_local"
+                useLocal -> "neural_local"
+                else -> "neural_cloud"
+            }
             return System1RoutingDecision(
                 target = if (useLocal) RoutingTarget.LOCAL_LFM else RoutingTarget.CLOUD_API,
-                pLocal = pLocal,
+                pLocal = effectiveLocal,
                 usedNeuralModel = true,
-                reason = hardCloudReason ?: if (useLocal) "neural_local" else "neural_cloud"
+                reason = reason,
+                pInstant = pInstant
             )
         }
 
@@ -282,7 +305,7 @@ object System1Router {
         return clamped to (if (clamped >= DEFAULT_LOCAL_THRESHOLD) "heuristic_local" else "heuristic_cloud")
     }
 
-    private fun inferLocalProbability(w: RouterWeights, text: String, features: System1ContextFeatures): Float {
+    private fun inferProbabilities(w: RouterWeights, text: String, features: System1ContextFeatures): Triple<Float, Float, Float> {
         val words = TOKEN_REGEX.findAll(text.lowercase()).map { it.value }.toList()
         val tokens = ArrayList<String>((words.size * 2).coerceAtMost(MAX_TOKENS + 2))
         for (word in words) {
@@ -341,11 +364,21 @@ object System1Router {
         val logits = FloatArray(w.numClasses)
         w.hd2.matmulAddBias(hidden, w.hd2Bias, logits)
 
-        // Class 0 = LOCAL_LFM, Class 1 = CLOUD_API
+        // 2-class SRT1: [LOCAL_LFM, CLOUD_API]
+        // 3-class SRT1: [INSTANT_APP, LOCAL_LFM, CLOUD_API]
+        if (w.numClasses == 3) {
+            val maxLogit = maxOf(logits[0], maxOf(logits[1], logits[2]))
+            val e0 = exp((logits[0] - maxLogit).toDouble())
+            val e1 = exp((logits[1] - maxLogit).toDouble())
+            val e2 = exp((logits[2] - maxLogit).toDouble())
+            val sum = e0 + e1 + e2
+            return Triple((e0 / sum).toFloat(), (e1 / sum).toFloat(), (e2 / sum).toFloat())
+        }
         val maxLogit = maxOf(logits[0], logits[1])
         val e0 = exp((logits[0] - maxLogit).toDouble())
         val e1 = exp((logits[1] - maxLogit).toDouble())
-        return (e0 / (e0 + e1)).toFloat()
+        val sum = e0 + e1
+        return Triple(0f, (e0 / sum).toFloat(), (e1 / sum).toFloat())
     }
 
     private fun ensureWeightsLoaded(): RouterWeights? {
@@ -406,7 +439,7 @@ object System1Router {
         val hiddenDim = buf.int
         val numClasses = buf.int
         val localThreshold = buf.float.coerceIn(0.35f, 0.95f)
-        require(numClasses == 2) { "Expected 2 classes, got $numClasses" }
+        require(numClasses == 2 || numClasses == 3) { "Expected 2 or 3 classes, got $numClasses" }
 
         fun readFloats(count: Int): FloatArray = FloatArray(count) { buf.float }
         fun readQuant(inDim: Int, outDim: Int): QuantMatrix {

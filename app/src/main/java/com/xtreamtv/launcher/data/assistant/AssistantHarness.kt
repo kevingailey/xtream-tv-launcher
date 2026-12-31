@@ -203,6 +203,65 @@ class AssistantHarness(
         val localReady = onLocalChatCompletion != null && isLocalLlmReadyProvider()
         val nowMs = nowMsProvider()
         val nowPlaying = nowPlayingProvider()
+        val wantsVisionSupplement = !wantsVision && isLocalVisionReadyProvider() && nowPlaying.isPlaying &&
+            com.xtreamtv.launcher.data.player.VideoFrameGrabber.isScreenContextSupplementalQuery(cleanInput)
+
+        // Tier-0: Deterministic <50 ms direct app API execution (zero LLM overhead)
+        if (enableLocalFastPath && !wantsVision && !wantsVisionSupplement) {
+            val fastMatch = LocalVoiceIntentRouter.match(
+                rawInput = cleanInput,
+                channels = channelsProvider(),
+                apps = onListApps?.invoke().orEmpty(),
+                routines = onListRoutines?.invoke().orEmpty(),
+                webhooks = onListWebhooks?.invoke().orEmpty()
+            )
+            if (fastMatch != null) {
+                val (_, fastSummary) = executeTool(
+                    ChatToolCall("local_fast", fastMatch.toolName, fastMatch.argumentsJson),
+                    useLocalLlm = true
+                )
+                if (fastSummary != null) {
+                    val replyText = fastSummary.trimEnd('.') + "."
+                    val actionResult = AssistantActionResult(tool = fastMatch.toolName, summary = fastSummary)
+                    synchronized(historyLock) {
+                        history.addLast(AssistantTurn("user", cleanInput, nowMs))
+                        history.addLast(AssistantTurn("assistant", replyText, nowMsProvider(), actions = listOf(actionResult)))
+                        while (history.size > MAX_HISTORY_TURNS) {
+                            history.removeFirst()
+                        }
+                    }
+                    if (settings.assistantFeedbackLogging) {
+                        val ctxLine = if (nowPlaying.isPlaying) {
+                            "Currently playing: ${nowPlaying.title} (${nowPlaying.subtitle})."
+                        } else {
+                            "Current screen: ${nowPlaying.screen}."
+                        }
+                        onRecordFeedback?.invoke(
+                            cleanInput,
+                            replyText,
+                            listOf(RecordedToolCall(fastMatch.toolName, fastMatch.argumentsJson)),
+                            "local_fast",
+                            ctxLine
+                        )
+                    }
+                    val audioResult: Pair<ByteArray?, String> = if (synthesizeTts) {
+                        synthesizeReplyAudio(replyText)
+                    } else {
+                        null to "audio/mpeg"
+                    }
+                    return AssistantReply(
+                        transcript = cleanInput,
+                        reply = replyText,
+                        actions = listOf(actionResult),
+                        audioMp3 = audioResult.first,
+                        audioMimeType = audioResult.second,
+                        routingSource = "local_fast",
+                        routingReason = "instant_app_command"
+                    )
+                }
+            }
+        }
+
         val preliminaryShortlist = if (settings.assistantSmartRouting && !explicitLocal) {
             LocalToolShortlister.selectToolNames(cleanInput)
         } else {
@@ -239,58 +298,6 @@ class AssistantHarness(
         val wantsLocalSupplementalVision = localVisionReady && (nowPlaying.isPlaying || wantsVisualLookback) && (
             wantsVision || com.xtreamtv.launcher.data.player.VideoFrameGrabber.isScreenContextSupplementalQuery(cleanInput)
         )
-
-        if (enableLocalFastPath && !wantsVision && !wantsLocalSupplementalVision) {
-            val fastMatch = LocalVoiceIntentRouter.match(
-                rawInput = cleanInput,
-                channels = channelsProvider(),
-                apps = onListApps?.invoke().orEmpty(),
-                routines = onListRoutines?.invoke().orEmpty()
-            )
-            if (fastMatch != null) {
-                val (_, fastSummary) = executeTool(
-                    ChatToolCall("local_fast", fastMatch.toolName, fastMatch.argumentsJson),
-                    useLocalLlm = useLocalLlm
-                )
-                if (fastSummary != null) {
-                    val replyText = fastSummary.trimEnd('.') + "."
-                    val actionResult = AssistantActionResult(tool = fastMatch.toolName, summary = fastSummary)
-                    synchronized(historyLock) {
-                        history.addLast(AssistantTurn("user", cleanInput, nowMs))
-                        history.addLast(AssistantTurn("assistant", replyText, nowMsProvider(), actions = listOf(actionResult)))
-                        while (history.size > MAX_HISTORY_TURNS) {
-                            history.removeFirst()
-                        }
-                    }
-                    if (settings.assistantFeedbackLogging) {
-                        val ctxLine = if (nowPlaying.isPlaying) {
-                            "Currently playing: ${nowPlaying.title} (${nowPlaying.subtitle})."
-                        } else {
-                            "Current screen: ${nowPlaying.screen}."
-                        }
-                        onRecordFeedback?.invoke(
-                            cleanInput,
-                            replyText,
-                            listOf(RecordedToolCall(fastMatch.toolName, fastMatch.argumentsJson)),
-                            "local_fast",
-                            ctxLine
-                        )
-                    }
-                    val audioResult: Pair<ByteArray?, String> = if (synthesizeTts) {
-                        synthesizeReplyAudio(replyText)
-                    } else {
-                        null to "audio/mpeg"
-                    }
-                    return AssistantReply(
-                        transcript = cleanInput,
-                        reply = replyText,
-                        actions = listOf(actionResult),
-                        audioMp3 = audioResult.first,
-                        audioMimeType = audioResult.second
-                    )
-                }
-            }
-        }
 
         val activeToolNames: Set<String>? = if (useLocalLlm) {
             preliminaryShortlist ?: LocalToolShortlister.selectToolNames(cleanInput)
@@ -401,6 +408,7 @@ class AssistantHarness(
         var activeModel = effectiveChatModel
         var triedVisionFallback = false
         var triedCloudToLocalFailover = false
+        var triedLocalToCloudFailover = false
         var activeTools = tools
 
         for (round in 0 until maxRounds) {
@@ -474,6 +482,38 @@ class AssistantHarness(
                     )
                     result = localHandler.invoke(JsonArray(conversation), activeTools)
                 }
+            }
+            // Seamless local-to-cloud backup failover when Smart Hybrid Routing is enabled
+            else if (useLocalLlm && round == 0 && !triedLocalToCloudFailover && result.isFailure &&
+                settings.assistantSmartRouting && cloudReady
+            ) {
+                triedLocalToCloudFailover = true
+                useLocalLlm = false
+                activeTools = cachedToolsSchema
+                conversation[0] = buildJsonObject {
+                    put("role", "system")
+                    put(
+                        "content",
+                        buildSystemPrompt(
+                            nowMs = nowMs,
+                            nowPlaying = nowPlaying,
+                            useLocalLlm = false,
+                            activeToolNames = null
+                        )
+                    )
+                }
+                conversation[userMessageIdx] = OpenAiAssistantClient.buildUserMessage(
+                    rawPromptText,
+                    rawAttachedFrameUrls,
+                    detail = "low"
+                )
+                result = client.chatCompletion(
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    model = activeModel,
+                    messages = JsonArray(conversation),
+                    tools = activeTools
+                )
             }
             val choice = result.getOrElse { err ->
                 val prefix = if (useLocalLlm) "On-device LLM error" else "Sorry, I couldn't reach the assistant API"
@@ -556,25 +596,34 @@ class AssistantHarness(
             }
         }
 
+        val sourceTag = when {
+            triedCloudToLocalFailover -> "system1_failover_local"
+            triedLocalToCloudFailover -> "system1_failover_cloud"
+            routingDecision != null -> {
+                val pct = if (routingDecision.target == RoutingTarget.LOCAL_LFM) {
+                    (routingDecision.pLocal * 100f).toInt()
+                } else {
+                    ((1f - routingDecision.pLocal) * 100f).toInt()
+                }
+                val tgt = if (routingDecision.target == RoutingTarget.LOCAL_LFM) "local" else "cloud"
+                "system1_${tgt}($pct%)"
+            }
+            useLocalLlm -> "on_device_lfm2"
+            else -> "remote_api"
+        }
+        val routingReason = when {
+            triedCloudToLocalFailover -> "cloud_error_failover_local"
+            triedLocalToCloudFailover -> "local_error_failover_cloud"
+            routingDecision != null -> routingDecision.reason
+            useLocalLlm -> "explicit_local"
+            else -> if (settings.assistantSmartRouting) "smart_routing_bypassed" else "smart_routing_off"
+        }
+
         if (settings.assistantFeedbackLogging) {
             val ctxLine = if (nowPlaying.isPlaying) {
                 "Currently playing: ${nowPlaying.title} (${nowPlaying.subtitle})."
             } else {
                 "Current screen: ${nowPlaying.screen}."
-            }
-            val sourceTag = when {
-                triedCloudToLocalFailover -> "system1_failover_local"
-                routingDecision != null -> {
-                    val pct = if (routingDecision.target == RoutingTarget.LOCAL_LFM) {
-                        (routingDecision.pLocal * 100f).toInt()
-                    } else {
-                        ((1f - routingDecision.pLocal) * 100f).toInt()
-                    }
-                    val tgt = if (routingDecision.target == RoutingTarget.LOCAL_LFM) "local" else "cloud"
-                    "system1_${tgt}($pct%)"
-                }
-                useLocalLlm -> "on_device_lfm2"
-                else -> "remote_api"
             }
             onRecordFeedback?.invoke(
                 cleanInput,
@@ -596,7 +645,9 @@ class AssistantHarness(
             reply = replyText,
             actions = actions,
             audioMp3 = audioResult.first,
-            audioMimeType = audioResult.second
+            audioMimeType = audioResult.second,
+            routingSource = sourceTag,
+            routingReason = routingReason
         )
     }
 
@@ -779,6 +830,13 @@ class AssistantHarness(
 
             "list_reminders" -> {
                 val active = reminderStore.listActive(nowMsProvider())
+                val summary = if (active.isEmpty()) {
+                    "You have no active reminders"
+                } else {
+                    ("Reminders (${active.size}): " + active.take(3).joinToString("; ") {
+                        "${it.showTitle} (${formatLocalTime(it.startTimeMs)})"
+                    }).let { if (it.length > 155) it.take(154).trimEnd() + "…" else it }
+                }
                 buildJsonObject {
                     put("ok", true)
                     put("count", active.size)
@@ -796,7 +854,7 @@ class AssistantHarness(
                             })
                         }
                     })
-                }.toString() to null
+                }.toString() to summary
             }
 
             "cancel_reminder" -> {
@@ -1061,7 +1119,7 @@ class AssistantHarness(
                 } else {
                     handler.invoke(action, minutes, whenShowEnds).fold(
                         onSuccess = { msg ->
-                            buildJsonObject { put("ok", true); put("message", msg) }.toString() to if (action == "status") null else msg
+                            buildJsonObject { put("ok", true); put("message", msg) }.toString() to msg
                         },
                         onFailure = { err ->
                             buildJsonObject { put("ok", false); put("error", err.message ?: "Sleep timer failed") }.toString() to null
@@ -1220,6 +1278,24 @@ class AssistantHarness(
                 } else {
                     val sportsLimit = if (useLocalLlm) 5 else 12
                     val games = handler.invoke(league, team, liveOnly).take(sportsLimit)
+                    val summary = when {
+                        team.isNotBlank() && games.isEmpty() -> "No live or scheduled games found for $team"
+                        games.isNotEmpty() && (team.isNotBlank() || games.size <= 2) -> {
+                            games.take(2).joinToString("; ") { s ->
+                                val g = s.game
+                                val sc = if (g.awayTeam.isNotBlank() && g.homeTeam.isNotBlank()) {
+                                    "${g.awayTeam} ${g.awayScore} - ${g.homeTeam} ${g.homeScore}"
+                                } else {
+                                    g.shortName
+                                }
+                                val ch = s.matchedChannels.firstOrNull()?.second?.let { " on $it" }
+                                    ?: g.broadcasts.firstOrNull()?.let { " on $it" }
+                                    ?: ""
+                                "$sc (${g.statusDetail})$ch"
+                            }.let { if (it.length > 155) it.take(154).trimEnd() + "…" else it }
+                        }
+                        else -> null
+                    }
                     buildJsonObject {
                         put("ok", true)
                         put("count", games.size)
@@ -1254,7 +1330,7 @@ class AssistantHarness(
                                 })
                             }
                         })
-                    }.toString() to null
+                    }.toString() to summary
                 }
             }
 
@@ -1470,7 +1546,40 @@ class AssistantHarness(
                     }.toString() to null
                 } else {
                     handler.invoke(action, arg).fold(
-                        onSuccess = { obj -> obj.toString() to null },
+                        onSuccess = { obj ->
+                            val summary = when {
+                                obj.str("message").isNotBlank() -> obj.str("message")
+                                action == "wifi_status" -> {
+                                    val connected = obj["connected"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true
+                                    if (connected) {
+                                        "Wi-Fi connected to ${obj.str("ssid").ifBlank { "network" }} (${obj.int("rssiDbm") ?: 0} dBm)"
+                                    } else {
+                                        "Wi-Fi is disconnected"
+                                    }
+                                }
+                                action == "tailscale_status" -> {
+                                    val connected = obj["connected"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true
+                                    if (connected) {
+                                        "Tailscale connected (${obj.str("ip").ifBlank { "active" }})"
+                                    } else {
+                                        "Tailscale is disconnected"
+                                    }
+                                }
+                                action == "diagnostics" -> {
+                                    val base = obj.str("summary").ifBlank { "Diagnostics complete" }
+                                    val memAvail = obj.int("memAvailableMb")
+                                    val memTotal = obj.int("memTotalMb")
+                                    val full = if (memAvail != null && memTotal != null) {
+                                        "$base · RAM $memAvail/$memTotal MB"
+                                    } else {
+                                        base
+                                    }
+                                    if (full.length > 155) full.take(154).trimEnd() + "…" else full
+                                }
+                                else -> null
+                            }
+                            obj.toString() to summary
+                        },
                         onFailure = { err ->
                             buildJsonObject {
                                 put("ok", false)

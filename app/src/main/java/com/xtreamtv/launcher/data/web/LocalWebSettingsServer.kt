@@ -878,6 +878,8 @@ class LocalWebSettingsServer(
                             put("transcript", reply.transcript)
                             put("reply", reply.reply)
                             reply.error?.let { put("error", it) }
+                            if (reply.routingSource.isNotBlank()) put("routingSource", reply.routingSource)
+                            if (reply.routingReason.isNotBlank()) put("routingReason", reply.routingReason)
                             put("actions", buildJsonArray {
                                 reply.actions.forEach { a ->
                                     add(buildJsonObject {

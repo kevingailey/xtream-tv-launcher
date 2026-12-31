@@ -12,14 +12,17 @@ def code_cell(code: str) -> dict:
     return {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": lines}
 
 cells = [
-    md_cell("""# Xtream TV Launcher — System-1 Cognitive Router (`SRT1` INT8)
+    md_cell("""# Xtream TV Launcher — System-1 3-Tier Cognitive Router (`SRT1` INT8)
 
-Trains a tiny **~198 KB pure-Kotlin INT8 MLP** (`< 0.15 ms` inference on Fire TV Stick) that decides on every voice/harness request whether to run **locally** on `LFM2.5-VL-450M` (`LOCAL_LFM`, ~4 s, $0, offline) or escalate to your **OpenAI-compatible cloud API** (`CLOUD_API`, multi-step reasoning, deep synthesis, trivia).
+Trains a tiny **~198 KB pure-Kotlin INT8 MLP** (`< 0.15 ms` inference on Fire TV Stick) that decides on every voice/harness request across 3 tiers:
+- Class `0` = **`INSTANT_APP`**: direct app commands, tuning, toggles, status checks (`< 0.5 s`, 0 LLM tokens)
+- Class `1` = **`LOCAL_LFM`**: on-device `LFM2.5-VL-450M` tool calling & fuzzy queries (~4 s, $0, offline)
+- Class `2` = **`CLOUD_API`**: cloud OpenAI-compatible API (world knowledge, multi-step chains, deep synthesis)
 
 **What makes it model-aware:**
-- Optionally runs your actual fine-tuned `lfm2.5-vl-450m-grpo-hf` (or `kd-hf`) checkpoint on `datasets/distilled_train.jsonl` from Drive — queries 450M nails get labeled `LOCAL`, and misses get labeled `CLOUD`.
-- Blends in balanced System-1 TV commands + hard System-2 compound/reasoning/long-context queries.
-- Exports **`system1_router_int8.bin`** (`SRT1` format) ready to hot-load via `adb push` into `files/ai_llm/` **with zero APK rebuild**.
+- Optionally runs your actual fine-tuned `lfm2.5-vl-450m-grpo-hf` (or `kd-hf`) checkpoint on `datasets/distilled_train.jsonl` from Drive — queries 450M nails get labeled `LOCAL_LFM`, and misses get labeled `CLOUD_API`.
+- Blends in balanced `INSTANT_APP` commands, `LOCAL_LFM` tool calls, and hard `CLOUD_API` compound/reasoning/long-context queries.
+- Exports **`system1_router_int8.bin`** (`SRT1` format, `numClasses = 3`, backward-compatible with the Android app's 2/3-class parser) ready to hot-load via `adb push` into `files/ai_llm/` **with zero APK rebuild**.
 """),
     code_cell("""# Cell 1: Mount Drive & install lightweight deps
 from pathlib import Path
@@ -45,8 +48,9 @@ MODEL_CANDIDATES = [
 
 RUN_EMPIRICAL_450M_EVAL = True
 EMPIRICAL_EVAL_SAMPLES = 400
-SYNTHETIC_S1_SAMPLES = 2200
-SYNTHETIC_S2_SAMPLES = 2600
+SYNTHETIC_S0_SAMPLES = 1800  # INSTANT_APP
+SYNTHETIC_S1_SAMPLES = 1800  # LOCAL_LFM
+SYNTHETIC_S2_SAMPLES = 2200  # CLOUD_API
 EPOCHS = 14
 BATCH_SIZE = 128
 LR = 3e-3
@@ -58,7 +62,8 @@ EMB_DIM = 24
 FEAT_DIM = 8
 FEAT_OUT = 16
 HIDDEN_DIM = 32
-NUM_CLASSES = 2  # 0 = LOCAL_LFM, 1 = CLOUD_API
+NUM_CLASSES = 3  # 0 = INSTANT_APP, 1 = LOCAL_LFM, 2 = CLOUD_API
+CLASS_NAMES = ['INSTANT_APP', 'LOCAL_LFM', 'CLOUD_API']
 print('Output dir:', OUT_DIR)
 """),
     code_cell("""# Cell 3: Exact 1:1 feature extractor matching System1Router.kt
@@ -152,7 +157,7 @@ if RUN_EMPIRICAL_450M_EVAL and ckpt is not None and DATASET_PATH.exists():
         matched = (expected_tool in gen) if expected_tool else (len(gen.strip()) > 3)
         if matched:
             ok_count += 1
-        label = 0 if matched else 1  # 0 = LOCAL_LFM, 1 = CLOUD_API
+        label = 1 if matched else 2  # 1 = LOCAL_LFM, 2 = CLOUD_API
         feats = extract_context_features(
             user_msg,
             shortlisted_tool_count=rng.randint(8, 14),
@@ -167,22 +172,32 @@ if RUN_EMPIRICAL_450M_EVAL and ckpt is not None and DATASET_PATH.exists():
 else:
     print('Skipping empirical eval (checkpoint or dataset not found on Drive). Proceeding with rich synthetic dataset.')
 """),
-    code_cell("""# Cell 5: Balanced Synthetic System-1 (LOCAL) & Hard System-2 (CLOUD) Dataset
+    code_cell("""# Cell 5: Balanced 3-Class Synthetic Dataset (INSTANT_APP / LOCAL_LFM / CLOUD_API)
 rng = random.Random(2026)
 
+S0_TEMPLATES = [
+    "tune to {ch}", "switch to {ch}", "change the channel to {ch}", "put {ch} on",
+    "channel {num}", "channel up", "channel down", "next channel",
+    "go back to the previous channel", "previous channel",
+    "pause", "resume playback", "mute the tv", "volume up 2", "volume down 3",
+    "skip this commercial", "go live", "bookmark this moment", "next highlight",
+    "set a sleep timer for {n} minutes", "cancel the sleep timer", "sleep timer status",
+    "turn on subtitles", "turn off AI captions", "turn on native captions",
+    "make captions large", "set caption color to yellow", "move captions to top",
+    "switch audio to Spanish", "turn on night mode audio", "turn off smart audio",
+    "open {app}", "run my {routine} routine", "trigger the {hook} webhook",
+    "check wifi status", "tailscale status", "connect tailscale", "network diagnostics",
+    "show my reminders", "what is the {team} score", "pin the {team} score", "unpin scores",
+    "turn off the tv", "wake up the tv", "restart this show",
+]
 S1_TEMPLATES = [
-    "tune to {ch}", "switch to {ch}", "put on {ch}", "channel up", "channel down",
-    "go back to the previous channel", "what's the {team} score", "is the {team} game on",
-    "show me {league} scores", "stats for the {team} game", "pin the {team} score",
-    "remind me when {team} plays", "set a sleep timer for {n} minutes", "pause playback",
-    "rewind {n} seconds", "skip ahead {n} minutes", "skip this commercial",
-    "turn on subtitles", "turn off AI captions", "change caption size to large",
-    "search the guide for {show}", "what's on {ch} tonight", "open {app}",
-    "run my {routine} routine", "trigger the {hook} webhook", "what time is it",
-    "what's the scorebug say", "read the chyron", "who's winning right now",
-    "add {team} to my favorite teams", "restart this show", "what did they just say",
-    "catch me up on the game", "check network diagnostics", "show my reminders",
-    "turn on night mode audio", "switch audio to Spanish", "bookmark this moment",
+    "is the {team} game on tonight", "show me {league} scores", "stats for the {team} game",
+    "remind me when {team} plays next", "search the guide for {show}",
+    "what's on {ch} tonight", "what's the scorebug say", "read the chyron",
+    "who's winning right now", "add {team} to my favorite teams",
+    "what did they just say", "catch me up on the game", "what live games are on",
+    "find a good documentary on right now", "what channel was I just watching",
+    "what happened on screen a second ago", "jump back to where they mentioned {team}",
 ]
 S2_TEMPLATES = [
     "check when the {team} play next and then set a reminder and also trigger my {hook} webhook",
@@ -215,15 +230,28 @@ CONCEPTS = ["zone coverage", "salary cap apron", "offside trap", "filibuster", "
 def fill(t: str) -> str:
     return t.format(
         ch=rng.choice(CHS), team=rng.choice(TEAMS), league=rng.choice(LEAGUES),
-        n=rng.choice([10, 15, 20, 30, 45, 60]), show=rng.choice(SHOWS),
-        app=rng.choice(APPS), routine=rng.choice(ROUTINES), hook=rng.choice(HOOKS),
-        concept=rng.choice(CONCEPTS),
+        n=rng.choice([10, 15, 20, 30, 45, 60]), num=rng.choice([10, 102, 206, 208, 301]),
+        show=rng.choice(SHOWS), app=rng.choice(APPS), routine=rng.choice(ROUTINES),
+        hook=rng.choice(HOOKS), concept=rng.choice(CONCEPTS),
     )
 
 dataset = list(empirical_rows)
+for _ in range(SYNTHETIC_S0_SAMPLES):
+    q = fill(rng.choice(S0_TEMPLATES))
+    feats = extract_context_features(
+        q,
+        shortlisted_tool_count=rng.randint(4, 9),
+        is_visual=False,
+        is_multi_frame=False,
+        history_depth=rng.randint(0, 2),
+        has_long_transcript=False,
+        is_local_warm=rng.random() < 0.75,
+    )
+    dataset.append((q, feats, 0))
+
 for _ in range(SYNTHETIC_S1_SAMPLES):
     q = fill(rng.choice(S1_TEMPLATES))
-    is_vis = any(k in q for k in ["scorebug", "chyron"])
+    is_vis = any(k in q for k in ["scorebug", "chyron", "on screen"])
     feats = extract_context_features(
         q,
         shortlisted_tool_count=rng.randint(6, 12),
@@ -233,7 +261,7 @@ for _ in range(SYNTHETIC_S1_SAMPLES):
         has_long_transcript=False,
         is_local_warm=rng.random() < 0.75,
     )
-    dataset.append((q, feats, 0))
+    dataset.append((q, feats, 1))
 
 for _ in range(SYNTHETIC_S2_SAMPLES):
     q = fill(rng.choice(S2_TEMPLATES))
@@ -248,12 +276,13 @@ for _ in range(SYNTHETIC_S2_SAMPLES):
         has_long_transcript=is_lt,
         is_local_warm=rng.random() < 0.6,
     )
-    dataset.append((q, feats, 1))
+    dataset.append((q, feats, 2))
 
 rng.shuffle(dataset)
 split = int(0.85 * len(dataset))
 train_rows, val_rows = dataset[:split], dataset[split:]
-print(f"Total={len(dataset)} train={len(train_rows)} val={len(val_rows)} local_share={sum(1 for r in dataset if r[2]==0)/len(dataset):.2%}")
+counts = [sum(1 for r in dataset if r[2] == c) for c in range(NUM_CLASSES)]
+print(f"Total={len(dataset)} train={len(train_rows)} val={len(val_rows)} class_counts={dict(zip(CLASS_NAMES, counts))}")
 """),
     code_cell("""# Cell 6: Train TinySystem1Router PyTorch MLP
 import torch
@@ -303,14 +332,15 @@ for ep in range(1, EPOCHS + 1):
 net.eval()
 with torch.no_grad():
     probs_va = torch.softmax(net(Xt_va.to(dev), Xf_va.to(dev)), dim=-1).cpu().numpy()
-p_local = probs_va[:, 0]
-p_cloud = probs_va[:, 1]
+p_instant = probs_va[:, 0]
+p_local = probs_va[:, 1]
+p_cloud = probs_va[:, 2]
 y_true = y_va.numpy()
-preds = (p_local < DEFAULT_LOCAL_THRESHOLD).astype(int)
-print(f"Val Accuracy (@{DEFAULT_LOCAL_THRESHOLD:.2f}): {accuracy_score(y_true, preds):.4f}")
-print(f"Val F1 (cloud): {f1_score(y_true, preds):.4f}")
-print(f"Val ROC-AUC: {roc_auc_score(y_true, p_cloud):.4f}")
-print("Confusion Matrix [rows=true(LOCAL,CLOUD), cols=pred]:\\n", confusion_matrix(y_true, preds))
+preds = np.argmax(probs_va, axis=1)
+print(f"Val Accuracy (3-class argmax): {accuracy_score(y_true, preds):.4f}")
+print(f"Val Macro F1: {f1_score(y_true, preds, average='macro'):.4f}")
+print(f"Val Cloud ROC-AUC: {roc_auc_score((y_true == 2).astype(int), p_cloud):.4f}")
+print("Confusion Matrix [rows=true(INSTANT,LOCAL,CLOUD), cols=pred]:\\n", confusion_matrix(y_true, preds))
 """),
     code_cell("""# Cell 7: Quantize to UINT8 SRT1 binary, verify parity & print ADB push command
 import json, math, struct
@@ -364,7 +394,7 @@ bin_path.write_bytes(blob)
     'hiddenDim': HIDDEN_DIM,
     'numClasses': NUM_CLASSES,
     'localThreshold': DEFAULT_LOCAL_THRESHOLD,
-    'classes': ['LOCAL_LFM', 'CLOUD_API'],
+    'classes': CLASS_NAMES,
     'empiricalRows': len(empirical_rows),
     'bytes': len(blob),
 }, indent=2), encoding='utf-8')
@@ -399,18 +429,21 @@ def infer_srt1(text: str, feats: list[float]) -> float:
     h = [max(0.0, x) for x in mm(tv + fv, q_hd0, EMB_DIM + FEAT_OUT, HIDDEN_DIM, b_hd0)]
     lg = mm(h, q_hd2, HIDDEN_DIM, NUM_CLASSES, b_hd2)
     mx = max(lg)
-    e0, e1 = math.exp(lg[0] - mx), math.exp(lg[1] - mx)
-    return e0 / (e0 + e1)
+    exps = [math.exp(v - mx) for v in lg]
+    total = sum(exps)
+    return [v / total for v in exps]
 
 for test_q, tag in [
-    ("tune to ESPN", "LOCAL"),
-    ("what is the Broncos score", "LOCAL"),
-    ("compare the Broncos offense across five playoffs and then set a reminder and trigger my lights webhook", "CLOUD"),
-    ("summarize the main arguments from the last 20 minutes of this broadcast", "CLOUD"),
+    ("change the channel to ESPN", "INSTANT_APP"),
+    ("what is the Broncos score", "INSTANT_APP"),
+    ("search the guide for SportsCenter", "LOCAL_LFM"),
+    ("compare the Broncos offense across five playoffs and then set a reminder and trigger my lights webhook", "CLOUD_API"),
+    ("summarize the main arguments from the last 20 minutes of this broadcast", "CLOUD_API"),
 ]:
     fs = extract_context_features(test_q, is_local_warm=True)
-    p = infer_srt1(test_q, fs)
-    print(f"  expected={tag:5s} p_local={p:.4f} -> {'LOCAL' if p >= DEFAULT_LOCAL_THRESHOLD else 'CLOUD'} | {test_q}")
+    probs = infer_srt1(test_q, fs)
+    pred = CLASS_NAMES[int(np.argmax(probs))]
+    print(f"  expected={tag:11s} pred={pred:11s} probs={[round(x, 3) for x in probs]} | {test_q}")
 
 print("\\n=== Hot-load onto Fire TV Stick (no APK rebuild needed!) ===")
 print("adb -P 5038 push system1_router_int8.bin /data/local/tmp/system1_router_int8.bin")

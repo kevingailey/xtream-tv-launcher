@@ -356,6 +356,16 @@ class LocalContextBudgetTest {
                         game = LiveSportsGame("NFL", "g1", "KC @ DEN", "Chiefs at Broncos", "in", "Q4 2:14", "Broncos", "24", "Chiefs", "21", listOf("CBS")),
                         matchedChannels = listOf("1" to "CBS"),
                         suggestedApps = emptyList()
+                    ),
+                    SportsMatchSuggestion(
+                        game = LiveSportsGame("NFL", "g2", "DAL @ PHI", "Cowboys at Eagles", "in", "Q3 6:10", "Eagles", "17", "Cowboys", "14", listOf("FOX")),
+                        matchedChannels = listOf("2" to "FOX"),
+                        suggestedApps = emptyList()
+                    ),
+                    SportsMatchSuggestion(
+                        game = LiveSportsGame("NFL", "g3", "BUF @ MIA", "Bills at Dolphins", "in", "Q2 1:05", "Bills", "10", "Dolphins", "7", listOf("NBC")),
+                        matchedChannels = listOf("3" to "NBC"),
+                        suggestedApps = emptyList()
                     )
                 )
             },
@@ -377,7 +387,7 @@ class LocalContextBudgetTest {
                 Result.success(
                     ChatCompletionChoice(
                         content = null,
-                        toolCalls = listOf(ChatToolCall("tc1", "find_live_sports", """{"team":"Broncos"}""")),
+                        toolCalls = listOf(ChatToolCall("tc1", "find_live_sports", """{"league":"nfl"}""")),
                         rawMessage = buildJsonObject { put("role", "assistant"); put("content", "") }
                     )
                 )
@@ -385,7 +395,7 @@ class LocalContextBudgetTest {
             enableLocalFastPath = false
         )
 
-        val sReply = synthHarness.handleTextTurn("what's the Broncos score?", synthesizeTts = false)
+        val sReply = synthHarness.handleTextTurn("what NFL games are on?", synthesizeTts = false)
         assertEquals(1, toolLoopCalls)
         assertEquals(1, synthCalls)
         assertEquals(128, synthMaxTokens)
@@ -403,7 +413,25 @@ class LocalContextBudgetTest {
             hydrateChannels = { it },
             nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN") },
             onTuneChannel = {},
-            onFindLiveSports = { _, _, _ -> emptyList() },
+            onFindLiveSports = { _, _, _ ->
+                listOf(
+                    SportsMatchSuggestion(
+                        game = LiveSportsGame("NFL", "g1", "KC @ DEN", "Chiefs at Broncos", "in", "Q4 2:14", "Broncos", "24", "Chiefs", "21", listOf("CBS")),
+                        matchedChannels = listOf("1" to "CBS"),
+                        suggestedApps = emptyList()
+                    ),
+                    SportsMatchSuggestion(
+                        game = LiveSportsGame("NFL", "g2", "DAL @ PHI", "Cowboys at Eagles", "in", "Q3 6:10", "Eagles", "17", "Cowboys", "14", listOf("FOX")),
+                        matchedChannels = listOf("2" to "FOX"),
+                        suggestedApps = emptyList()
+                    ),
+                    SportsMatchSuggestion(
+                        game = LiveSportsGame("NFL", "g3", "BUF @ MIA", "Bills at Dolphins", "in", "Q2 1:05", "Bills", "10", "Dolphins", "7", listOf("NBC")),
+                        matchedChannels = listOf("3" to "NBC"),
+                        suggestedApps = emptyList()
+                    )
+                )
+            },
             onLocalSubagentCompletion = { _, _ -> Result.failure(IllegalStateException("busy")) },
             onLocalChatCompletion = { _, _ ->
                 fallbackLoopCalls++
@@ -411,7 +439,7 @@ class LocalContextBudgetTest {
                     Result.success(
                         ChatCompletionChoice(
                             content = null,
-                            toolCalls = listOf(ChatToolCall("tc1", "find_live_sports", """{"team":"Broncos"}""")),
+                            toolCalls = listOf(ChatToolCall("tc1", "find_live_sports", """{"league":"nfl"}""")),
                             rawMessage = buildJsonObject { put("role", "assistant"); put("content", "") }
                         )
                     )
@@ -421,7 +449,7 @@ class LocalContextBudgetTest {
             },
             enableLocalFastPath = false
         )
-        val fbReply = fallbackHarness.handleTextTurn("what's the Broncos score?", synthesizeTts = false)
+        val fbReply = fallbackHarness.handleTextTurn("what NFL games are on?", synthesizeTts = false)
         assertEquals(2, fallbackLoopCalls)
         assertEquals("No Broncos game live right now.", fbReply.reply)
     }

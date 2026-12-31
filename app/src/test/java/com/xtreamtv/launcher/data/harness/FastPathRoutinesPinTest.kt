@@ -36,7 +36,8 @@ class FastPathRoutinesPinTest {
     )
     private val apps = listOf(
         TvAppInfo("com.netflix.ninja", "Netflix", true),
-        TvAppInfo("com.disney.disneyplus", "Disney+", true)
+        TvAppInfo("com.disney.disneyplus", "Disney+", true),
+        TvAppInfo("com.espn.gtv", "ESPN", true)
     )
     private val routines = TvRoutineStore.defaultRoutines()
 
@@ -59,6 +60,118 @@ class FastPathRoutinesPinTest {
         assertNull(LocalVoiceIntentRouter.match("Switch to ESPN and then set a reminder", channels, apps, routines))
         assertNull(LocalVoiceIntentRouter.match("Tell me a joke about ESPN", channels, apps, routines))
         assertNull(LocalVoiceIntentRouter.match("Switch to Mars TV", channels, apps, routines))
+    }
+
+    @Test
+    fun `LocalVoiceIntentRouter matches expanded tier-0 commands and safe read-only queries`() {
+        val hooks = listOf(TvWebhook("game_lights", "Game Lights", "http://127.0.0.1/lights"))
+
+        // Expanded channel tuning
+        val ch1 = LocalVoiceIntentRouter.match("Change the channel to ESPN", channels, apps, routines, hooks)
+        assertEquals("change_channel", ch1?.toolName)
+        assertEquals("espn", json.parseToJsonElement(ch1!!.argumentsJson).jsonObject.getValue("query").jsonPrimitive.content)
+
+        assertEquals("change_channel", LocalVoiceIntentRouter.match("Switch the channel to CNN", channels, apps, routines, hooks)?.toolName)
+        assertEquals("change_channel", LocalVoiceIntentRouter.match("Put ESPN on", channels, apps, routines, hooks)?.toolName)
+        assertEquals("change_channel", LocalVoiceIntentRouter.match("Switch to ESPN", channels, apps, routines, hooks)?.toolName)
+        assertEquals("launch_app", LocalVoiceIntentRouter.match("Open ESPN", channels, apps, routines, hooks)?.toolName)
+        assertEquals("change_channel", LocalVoiceIntentRouter.match("Channel 206", channels, apps, routines, hooks)?.toolName)
+        assertEquals("playback_control", LocalVoiceIntentRouter.match("Channel up", channels, apps, routines, hooks)?.toolName)
+        assertEquals("playback_control", LocalVoiceIntentRouter.match("Channel down", channels, apps, routines, hooks)?.toolName)
+
+        // Native CC, caption styling, language
+        val natCc = LocalVoiceIntentRouter.match("Turn on native captions", channels, apps, routines, hooks)
+        assertEquals("player_settings", natCc?.toolName)
+        assertEquals(true, json.parseToJsonElement(natCc!!.argumentsJson).jsonObject.getValue("native_cc").jsonPrimitive.boolean)
+
+        val size = LocalVoiceIntentRouter.match("Make captions large", channels, apps, routines, hooks)
+        assertEquals("LARGE", json.parseToJsonElement(size!!.argumentsJson).jsonObject.getValue("caption_size").jsonPrimitive.content)
+
+        val color = LocalVoiceIntentRouter.match("Set caption color to yellow", channels, apps, routines, hooks)
+        assertEquals("YELLOW", json.parseToJsonElement(color!!.argumentsJson).jsonObject.getValue("caption_color").jsonPrimitive.content)
+
+        val pos = LocalVoiceIntentRouter.match("Move captions to top", channels, apps, routines, hooks)
+        assertEquals("TOP", json.parseToJsonElement(pos!!.argumentsJson).jsonObject.getValue("caption_position").jsonPrimitive.content)
+
+        val lang = LocalVoiceIntentRouter.match("Switch audio to Spanish", channels, apps, routines, hooks)
+        assertEquals("spanish", json.parseToJsonElement(lang!!.argumentsJson).jsonObject.getValue("audio_language").jsonPrimitive.content)
+
+        // Network / Tailscale / Reminders / Score / Pin / Highlights / Webhooks
+        val wifi = LocalVoiceIntentRouter.match("Check wifi status", channels, apps, routines, hooks)
+        assertEquals("device_network", wifi?.toolName)
+        assertEquals("wifi_status", json.parseToJsonElement(wifi!!.argumentsJson).jsonObject.getValue("action").jsonPrimitive.content)
+
+        val ts = LocalVoiceIntentRouter.match("Tailscale status", channels, apps, routines, hooks)
+        assertEquals("tailscale_status", json.parseToJsonElement(ts!!.argumentsJson).jsonObject.getValue("action").jsonPrimitive.content)
+
+        val tsOn = LocalVoiceIntentRouter.match("Connect Tailscale", channels, apps, routines, hooks)
+        assertEquals("tailscale_connect", json.parseToJsonElement(tsOn!!.argumentsJson).jsonObject.getValue("action").jsonPrimitive.content)
+
+        assertEquals("list_reminders", LocalVoiceIntentRouter.match("Show my reminders", channels, apps, routines, hooks)?.toolName)
+
+        val score = LocalVoiceIntentRouter.match("What is the Broncos score?", channels, apps, routines, hooks)
+        assertEquals("find_live_sports", score?.toolName)
+        assertEquals("broncos", json.parseToJsonElement(score!!.argumentsJson).jsonObject.getValue("team").jsonPrimitive.content)
+
+        val pin = LocalVoiceIntentRouter.match("Pin the Nuggets score", channels, apps, routines, hooks)
+        assertEquals("pin_game_score", pin?.toolName)
+        assertEquals("nuggets", json.parseToJsonElement(pin!!.argumentsJson).jsonObject.getValue("query").jsonPrimitive.content)
+
+        assertEquals("jump_to_moment", LocalVoiceIntentRouter.match("Next highlight", channels, apps, routines, hooks)?.toolName)
+
+        val hook = LocalVoiceIntentRouter.match("Trigger game lights webhook", channels, apps, routines, hooks)
+        assertEquals("call_webhook", hook?.toolName)
+        assertEquals("Game Lights", json.parseToJsonElement(hook!!.argumentsJson).jsonObject.getValue("name").jsonPrimitive.content)
+
+        // Still reject ambiguous questions
+        assertNull(LocalVoiceIntentRouter.match("What is the score?", channels, apps, routines, hooks))
+        assertNull(LocalVoiceIntentRouter.match("What live games are on?", channels, apps, routines, hooks))
+    }
+
+    @Test
+    fun `AssistantHarness runs expanded tier-0 commands with zero LLM calls`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/v1").toString().trimEnd('/')
+            var localCalls = 0
+            var tuned = ""
+            val game = LiveSportsGame("NFL", "g1", "DEN @ KC", "Broncos at Chiefs", "in", "Q4 2:14", "Chiefs", "21", "Broncos", "24", listOf("CBS"))
+            val harness = AssistantHarness(
+                client = OpenAiAssistantClient(),
+                reminderStore = ShowReminderStore(null),
+                settingsProvider = {
+                    LauncherSettings(
+                        assistantBaseUrl = base,
+                        assistantChatModel = "gpt-4o-mini",
+                        assistantTtsModel = "",
+                        assistantSmartRouting = true
+                    )
+                },
+                channelsProvider = { channels },
+                hydrateChannels = { it },
+                nowPlayingProvider = { RemoteNowPlaying() },
+                onTuneChannel = { tuned = it.name },
+                onFindLiveSports = { _, _, _ -> listOf(SportsMatchSuggestion(game, listOf("10" to "ESPN HD"), emptyList())) },
+                onLocalChatCompletion = { _, _ ->
+                    localCalls++
+                    error("Local LLM should not be called for Tier-0 commands")
+                },
+                enableLocalFastPath = true
+            )
+
+            val r1 = harness.handleTextTurn("Change the channel to ESPN", synthesizeTts = false)
+            assertEquals("ESPN HD", tuned)
+            assertEquals("Switched to ESPN HD.", r1.reply)
+
+            val r2 = harness.handleTextTurn("What is the Broncos score?", synthesizeTts = false)
+            assertTrue(r2.reply.contains("Broncos 24 - Chiefs 21"))
+
+            assertEquals(0, localCalls)
+            assertEquals(0, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test

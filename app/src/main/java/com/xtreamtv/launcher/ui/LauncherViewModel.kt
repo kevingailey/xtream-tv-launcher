@@ -3129,9 +3129,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             "mute" -> RemoteAction.VOLUME_MUTE
             "volume_up" -> RemoteAction.VOLUME_UP
             "volume_down" -> RemoteAction.VOLUME_DOWN
+            "channel_up" -> RemoteAction.CHANNEL_UP
+            "channel_down" -> RemoteAction.CHANNEL_DOWN
             else -> return Result.failure(IllegalArgumentException("Unsupported playback action '$action'"))
         }
-        val repeats = if (mapped in setOf(RemoteAction.VOLUME_UP, RemoteAction.VOLUME_DOWN, RemoteAction.REWIND, RemoteAction.FAST_FORWARD)) {
+        val repeats = if (mapped in setOf(RemoteAction.VOLUME_UP, RemoteAction.VOLUME_DOWN, RemoteAction.REWIND, RemoteAction.FAST_FORWARD, RemoteAction.CHANNEL_UP, RemoteAction.CHANNEL_DOWN)) {
             steps.coerceIn(1, 5)
         } else 1
         repeat(repeats) { handleRemoteCommand(RemoteCommand(mapped)) }

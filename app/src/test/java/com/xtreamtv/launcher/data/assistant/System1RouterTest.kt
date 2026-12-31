@@ -119,6 +119,101 @@ class System1RouterTest {
     }
 
     @Test
+    fun loads3ClassSrt1AndHandlesInstantLocalAndCloudTargets() {
+        fun buildSrt13Class(b0: Float, b1: Float, b2: Float): ByteArray {
+            val buckets = 16; val embDim = 2; val featDim = 8; val featOut = 2; val hidden = 2; val classes = 3
+            val buf = ByteBuffer.allocate(
+                4 + 7 * 4 + 4 + featDim * 4 * 2 +
+                    (5 + buckets * embDim) + (5 + featDim * featOut) +
+                    (5 + (embDim + featOut) * hidden) + (5 + hidden * classes) +
+                    (featOut + hidden + classes) * 4
+            ).order(ByteOrder.LITTLE_ENDIAN)
+            buf.put("SRT1".toByteArray(Charsets.US_ASCII))
+            buf.putInt(1); buf.putInt(buckets); buf.putInt(embDim); buf.putInt(featDim)
+            buf.putInt(featOut); buf.putInt(hidden); buf.putInt(classes)
+            buf.putFloat(0.72f)
+            repeat(featDim) { buf.putFloat(1f) }
+            repeat(featDim) { buf.putFloat(0f) }
+            listOf(buckets * embDim, featDim * featOut, (embDim + featOut) * hidden, hidden * classes).forEach { n ->
+                buf.putFloat(0.01f); buf.put(128.toByte()); buf.put(ByteArray(n) { 128.toByte() })
+            }
+            repeat(featOut) { buf.putFloat(0f) }
+            repeat(hidden) { buf.putFloat(0f) }
+            buf.putFloat(b0); buf.putFloat(b1); buf.putFloat(b2)
+            return buf.array()
+        }
+
+        val feat = System1Router.extractFeatures("fuzzy channel query", 8, false, false, 0, false, true)
+        assertTrue(System1Router.loadFromBytes(buildSrt13Class(5f, -3f, -3f)))
+        // Deterministic match short-circuits directly to INSTANT_APP
+        val dInstant = System1Router.decide("tune to ESPN", feat, localReady = true, cloudReady = true, hasInstantMatch = true)
+        assertEquals(RoutingTarget.INSTANT_APP, dInstant.target)
+        assertEquals(1.0f, dInstant.pInstant, 1e-5f)
+
+        // Without deterministic match, 3-class INSTANT_APP falls into LOCAL_LFM for tool resolution
+        val dFallbackLocal = System1Router.decide("fuzzy channel query", feat, localReady = true, cloudReady = true)
+        assertEquals(RoutingTarget.LOCAL_LFM, dFallbackLocal.target)
+        assertEquals("neural_instant_to_local", dFallbackLocal.reason)
+        assertTrue(dFallbackLocal.pInstant > 0.99f)
+
+        assertTrue(System1Router.loadFromBytes(buildSrt13Class(-3f, 5f, -3f)))
+        assertEquals(RoutingTarget.LOCAL_LFM, System1Router.decide("fuzzy channel query", feat, true, true).target)
+
+        assertTrue(System1Router.loadFromBytes(buildSrt13Class(-3f, -3f, 5f)))
+        assertEquals(RoutingTarget.CLOUD_API, System1Router.decide("fuzzy channel query", feat, true, true).target)
+    }
+
+    @Test
+    fun harnessFailsOverFromLocalLfmToCloudBackupOnLocalFailure() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/v1").toString().trimEnd('/')
+            var localCalls = 0
+            val feedbackSources = mutableListOf<String>()
+            val harness = AssistantHarness(
+                client = OpenAiAssistantClient(),
+                reminderStore = ShowReminderStore(null),
+                settingsProvider = {
+                    LauncherSettings(
+                        assistantBaseUrl = base,
+                        assistantApiKey = "sk-test",
+                        assistantChatModel = "deepseek-flash:coral",
+                        assistantTtsModel = "",
+                        assistantSmartRouting = true,
+                        assistantFeedbackLogging = true
+                    )
+                },
+                channelsProvider = { emptyList() },
+                hydrateChannels = { it },
+                nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN") },
+                onTuneChannel = {},
+                isLocalLlmReadyProvider = { true },
+                isLocalLlmWarmProvider = { true },
+                onLocalChatCompletion = { _, _ ->
+                    localCalls++
+                    Result.failure(RuntimeException("local timeout"))
+                },
+                onRecordFeedback = { _, _, _, src, _ -> feedbackSources.add(src) },
+                enableLocalFastPath = false
+            )
+
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"choices":[{"message":{"role":"assistant","content":"Cloud backup answer."}}]}""")
+            )
+            val reply = harness.handleTextTurn("what is the Broncos score", synthesizeTts = false)
+            assertEquals("Cloud backup answer.", reply.reply)
+            assertEquals(1, localCalls)
+            assertEquals(1, server.requestCount)
+            assertEquals("system1_failover_cloud", feedbackSources.last())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun bundledColabSystem1RouterModelLoadsFastAndRoutesAccurately() {
         System1Router.setModelDir(null)
         System1Router.clearLoadedModel()

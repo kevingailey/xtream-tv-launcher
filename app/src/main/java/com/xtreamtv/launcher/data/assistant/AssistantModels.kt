@@ -34,7 +34,9 @@ data class AssistantReply(
     val actions: List<AssistantActionResult> = emptyList(),
     val audioMp3: ByteArray? = null,
     val audioMimeType: String = "audio/mpeg",
-    val error: String? = null
+    val error: String? = null,
+    val routingSource: String = "",
+    val routingReason: String = ""
 )
 
 enum class AssistantPhase {
