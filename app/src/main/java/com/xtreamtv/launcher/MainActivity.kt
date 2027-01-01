@@ -215,6 +215,7 @@ class MainActivity : ComponentActivity() {
                             preferredSubtitleLanguage = uiState.preferredSubtitleLanguage,
                             trackPrefNonce = uiState.trackPrefNonce,
                             onPlaybackPositionTick = viewModel::updateActivePlaybackPosition,
+                            onSeekableChanged = viewModel::updateActivePlaybackSeekable,
                             onJumpToCrunchTimeAlert = viewModel::jumpToCrunchTimeAlert,
                             onDismissCrunchTimeAlert = viewModel::dismissCrunchTimeAlert,
                             onSwitchToSportsEntry = viewModel::switchToSportsEntry,

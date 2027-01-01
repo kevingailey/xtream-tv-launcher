@@ -168,9 +168,20 @@ class AiTvFeaturesTest {
             onPlayCuratorPick = { kind, id -> kind == "LIVE" && id == "101" },
             onSearchCaptions = { q ->
                 Triple(
-                    listOf(com.xtreamtv.launcher.data.captions.CaptionSearchHit(12_000L, 15_000L, "Matched $q", 10)),
+                    listOf(
+                        com.xtreamtv.launcher.data.captions.CaptionSearchHit(
+                            startMs = 12_000L,
+                            endMs = 15_000L,
+                            text = "Matched $q",
+                            score = 10,
+                            timestampMs = 1_700_000_000_000L,
+                            channelName = "ESPN",
+                            streamId = "101",
+                            seekable = false
+                        )
+                    ),
                     listOf(com.xtreamtv.launcher.data.captions.TimelineHighlight(25_000L, "Goal!", HighlightKind.SPORTS_PLAY)),
-                    1 to true
+                    1 to false
                 )
             },
             onJumpToCaptionPosition = { pos, _ ->
@@ -217,7 +228,14 @@ class AiTvFeaturesTest {
             ).execute().use { resp ->
                 assertEquals(200, resp.code)
                 val obj = json.parseToJsonElement(resp.body!!.string()).jsonObject
-                assertEquals(1, obj["hits"]!!.jsonArray.size)
+                assertEquals("false", obj["seekable"]!!.jsonPrimitive.content)
+                val hits = obj["hits"]!!.jsonArray
+                assertEquals(1, hits.size)
+                val hit = hits[0].jsonObject
+                assertEquals("false", hit["seekable"]!!.jsonPrimitive.content)
+                assertEquals("1700000000000", hit["timestampMs"]!!.jsonPrimitive.content)
+                assertEquals("ESPN", hit["channelName"]!!.jsonPrimitive.content)
+                assertEquals("101", hit["streamId"]!!.jsonPrimitive.content)
                 assertEquals(1, obj["highlights"]!!.jsonArray.size)
             }
 
@@ -229,6 +247,21 @@ class AiTvFeaturesTest {
             ).execute().use { resp ->
                 assertEquals(200, resp.code)
                 assertEquals(12_000L, jumpedTo)
+            }
+
+            // Abrupt TCP RST / closed socket mid-header must not kill the server
+            repeat(2) {
+                java.net.Socket("127.0.0.1", port).use { sock ->
+                    sock.setSoLinger(true, 0)
+                    sock.getOutputStream().write("GET /api/captions/search?q=rst HTTP/1.1\r\n".toByteArray())
+                    sock.getOutputStream().flush()
+                }
+            }
+            client.newCall(
+                Request.Builder().url("$base/api/captions/search?q=stillalive")
+                    .header("X-Xtream-Pin", "1234").get().build()
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
             }
         } finally {
             server.stop()

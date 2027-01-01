@@ -539,8 +539,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onSearchCaptions = { query ->
             val (hits, highlights) = searchActiveCaptions(query)
             val target = _uiState.value.fullscreenPlayback
-            val cueCount = target?.let { CaptionTimelineCache.cueCount(CaptionTimelineCache.mediaKeyFor(it)) } ?: 0
-            val seekable = target != null && (target !is FullscreenPlaybackTarget.Live || _uiState.value.settings.liveTimeshiftEnabled)
+            val timelineCues = target?.let { CaptionTimelineCache.cueCount(CaptionTimelineCache.mediaKeyFor(it)) } ?: 0
+            val transcriptCues = CaptionTranscriptBuffer.recentEntries(windowSec = 3_600).size
+            val cueCount = maxOf(timelineCues, transcriptCues)
+            val seekable = target != null && (target !is FullscreenPlaybackTarget.Live || activePlaybackSeekable)
             Triple(hits, highlights, cueCount to seekable)
         },
         onJumpToCaptionPosition = { posMs, label -> requestSeekTo(posMs, label) },
@@ -614,6 +616,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var assistantSpeakJob: Job? = null
     @Volatile
     private var activePlaybackPositionMs: Long = 0L
+    @Volatile
+    private var activePlaybackSeekable: Boolean = false
     @Volatile
     private var lastCommercialBreakState: Boolean = false
     @Volatile
@@ -2454,6 +2458,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun closeFullscreenPlayer() {
         sessionHistory.closeActiveChannelVisit()
         CaptionTranscriptBuffer.clearActiveSource()
+        activePlaybackSeekable = false
         _uiState.update {
             recomputeSportsHudState(
                 it.copy(
@@ -2752,6 +2757,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (positionMs >= 0L) {
             activePlaybackPositionMs = positionMs
         }
+    }
+
+    fun updateActivePlaybackSeekable(seekable: Boolean) {
+        activePlaybackSeekable = seekable
     }
 
     fun toggleBufferProfile() {
@@ -4243,23 +4252,74 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun searchActiveCaptions(query: String): Pair<List<CaptionSearchHit>, List<TimelineHighlight>> {
-        val target = _uiState.value.fullscreenPlayback ?: return emptyList<CaptionSearchHit>() to emptyList()
-        val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
-        val hits = if (query.isBlank()) {
-            CaptionTimelineCache.recentCues(mediaKey, limit = 12)
-                .reversed()
-                .map { CaptionSearchHit(it.startMs, it.endMs, it.text, 1) }
+        val activeTarget = _uiState.value.fullscreenPlayback
+        val isSeekableNow = activeTarget != null &&
+            (activeTarget !is FullscreenPlaybackTarget.Live || activePlaybackSeekable)
+        val activeStreamId = (activeTarget as? FullscreenPlaybackTarget.Live)?.channel?.streamId.orEmpty()
+
+        val timelineHits = if (activeTarget != null) {
+            val mediaKey = CaptionTimelineCache.mediaKeyFor(activeTarget)
+            val raw = if (query.isBlank()) {
+                CaptionTimelineCache.recentCues(mediaKey, limit = 12)
+                    .reversed()
+                    .map { CaptionSearchHit(it.startMs, it.endMs, it.text, 1, seekable = isSeekableNow) }
+            } else {
+                CaptionTimelineCache.searchCues(mediaKey, query, limit = 12)
+                    .map { it.copy(seekable = isSeekableNow) }
+            }
+            raw
         } else {
-            CaptionTimelineCache.searchCues(mediaKey, query, limit = 12)
+            emptyList()
         }
-        val highlights = HighlightTimelineCache.highlightsFor(mediaKey)
-        return hits to highlights
+
+        val highlights = if (activeTarget != null) {
+            HighlightTimelineCache.highlightsFor(CaptionTimelineCache.mediaKeyFor(activeTarget))
+        } else {
+            emptyList()
+        }
+
+        if (timelineHits.isNotEmpty()) {
+            return timelineHits to highlights
+        }
+
+        val allTranscriptHits = CaptionTranscriptBuffer.searchAcrossChannels(
+            query = query,
+            windowMinutes = 60,
+            limit = 12
+        )
+        val orderedHits = if (activeStreamId.isNotBlank() && query.isBlank()) {
+            val currentOnly = allTranscriptHits.filter { it.streamId == activeStreamId }
+            if (currentOnly.isNotEmpty()) currentOnly else allTranscriptHits
+        } else if (activeStreamId.isNotBlank()) {
+            allTranscriptHits.sortedWith(
+                compareByDescending<com.xtreamtv.launcher.data.captions.CrossChannelQuoteHit> { it.streamId == activeStreamId }
+                    .thenByDescending { it.score }
+                    .thenByDescending { it.timestampMs }
+            )
+        } else {
+            allTranscriptHits
+        }
+
+        val fallbackHits = orderedHits.map { hit ->
+            val canSeekHit = hit.streamId == activeStreamId && isSeekableNow && hit.mediaPosMs >= 0L
+            CaptionSearchHit(
+                startMs = hit.mediaPosMs,
+                endMs = if (hit.mediaPosMs >= 0L) hit.mediaPosMs + 3_000L else -1L,
+                text = hit.text,
+                score = hit.score,
+                timestampMs = hit.timestampMs,
+                channelName = hit.channelName,
+                streamId = hit.streamId,
+                seekable = canSeekHit
+            )
+        }
+        return fallbackHits to highlights
     }
 
     fun requestSeekTo(positionMs: Long, label: String? = null): Boolean {
         val state = _uiState.value
         val target = state.fullscreenPlayback ?: return false
-        if (target is FullscreenPlaybackTarget.Live && !state.settings.liveTimeshiftEnabled) return false
+        if (target is FullscreenPlaybackTarget.Live && !activePlaybackSeekable) return false
         _uiState.update {
             it.copy(
                 pendingSeekPositionMs = positionMs.coerceAtLeast(0L),

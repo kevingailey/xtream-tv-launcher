@@ -188,6 +188,7 @@ fun FullscreenPlayerOverlay(
     preferredSubtitleLanguage: String = "",
     trackPrefNonce: Int = 0,
     onPlaybackPositionTick: (Long) -> Unit = {},
+    onSeekableChanged: (Boolean) -> Unit = {},
     onJumpToCrunchTimeAlert: (CrunchTimeAlert) -> Unit = {},
     onDismissCrunchTimeAlert: (String) -> Unit = {},
     onSwitchToSportsEntry: (LiveSportsChannelEntry) -> Unit = {},
@@ -263,6 +264,12 @@ fun FullscreenPlayerOverlay(
     var liveTimeshiftActive by remember(target) { mutableStateOf(false) }
     val timeshiftBufferedMs by timeshiftServer.bufferedDurationMs.collectAsState()
     val isSeekableStream = target !is FullscreenPlaybackTarget.Live || liveTimeshiftActive
+    LaunchedEffect(isSeekableStream) {
+        onSeekableChanged(isSeekableStream)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSeekableChanged(false) }
+    }
     val atomicPlaybackPosMs = remember { AtomicLong(0L) }
     var replayingCachedCc by remember(target) { mutableStateOf(false) }
     var cachedCaptionLines by remember(target) { mutableStateOf<List<String>>(emptyList()) }

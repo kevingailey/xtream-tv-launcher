@@ -3308,38 +3308,104 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     const s = Math.max(0, Math.floor((ms || 0) / 1000));
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
   }
-  el("btnCaptionSearch").addEventListener("click", async () => {
+  function fmtAgo(tsMs) {
+    const sec = Math.max(0, Math.floor((Date.now() - Number(tsMs || 0)) / 1000));
+    if (sec < 10) return "Just now";
+    if (sec < 60) return sec + "s ago";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return min + "m ago";
+    const hr = Math.floor(min / 60);
+    return hr + "h ago";
+  }
+  async function jumpToCaptionPos(positionMs, label) {
+    try {
+      const res = await fetch("/api/captions/jump", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ positionMs, label })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      showToast("Jumped to " + fmtMs(positionMs), "ok");
+    } catch (err) {
+      showToast(err.message || "Unable to jump", "err");
+    }
+  }
+  async function runCaptionSearch() {
+    const btn = el("btnCaptionSearch");
     const q = el("captionSearchInput").value.trim();
     const box = el("captionSearchResults");
+    if (btn) btn.disabled = true;
     box.innerHTML = '<div class="field-hint">Searching…</div>';
     try {
       const res = await fetch("/api/captions/search?q=" + encodeURIComponent(q));
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
       box.innerHTML = "";
-      (data.highlights || []).slice(-6).reverse().forEach(hl => {
+      const hits = data.hits || [];
+      const highlights = data.highlights || [];
+      if (hits.length > 0 && !data.seekable) {
+        const note = document.createElement("div");
+        note.className = "field-hint";
+        note.textContent = "Recent live quotes (enable Live Timeshift in Playback settings to jump back)";
+        box.appendChild(note);
+      }
+      function makeQuoteBtn(label) {
         const b = document.createElement("button");
-        b.type = "button"; b.className = "btn btn-sm btn-block"; b.style.justifyContent = "flex-start";
-        b.textContent = fmtMs(hl.timestampMs) + " · " + hl.label;
-        b.addEventListener("click", () => fetch("/api/captions/jump", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ positionMs: hl.timestampMs, label: hl.label })
-        }));
+        b.type = "button";
+        b.className = "btn btn-sm btn-block";
+        b.style.justifyContent = "flex-start";
+        b.style.textAlign = "left";
+        b.style.whiteSpace = "normal";
+        b.style.height = "auto";
+        b.style.padding = "8px 12px";
+        b.style.lineHeight = "1.35";
+        b.textContent = label;
+        return b;
+      }
+      highlights.slice(-6).reverse().forEach(hl => {
+        const b = makeQuoteBtn(fmtMs(hl.timestampMs) + " · " + hl.label);
+        b.addEventListener("click", () => jumpToCaptionPos(hl.timestampMs, hl.label));
         box.appendChild(b);
       });
-      (data.hits || []).slice(0, 8).forEach(h => {
-        const b = document.createElement("button");
-        b.type = "button"; b.className = "btn btn-sm btn-block"; b.style.justifyContent = "flex-start";
-        b.textContent = fmtMs(h.startMs) + " · " + h.text;
-        b.addEventListener("click", () => fetch("/api/captions/jump", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ positionMs: h.startMs, label: h.text })
-        }));
-        box.appendChild(b);
+      const liveTitle = ((lastNowPlaying && lastNowPlaying.title) || "").trim().toLowerCase();
+      hits.slice(0, 8).forEach(h => {
+        const isSeekableHit = h.seekable !== false && h.startMs >= 0;
+        if (isSeekableHit) {
+          const b = makeQuoteBtn(fmtMs(h.startMs) + " · " + h.text);
+          b.addEventListener("click", () => jumpToCaptionPos(h.startMs, h.text));
+          box.appendChild(b);
+        } else {
+          const prefixParts = [h.timestampMs ? fmtAgo(h.timestampMs) : "Live"];
+          if (h.channelName) prefixParts.push(h.channelName);
+          const b = makeQuoteBtn(prefixParts.join(" · ") + " · " + h.text);
+          b.addEventListener("click", () => {
+            const hitCh = (h.channelName || "").trim().toLowerCase();
+            const isLiveChannelId = Boolean(h.streamId && !h.streamId.startsWith("movie_") && !h.streamId.startsWith("episode_"));
+            const isDifferentChannel = isLiveChannelId && (!lastNowPlaying.isLive || (hitCh && hitCh !== liveTitle));
+            if (isDifferentChannel) {
+              tuneChannel(h.streamId, "live", h.channelName || "channel");
+            } else {
+              showToast("Live stream isn't seekable — enable Live Timeshift in Playback to rewind", "err");
+            }
+          });
+          box.appendChild(b);
+        }
       });
-      if (!box.children.length) box.innerHTML = '<div class="field-hint">No matching moments found.</div>';
+      if (!box.children.length) {
+        box.innerHTML = '<div class="field-hint">' + (q ? 'No matching quotes found.' : 'No recent quotes captured yet. Keep AI Captions listening and try again.') + '</div>';
+      }
     } catch (err) {
       box.innerHTML = '<div class="status-msg err">' + esc(err.message) + '</div>';
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  el("btnCaptionSearch").addEventListener("click", runCaptionSearch);
+  el("captionSearchInput").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      runCaptionSearch();
     }
   });
 

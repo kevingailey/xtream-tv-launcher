@@ -16,7 +16,11 @@ data class CaptionSearchHit(
     val startMs: Long,
     val endMs: Long,
     val text: String,
-    val score: Int
+    val score: Int,
+    val timestampMs: Long = 0L,
+    val channelName: String = "",
+    val streamId: String = "",
+    val seekable: Boolean = true
 )
 
 /**

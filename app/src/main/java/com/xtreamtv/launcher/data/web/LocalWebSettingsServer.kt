@@ -358,7 +358,14 @@ class LocalWebSettingsServer(
                         concurrencyGate.withPermit {
                             handleClient(client)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: IOException) {
+                        // Client closed or reset the socket (common on mobile Safari)
+                    } catch (_: Exception) {
+                        // Keep the server process alive on malformed/aborted connections
                     } finally {
+                        runCatching { client.close() }
                         pendingGate.release()
                     }
                 }
@@ -1205,6 +1212,10 @@ class LocalWebSettingsServer(
                                         put("endMs", h.endMs)
                                         put("text", h.text)
                                         put("score", h.score)
+                                        put("seekable", h.seekable)
+                                        if (h.timestampMs > 0L) put("timestampMs", h.timestampMs)
+                                        if (h.channelName.isNotBlank()) put("channelName", h.channelName)
+                                        if (h.streamId.isNotBlank()) put("streamId", h.streamId)
                                     })
                                 }
                             })
