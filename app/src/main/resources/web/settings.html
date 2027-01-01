@@ -578,16 +578,121 @@
     border-radius: 7px;
     background: transparent;
     color: var(--text-secondary);
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
-    padding: 0 6px;
+    padding: 0 4px;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     transition: background-color 140ms ease, color 140ms ease;
   }
   .seg-btn[aria-pressed="true"] {
     background: var(--surface-raised);
     color: var(--text-primary);
   }
+  .speed-dial-strip {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 2px 2px 8px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .speed-dial-strip::-webkit-scrollbar { display: none; }
+  .speed-dial-pill {
+    flex: 0 0 auto;
+    min-height: 44px;
+    min-width: 72px;
+    max-width: 132px;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .speed-dial-pill:active { background: var(--surface-raised); transform: scale(0.97); }
+  .speed-dial-logo {
+    width: 24px; height: 24px;
+    border-radius: 6px;
+    background: var(--surface-raised);
+    object-fit: contain;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px; font-weight: 700; color: var(--text-secondary);
+    overflow: hidden;
+  }
+  .speed-dial-logo img { width: 100%; height: 100%; object-fit: contain; }
+  .sports-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sports-card.is-live { border-color: rgba(239,68,68,0.45); }
+  .sports-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: var(--text-secondary);
+  }
+  .sports-badge-live {
+    color: #FCA5A5; background: rgba(239,68,68,0.18);
+    padding: 2px 7px; border-radius: var(--radius-pill);
+  }
+  .sports-score-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 15px; font-weight: 600;
+  }
+  .sports-score-val { font-variant-numeric: tabular-nums; font-size: 17px; font-weight: 800; color: var(--text-primary); }
+  .transcript-list {
+    display: flex; flex-direction: column; gap: 6px;
+    max-height: min(56dvh, 460px);
+    overflow-y: auto;
+  }
+  .transcript-row {
+    width: 100%; text-align: left;
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 9px 11px;
+    color: var(--text-primary);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .transcript-row:active { border-color: var(--accent); }
+  .transcript-row.is-partial { border-style: dashed; opacity: 0.85; font-style: italic; }
+  .transcript-meta { font-size: 11px; color: var(--text-secondary); display: flex; justify-content: space-between; gap: 8px; }
+  .keypad-display {
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    min-height: 56px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 28px; font-weight: 800; letter-spacing: 0.12em;
+    font-variant-numeric: tabular-nums;
+  }
+  .keypad-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+  }
+  .keypad-btn {
+    min-height: 56px;
+    border-radius: var(--radius-md);
+    background: var(--surface-raised);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    font-size: 22px; font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .keypad-btn:active { transform: scale(0.95); background: var(--border-strong); }
+  .keypad-btn.is-action { font-size: 14px; font-weight: 700; }
 
   /* =========================================================
      REMOTE VIEW — Fits one viewport cleanly on modern iPhones
@@ -1494,13 +1599,18 @@
 
       <div class="segmented" role="group" aria-label="Watch sections" style="margin-bottom:12px">
         <button type="button" class="seg-btn" data-watch-seg="live" aria-pressed="true">Live</button>
-        <button type="button" class="seg-btn" data-watch-seg="favorites" aria-pressed="false">Favorites</button>
+        <button type="button" class="seg-btn" data-watch-seg="favorites" aria-pressed="false">Favs</button>
+        <button type="button" class="seg-btn" data-watch-seg="sports" aria-pressed="false">Sports</button>
         <button type="button" class="seg-btn" data-watch-seg="apps" aria-pressed="false">Apps</button>
         <button type="button" class="seg-btn" data-watch-seg="discover" aria-pressed="false">Discover</button>
       </div>
 
       <!-- Live & Favorites Channels Pane -->
       <div id="watch-pane-channels">
+        <div id="watchSpeedDialWrap" hidden style="margin-bottom:6px">
+          <div class="field-hint" style="margin:0 2px 4px">Speed-Dial</div>
+          <div class="speed-dial-strip" id="watchSpeedDialStrip"></div>
+        </div>
         <div class="search-bar-row" id="watchLiveFilters">
           <label for="chCategorySelect" class="visually-hidden">Category</label>
           <select id="chCategorySelect" style="flex:1">
@@ -1511,6 +1621,29 @@
         <div class="field-hint" id="chCountText" style="margin:0 2px 8px">Loading channels…</div>
         <div class="group-card" id="chList"></div>
         <button type="button" class="btn btn-block" id="btnChLoadMore" hidden>Show More Channels</button>
+      </div>
+
+      <!-- Live Sports Board Pane -->
+      <div id="watch-pane-sports" hidden>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+          <span class="field-hint" id="sportsBoardMeta" style="margin:0">Live ESPN scoreboard</span>
+          <button type="button" class="btn btn-sm" id="btnSportsRefresh">Refresh</button>
+        </div>
+        <div class="speed-dial-strip" id="sportsLeagueFilter" role="group" aria-label="Leagues" style="margin-bottom:8px">
+          <button type="button" class="pill active" data-sports-league="all">All</button>
+          <button type="button" class="pill" data-sports-league="live">Live Only</button>
+          <button type="button" class="pill" data-sports-league="NFL">NFL</button>
+          <button type="button" class="pill" data-sports-league="NBA">NBA</button>
+          <button type="button" class="pill" data-sports-league="MLB">MLB</button>
+          <button type="button" class="pill" data-sports-league="NHL">NHL</button>
+          <button type="button" class="pill" data-sports-league="NCAAF">NCAAF</button>
+          <button type="button" class="pill" data-sports-league="NCAAB">NCAAB</button>
+          <button type="button" class="pill" data-sports-league="UFC">UFC</button>
+          <button type="button" class="pill" data-sports-league="MLS">MLS</button>
+        </div>
+        <div id="sportsBoardList" style="display:flex;flex-direction:column;gap:8px">
+          <div class="group-card group-pad field-hint">Loading sports…</div>
+        </div>
       </div>
 
       <!-- Apps, Routines & Shortcuts Pane -->
@@ -1559,6 +1692,14 @@
             <div class="field-hint" style="margin:2px 0 0">AirPlay, DLNA, direct URL, phone upload, or app handoff</div>
           </div>
           <button type="button" class="btn btn-primary btn-sm" id="btnWatchOpenCast">Cast</button>
+        </div>
+
+        <div class="group-card group-pad" style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px">
+          <div style="min-width:0">
+            <div style="font-size:15px;font-weight:600">Live Transcript</div>
+            <div class="field-hint" style="margin:2px 0 0">Read AI captions silently from your phone</div>
+          </div>
+          <button type="button" class="btn btn-sm" id="btnWatchOpenTranscript">Open</button>
         </div>
 
         <div class="group-label">What to Watch</div>
@@ -2339,9 +2480,36 @@
   <div class="sheet-body">
     <div class="btn-row">
       <button type="button" class="btn btn-primary" id="btnOpenCastSheet">Cast to TV</button>
+      <button type="button" class="btn" id="btnInstantReplay">↺ -15s + CC</button>
+      <button type="button" class="btn" id="btnOpenTranscriptSheet">Transcript</button>
+      <button type="button" class="btn" id="btnOpenKeypad">123 Keypad</button>
+    </div>
+    <div class="btn-row">
       <button type="button" class="btn" data-remote-action="restart_show">Restart Show</button>
       <button type="button" class="btn" data-remote-action="skip_commercial">Skip Ad</button>
       <button type="button" class="btn" data-remote-action="toggle_cc" id="btnRemoteCc">Native CC</button>
+    </div>
+
+    <div>
+      <div class="recap-section-label">2-Game Flip (Commercial Bounce)</div>
+      <div class="group-card group-pad" style="margin:0;display:flex;flex-direction:column;gap:8px">
+        <div class="field-hint" id="bounceStatusText" style="margin:0">Pair two live channels to flip during ads.</div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm" id="btnBounceSetA">Set A (Now)</button>
+          <button type="button" class="btn btn-sm" id="btnBounceSetB">Set B (Now)</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnBounceFlip">⇄ Flip</button>
+          <button type="button" class="btn btn-sm" id="btnBounceClear">Clear</button>
+        </div>
+        <label class="switch-row" style="padding:4px 0 0;min-height:36px;border-top:1px solid var(--border)">
+          <span class="switch-copy"><span class="switch-title" style="font-size:13px">Auto-flip on ad break</span></span>
+          <input type="checkbox" switch id="chkBounceAutoFlip">
+        </label>
+      </div>
+    </div>
+
+    <div id="moreSpeedDialWrap" hidden>
+      <div class="recap-section-label">Speed-Dial Channels</div>
+      <div class="speed-dial-strip" id="moreSpeedDialStrip"></div>
     </div>
     <div class="btn-row">
       <button type="button" class="btn" data-remote-action="tv_wake">Wake TV</button>
@@ -2375,6 +2543,56 @@
         <img id="tvScreenImg" alt="Live TV screenshot">
         <span class="field-hint" id="tvScreenMsg" style="margin:0">Tap Refresh to capture the TV screen.</span>
       </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- Live Transcript Reader Sheet -->
+<dialog class="sheet" id="sheetTranscript" closedby="any" aria-labelledby="sheetTranscriptTitle">
+  <div class="sheet-head">
+    <div style="min-width:0;flex:1">
+      <div class="recap-section-label" id="transcriptStatusBadge" style="margin:0;color:var(--accent)">AI CC LIVE</div>
+      <h2 id="sheetTranscriptTitle">Live Transcript</h2>
+    </div>
+    <button type="button" class="sheet-close" data-close-dialog="sheetTranscript" aria-label="Close">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
+    <div class="input-with-btn">
+      <input type="search" id="transcriptFilterInput" placeholder="Filter transcript…" aria-label="Filter transcript">
+      <label class="opt-toggle" style="flex-shrink:0"><input type="checkbox" id="chkTranscriptAutoScroll" checked> Follow</label>
+    </div>
+    <div class="transcript-list" id="transcriptList">
+      <div class="field-hint" style="text-align:center;padding:18px 8px">Waiting for AI captions…</div>
+    </div>
+  </div>
+</dialog>
+
+<!-- Numeric Channel Keypad Sheet -->
+<dialog class="sheet" id="sheetKeypad" closedby="any" aria-labelledby="sheetKeypadTitle">
+  <div class="sheet-head">
+    <h2 id="sheetKeypadTitle">Channel Number</h2>
+    <button type="button" class="sheet-close" data-close-dialog="sheetKeypad" aria-label="Close">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
+    <div class="keypad-display" id="keypadDisplay" aria-live="polite">—</div>
+    <div class="field-hint" id="keypadStatusMsg" style="margin:0;text-align:center">Type a channel number and tap Tune.</div>
+    <div class="keypad-grid" role="group" aria-label="Channel keypad">
+      <button type="button" class="keypad-btn" data-kp="1">1</button>
+      <button type="button" class="keypad-btn" data-kp="2">2</button>
+      <button type="button" class="keypad-btn" data-kp="3">3</button>
+      <button type="button" class="keypad-btn" data-kp="4">4</button>
+      <button type="button" class="keypad-btn" data-kp="5">5</button>
+      <button type="button" class="keypad-btn" data-kp="6">6</button>
+      <button type="button" class="keypad-btn" data-kp="7">7</button>
+      <button type="button" class="keypad-btn" data-kp="8">8</button>
+      <button type="button" class="keypad-btn" data-kp="9">9</button>
+      <button type="button" class="keypad-btn is-action" id="kpClear">Clear</button>
+      <button type="button" class="keypad-btn" data-kp="0">0</button>
+      <button type="button" class="keypad-btn is-action btn-primary" id="kpTune" style="background:var(--accent);color:var(--on-accent);border-color:transparent">Tune</button>
     </div>
   </div>
 </dialog>
@@ -3278,7 +3496,11 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   });
 
   // Remote sheets
-  el("btnOpenMore").addEventListener("click", () => el("sheetMore").showModal());
+  el("btnOpenMore").addEventListener("click", () => {
+    el("sheetMore").showModal();
+    if (typeof refreshBounceStatus === "function") refreshBounceStatus();
+    if (typeof refreshSpeedDial === "function") refreshSpeedDial();
+  });
   el("btnOpenKeyboard").addEventListener("click", () => {
     el("sheetKeyboard").showModal();
     setTimeout(() => el("remoteTextInput").focus(), 50);
@@ -3433,9 +3655,11 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     const isCh = seg === "live" || seg === "favorites";
     el("watch-pane-channels").hidden = !isCh;
     el("watchLiveFilters").hidden = seg !== "live";
+    if (el("watch-pane-sports")) el("watch-pane-sports").hidden = seg !== "sports";
     el("watch-pane-apps").hidden = seg !== "apps";
     el("watch-pane-discover").hidden = seg !== "discover";
-    if (isCh) loadChannels();
+    if (isCh) { loadChannels(); if (typeof refreshSpeedDial === "function") refreshSpeedDial(); }
+    else if (seg === "sports") { if (typeof loadSportsBoard === "function") loadSportsBoard(); }
     else if (seg === "apps") { refreshHarnessPanel(); refreshRoutines(); }
     else if (seg === "discover") refreshReminders();
   }
@@ -5409,6 +5633,337 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     const inp = el("castShortcutEndpoint");
     if (inp) { inp.focus(); inp.select(); }
     showToast("Select and copy endpoint");
+  });
+
+  // #1 Instant Replay + Auto-Subtitles
+  el("btnInstantReplay")?.addEventListener("click", async () => {
+    try {
+      const resp = await fetch("/api/remote/instant-replay", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seconds: 15, captionSeconds: 20 })
+      });
+      const d = await resp.json().catch(() => ({}));
+      showToast(d.message || (resp.ok ? "Rewound 15s + captions on" : "Nothing playing"));
+      if (d.nowPlaying) renderNowPlaying(d.nowPlaying);
+    } catch (_) {
+      showToast("Instant replay failed");
+    }
+  });
+
+  // #2 Live Sports Board (Watch -> Sports)
+  let sportsLeagueFilter = "all";
+  let sportsCache = [];
+  async function loadSportsBoard() {
+    const box = el("sportsBoardList");
+    const meta = el("sportsBoardMeta");
+    if (!box) return;
+    const params = new URLSearchParams();
+    if (sportsLeagueFilter === "live") params.set("liveOnly", "1");
+    else if (sportsLeagueFilter !== "all") params.set("league", sportsLeagueFilter);
+    try {
+      const resp = await fetch("/api/harness/sports?" + params.toString());
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const d = await resp.json();
+      sportsCache = Array.isArray(d.games) ? d.games : [];
+      if (meta) meta.textContent = sportsCache.length + " game" + (sportsCache.length === 1 ? "" : "s") + " · tap to tune";
+      renderSportsBoard();
+    } catch (_) {
+      if (meta) meta.textContent = "Could not load sports";
+    }
+  }
+  function renderSportsBoard() {
+    const box = el("sportsBoardList");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!sportsCache.length) {
+      box.innerHTML = '<div class="group-card group-pad field-hint" style="text-align:center">No games matching this filter right now.</div>';
+      return;
+    }
+    sportsCache.forEach(g => {
+      const isLive = String(g.state || "").toLowerCase() === "in";
+      const card = document.createElement("div");
+      card.className = "sports-card" + (isLive ? " is-live" : "");
+      const head = document.createElement("div");
+      head.className = "sports-head";
+      head.innerHTML = '<span>' + esc(g.league || "") + (g.broadcasts && g.broadcasts.length ? " · " + esc(g.broadcasts.slice(0, 2).join(", ")) : "") + '</span>' +
+        '<span class="' + (isLive ? "sports-badge-live" : "") + '">' + esc(g.status || (isLive ? "LIVE" : "")) + '</span>';
+      card.appendChild(head);
+
+      const awayRow = document.createElement("div");
+      awayRow.className = "sports-score-row";
+      awayRow.innerHTML = '<span>' + esc(g.awayTeam || "Away") + '</span><span class="sports-score-val">' + esc(g.awayScore ?? "") + '</span>';
+      const homeRow = document.createElement("div");
+      homeRow.className = "sports-score-row";
+      homeRow.innerHTML = '<span>' + esc(g.homeTeam || "Home") + '</span><span class="sports-score-val">' + esc(g.homeScore ?? "") + '</span>';
+      card.appendChild(awayRow);
+      card.appendChild(homeRow);
+
+      const actions = document.createElement("div");
+      actions.className = "btn-row";
+      const chans = Array.isArray(g.matchedChannels) ? g.matchedChannels : [];
+      if (chans.length) {
+        const ch = chans[0];
+        const tuneBtn = document.createElement("button");
+        tuneBtn.type = "button"; tuneBtn.className = "btn btn-primary btn-sm";
+        tuneBtn.textContent = "Tune " + ch.name;
+        tuneBtn.addEventListener("click", async () => {
+          await fetch("/api/channels/tune", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ streamId: ch.streamId })
+          });
+          showToast("Tuned " + ch.name);
+          pollRemoteStatus();
+        });
+        actions.appendChild(tuneBtn);
+      }
+      const pinBtn = document.createElement("button");
+      pinBtn.type = "button"; pinBtn.className = "btn btn-sm";
+      pinBtn.textContent = "Pin Score";
+      pinBtn.addEventListener("click", async () => {
+        const r = await fetch("/api/harness/sports/pin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: g.shortName || g.name || g.homeTeam, action: "pin" })
+        });
+        const d = await r.json().catch(() => ({}));
+        showToast(d.message || "Pinned score");
+      });
+      actions.appendChild(pinBtn);
+      card.appendChild(actions);
+      box.appendChild(card);
+    });
+  }
+  document.querySelectorAll("[data-sports-league]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      sportsLeagueFilter = btn.dataset.sportsLeague || "all";
+      document.querySelectorAll("[data-sports-league]").forEach(b => b.classList.toggle("active", b === btn));
+      loadSportsBoard();
+    });
+  });
+  el("btnSportsRefresh")?.addEventListener("click", async () => {
+    const b = el("btnSportsRefresh");
+    if (b) { b.disabled = true; b.textContent = "Refreshing…"; }
+    try {
+      await fetch("/api/harness/sports/refresh", { method: "POST" });
+      await loadSportsBoard();
+    } finally {
+      if (b) { b.disabled = false; b.textContent = "Refresh"; }
+    }
+  });
+
+  // #3 Live Transcript Reader sheet (polls ONLY while open & visible)
+  let transcriptTimer = null;
+  let lastTranscriptData = null;
+  function renderTranscript(data) {
+    lastTranscriptData = data;
+    const list = el("transcriptList");
+    const badge = el("transcriptStatusBadge");
+    if (!list) return;
+    if (badge) badge.textContent = data.aiCcListening
+      ? ("AI CC LIVE" + (data.activeChannelName ? " · " + data.activeChannelName.toUpperCase() : ""))
+      : "AI CC OFF";
+    const filter = (el("transcriptFilterInput")?.value || "").trim().toLowerCase();
+    const rows = (Array.isArray(data.lines) ? data.lines : []).filter(ln => !filter || String(ln.text || "").toLowerCase().includes(filter));
+    list.innerHTML = "";
+    if (!rows.length && !(data.partial && (!filter || data.partial.toLowerCase().includes(filter)))) {
+      list.innerHTML = '<div class="field-hint" style="text-align:center;padding:18px 8px">' + (filter ? "No matching lines." : "No captions captured yet.") + '</div>';
+      return;
+    }
+    rows.forEach(ln => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "transcript-row";
+      const tStr = formatChatTime(ln.timestampMs);
+      btn.innerHTML = '<div class="transcript-meta"><span>' + esc(ln.channelName || data.activeChannelName || "TV") + '</span><span>' + esc(tStr) + '</span></div>' +
+        '<div>' + esc(ln.text || "") + '</div>';
+      btn.addEventListener("click", async () => {
+        if (ln.mediaPosMs >= 0 && (!data.activeStreamId || ln.streamId === data.activeStreamId)) {
+          await seekPlayback({ positionMs: ln.mediaPosMs }, false);
+          showToast("Jumped to " + tStr);
+        } else if (ln.streamId) {
+          await fetch("/api/channels/tune", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ streamId: ln.streamId })
+          });
+          showToast("Tuned " + (ln.channelName || "channel"));
+        }
+      });
+      list.appendChild(btn);
+    });
+    if (data.partial && (!filter || data.partial.toLowerCase().includes(filter))) {
+      const pRow = document.createElement("div");
+      pRow.className = "transcript-row is-partial";
+      pRow.innerHTML = '<div class="transcript-meta"><span>Listening…</span></div><div>' + esc(data.partial) + '</div>';
+      list.appendChild(pRow);
+    }
+    if (el("chkTranscriptAutoScroll")?.checked) {
+      list.scrollTop = list.scrollHeight;
+    }
+  }
+  async function refreshTranscript() {
+    if (!el("sheetTranscript")?.open || document.hidden) return;
+    try {
+      const resp = await fetch("/api/captions/live?minutes=30&limit=120");
+      if (!resp.ok) return;
+      renderTranscript(await resp.json());
+    } catch (_) {}
+  }
+  function stopTranscriptPoll() {
+    if (transcriptTimer) { clearInterval(transcriptTimer); transcriptTimer = null; }
+  }
+  function openTranscriptSheet() {
+    const more = el("sheetMore");
+    if (more && more.open) more.close();
+    const dlg = el("sheetTranscript");
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    refreshTranscript();
+    stopTranscriptPoll();
+    transcriptTimer = setInterval(refreshTranscript, 3000);
+  }
+  el("btnOpenTranscriptSheet")?.addEventListener("click", openTranscriptSheet);
+  el("btnWatchOpenTranscript")?.addEventListener("click", openTranscriptSheet);
+  el("sheetTranscript")?.addEventListener("close", stopTranscriptPoll);
+  el("transcriptFilterInput")?.addEventListener("input", () => { if (lastTranscriptData) renderTranscript(lastTranscriptData); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopTranscriptPoll(); });
+
+  // #4 Commercial Bounce (2-Game Flip)
+  async function refreshBounceStatus() {
+    try {
+      const resp = await fetch("/api/remote/bounce");
+      if (!resp.ok) return;
+      const d = await resp.json();
+      const txt = el("bounceStatusText");
+      const a = d.channelAName || "";
+      const b = d.channelBName || "";
+      if (txt) {
+        if (a && b) txt.textContent = a + " ⇄ " + b + (d.inCommercial ? " · Ad break now!" : "");
+        else if (a) txt.textContent = "A: " + a + " · Now tune another game and tap Set B";
+        else if (b) txt.textContent = "B: " + b + " · Now tune another game and tap Set A";
+        else txt.textContent = "Pair two live channels to flip during ads.";
+      }
+      const flipBtn = el("btnBounceFlip");
+      if (flipBtn) flipBtn.disabled = !(a && b);
+      const chk = el("chkBounceAutoFlip");
+      if (chk) chk.checked = Boolean(d.autoFlipEnabled);
+    } catch (_) {}
+  }
+  async function bouncePost(body) {
+    try {
+      const resp = await fetch("/api/remote/bounce", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const d = await resp.json().catch(() => ({}));
+      showToast(d.message || "Updated");
+      refreshBounceStatus();
+      pollRemoteStatus();
+    } catch (_) {}
+  }
+  el("btnBounceSetA")?.addEventListener("click", () => bouncePost({ action: "pin", slot: "a" }));
+  el("btnBounceSetB")?.addEventListener("click", () => bouncePost({ action: "pin", slot: "b" }));
+  el("btnBounceFlip")?.addEventListener("click", () => bouncePost({ action: "flip" }));
+  el("btnBounceClear")?.addEventListener("click", () => bouncePost({ action: "clear" }));
+  el("chkBounceAutoFlip")?.addEventListener("change", e => bouncePost({ action: "auto", autoFlip: e.target.checked }));
+
+  // #7 Speed-Dial Channel Strip + Numeric Keypad
+  function fillSpeedDialContainer(container, channels) {
+    if (!container) return;
+    container.innerHTML = "";
+    channels.forEach(ch => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "speed-dial-pill";
+      const logo = document.createElement("span");
+      logo.className = "speed-dial-logo";
+      const logoSrc = logoSrcWithPin(ch.logoUrl || "");
+      if (logoSrc) {
+        const img = document.createElement("img");
+        img.src = logoSrc;
+        img.alt = "";
+        img.decoding = "async";
+        img.addEventListener("error", () => { logo.textContent = (ch.name || "TV").slice(0, 2).toUpperCase(); });
+        logo.appendChild(img);
+      } else {
+        logo.textContent = (ch.name || "TV").slice(0, 2).toUpperCase();
+      }
+      const lbl = document.createElement("span");
+      lbl.style.cssText = "overflow:hidden;text-overflow:ellipsis";
+      lbl.textContent = ch.name || ("CH " + ch.number);
+      btn.appendChild(logo);
+      btn.appendChild(lbl);
+      btn.addEventListener("click", async () => {
+        await fetch("/api/channels/tune", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ streamId: ch.streamId })
+        });
+        showToast("Tuned " + ch.name);
+        pollRemoteStatus();
+      });
+      container.appendChild(btn);
+    });
+  }
+  async function refreshSpeedDial() {
+    try {
+      const resp = await fetch("/api/channels/speed-dial");
+      if (!resp.ok) return;
+      const d = await resp.json();
+      const list = Array.isArray(d.channels) ? d.channels : [];
+      const has = list.length > 0;
+      if (el("watchSpeedDialWrap")) el("watchSpeedDialWrap").hidden = !has;
+      if (el("moreSpeedDialWrap")) el("moreSpeedDialWrap").hidden = !has;
+      if (has) {
+        fillSpeedDialContainer(el("watchSpeedDialStrip"), list);
+        fillSpeedDialContainer(el("moreSpeedDialStrip"), list);
+      }
+    } catch (_) {}
+  }
+
+  let kpValue = "";
+  function renderKp() {
+    const d = el("keypadDisplay");
+    if (d) d.textContent = kpValue || "—";
+  }
+  el("btnOpenKeypad")?.addEventListener("click", () => {
+    const more = el("sheetMore");
+    if (more && more.open) more.close();
+    kpValue = "";
+    renderKp();
+    if (el("keypadStatusMsg")) el("keypadStatusMsg").textContent = "Type a channel number and tap Tune.";
+    const dlg = el("sheetKeypad");
+    if (dlg && !dlg.open) dlg.showModal();
+  });
+  document.querySelectorAll("[data-kp]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (kpValue.length < 6) { kpValue += btn.dataset.kp; renderKp(); }
+    });
+  });
+  el("kpClear")?.addEventListener("click", () => { kpValue = ""; renderKp(); });
+  el("kpTune")?.addEventListener("click", async () => {
+    if (!kpValue) return;
+    const msg = el("keypadStatusMsg");
+    try {
+      const resp = await fetch("/api/channels/tune-number", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ number: kpValue })
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (msg) msg.textContent = d.message || (resp.ok ? "Tuned" : "Channel not found");
+      if (resp.ok && d.ok) {
+        showToast(d.message || ("Tuned #" + kpValue));
+        kpValue = "";
+        renderKp();
+        pollRemoteStatus();
+      }
+    } catch (_) {
+      if (msg) msg.textContent = "Network error";
+    }
   });
 
   renderAllSettings();

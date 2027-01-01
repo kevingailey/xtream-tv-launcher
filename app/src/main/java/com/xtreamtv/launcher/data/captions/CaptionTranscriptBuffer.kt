@@ -100,6 +100,8 @@ object CaptionTranscriptBuffer {
         }
     }
 
+    fun currentPartial(): String = synchronized(lock) { partialText }
+
     fun clear() {
         synchronized(lock) {
             entries.clear()

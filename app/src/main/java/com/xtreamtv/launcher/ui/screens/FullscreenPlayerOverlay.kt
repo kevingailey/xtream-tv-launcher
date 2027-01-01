@@ -203,6 +203,13 @@ fun FullscreenPlayerOverlay(
     onSetAiCcEnabled: (Boolean) -> Unit = {},
     onSetNativeCcEnabled: (Boolean) -> Unit = {},
     onToggleBufferProfile: () -> Unit = {},
+    bounceChannelAId: String = "",
+    bounceChannelAName: String = "",
+    bounceChannelBId: String = "",
+    bounceChannelBName: String = "",
+    onInstantReplay: () -> Unit = {},
+    onFlipBounce: () -> Unit = {},
+    onPinBounceCurrent: () -> Unit = {},
     onTuneAdjacentChannel: (Int) -> Unit,
     onRestartCurrentShow: (LiveChannel) -> Unit,
     onOpenCatchUp: (LiveChannel) -> Unit,
@@ -1728,6 +1735,30 @@ fun FullscreenPlayerOverlay(
                         PlayerPillButton("Smart Recap ✦", accent = true) {
                             showSmartRecapOverlay = true
                             onLoadSmartRecap(positionMs, false)
+                        }
+                        if (isSeekableStream) {
+                            PlayerPillButton("↺ -15s + CC") {
+                                onInstantReplay()
+                                osdTick++
+                            }
+                        }
+                        if (target is FullscreenPlaybackTarget.Live) {
+                            if (bounceChannelAId.isNotBlank() && bounceChannelBId.isNotBlank()) {
+                                val otherName = if (target.channel.streamId == bounceChannelAId) bounceChannelBName else bounceChannelAName
+                                PlayerPillButton(
+                                    label = "⇄ Flip: ${otherName.take(12)}",
+                                    primary = commercialState.inCommercial,
+                                    accent = !commercialState.inCommercial
+                                ) {
+                                    onFlipBounce()
+                                    osdTick++
+                                }
+                            } else {
+                                PlayerPillButton("⇄ Set Flip") {
+                                    onPinBounceCurrent()
+                                    osdTick++
+                                }
+                            }
                         }
                         if (isSeekableStream) {
                             val nextHl = HighlightTimelineCache.nextAfter(mediaKey, positionMs)

@@ -105,6 +105,33 @@ data class CastActionResult(
     val message: String = ""
 )
 
+data class BounceStatusSnapshot(
+    val channelAId: String = "",
+    val channelAName: String = "",
+    val channelBId: String = "",
+    val channelBName: String = "",
+    val autoFlipEnabled: Boolean = false,
+    val activeChannelId: String = "",
+    val inCommercial: Boolean = false
+)
+
+data class LiveTranscriptLine(
+    val timestampMs: Long,
+    val text: String,
+    val streamId: String = "",
+    val channelName: String = "",
+    val showTitle: String = "",
+    val mediaPosMs: Long = -1L
+)
+
+data class LiveTranscriptSnapshot(
+    val aiCcListening: Boolean = false,
+    val partial: String = "",
+    val activeStreamId: String = "",
+    val activeChannelName: String = "",
+    val lines: List<LiveTranscriptLine> = emptyList()
+)
+
 data class WebSettingsSnapshot(
     val rows: List<HomeRowConfig> = emptyList(),
     val tailscale: EmbeddedTailscaleState = EmbeddedTailscaleState(),
@@ -358,7 +385,22 @@ class LocalWebSettingsServer(
         CastReceiversStatus()
     },
     private val onServeCastMedia: (token: String) -> CachedCastMedia? = { null },
-    private val dlnaHandlerProvider: () -> DlnaSoapHandler? = { null }
+    private val dlnaHandlerProvider: () -> DlnaSoapHandler? = { null },
+    private val onInstantReplay: (rewindSeconds: Int, captionSeconds: Int) -> Pair<Boolean, String> = { _, _ ->
+        false to "Instant replay unavailable"
+    },
+    private val onLiveTranscript: (minutes: Int, limit: Int) -> LiveTranscriptSnapshot = { _, _ ->
+        LiveTranscriptSnapshot()
+    },
+    private val onBounceStatus: () -> BounceStatusSnapshot = { BounceStatusSnapshot() },
+    private val onBounceAction: (action: String, channelAId: String?, channelBId: String?, slot: String?, autoFlip: Boolean?) -> Pair<Boolean, String> = { _, _, _, _, _ ->
+        false to "Commercial bounce unavailable"
+    },
+    private val onGetSpeedDial: () -> List<WebChannelSummary> = { emptyList() },
+    private val onSetSpeedDial: (streamIds: List<String>) -> List<WebChannelSummary> = { emptyList() },
+    private val onTuneChannelNumber: (number: String) -> Pair<Boolean, String> = {
+        false to "Channel tuning unavailable"
+    }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
@@ -2782,6 +2824,183 @@ class LocalWebSettingsServer(
                             put("deviceName", st.deviceName)
                         }.toString()
                         writeJson(output, 200, "OK", body, allowOrigin = allowedOrigin)
+                    }
+
+                    request.method == "POST" && path == "/api/remote/instant-replay" -> {
+                        val obj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val sec = (obj?.get("seconds") as? JsonPrimitive)?.content?.toIntOrNull() ?: 15
+                        val capSec = (obj?.get("captionSeconds") as? JsonPrimitive)?.content?.toIntOrNull() ?: 20
+                        val (ok, msg) = onInstantReplay(sec, capSec)
+                        writeJson(
+                            output,
+                            if (ok) 200 else 400,
+                            if (ok) "OK" else "Bad Request",
+                            buildJsonObject {
+                                put("ok", ok)
+                                put("message", msg)
+                                put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                            }.toString(),
+                            allowOrigin = allowedOrigin
+                        )
+                    }
+
+                    routeMethod == "GET" && path == "/api/captions/live" -> {
+                        val params = parseQueryParams(request.path)
+                        val minutes = (params["minutes"]?.toIntOrNull() ?: 30).coerceIn(1, 60)
+                        val limit = (params["limit"]?.toIntOrNull() ?: 120).coerceIn(10, 200)
+                        val snap = onLiveTranscript(minutes, limit)
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("aiCcListening", snap.aiCcListening)
+                            put("partial", snap.partial)
+                            put("activeStreamId", snap.activeStreamId)
+                            put("activeChannelName", snap.activeChannelName)
+                            put("lines", buildJsonArray {
+                                snap.lines.forEach { ln ->
+                                    add(buildJsonObject {
+                                        put("timestampMs", ln.timestampMs)
+                                        put("text", ln.text)
+                                        put("streamId", ln.streamId)
+                                        put("channelName", ln.channelName)
+                                        put("showTitle", ln.showTitle)
+                                        put("mediaPosMs", ln.mediaPosMs)
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
+                    }
+
+                    routeMethod == "GET" && path == "/api/remote/bounce" -> {
+                        val st = onBounceStatus()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("channelAId", st.channelAId)
+                            put("channelAName", st.channelAName)
+                            put("channelBId", st.channelBId)
+                            put("channelBName", st.channelBName)
+                            put("autoFlipEnabled", st.autoFlipEnabled)
+                            put("activeChannelId", st.activeChannelId)
+                            put("inCommercial", st.inCommercial)
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
+                    }
+
+                    request.method == "POST" && path == "/api/remote/bounce" -> {
+                        val obj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val action = obj.stringOrNull("action").orEmpty().trim().lowercase()
+                        val chA = obj.stringOrNull("channelAId")
+                        val chB = obj.stringOrNull("channelBId")
+                        val slot = obj.stringOrNull("slot")
+                        val autoFlip = (obj["autoFlip"] as? JsonPrimitive)?.content?.let {
+                            when {
+                                it.equals("true", ignoreCase = true) -> true
+                                it.equals("false", ignoreCase = true) -> false
+                                else -> null
+                            }
+                        }
+                        val (ok, msg) = onBounceAction(action, chA, chB, slot, autoFlip)
+                        val st = onBounceStatus()
+                        writeJson(
+                            output,
+                            if (ok) 200 else 400,
+                            if (ok) "OK" else "Bad Request",
+                            buildJsonObject {
+                                put("ok", ok)
+                                put("message", msg)
+                                put("channelAId", st.channelAId)
+                                put("channelAName", st.channelAName)
+                                put("channelBId", st.channelBId)
+                                put("channelBName", st.channelBName)
+                                put("autoFlipEnabled", st.autoFlipEnabled)
+                                put("activeChannelId", st.activeChannelId)
+                                put("inCommercial", st.inCommercial)
+                            }.toString(),
+                            allowOrigin = allowedOrigin
+                        )
+                    }
+
+                    routeMethod == "GET" && path == "/api/channels/speed-dial" -> {
+                        val list = onGetSpeedDial()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("channels", buildJsonArray {
+                                list.forEach { ch ->
+                                    add(buildJsonObject {
+                                        put("streamId", ch.streamId)
+                                        put("number", ch.number)
+                                        put("name", ch.name)
+                                        put("categoryId", ch.categoryId)
+                                        put("categoryName", ch.categoryName)
+                                        put("hasCatchUp", ch.hasCatchUp)
+                                        put("isFavorite", ch.isFavorite)
+                                        put("currentProgramTitle", ch.currentProgramTitle)
+                                        put("logoUrl", if (ch.hasLogo) "/api/channels/logo?streamId=${ch.streamId}" else "")
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
+                    }
+
+                    request.method == "POST" && path == "/api/channels/speed-dial" -> {
+                        val obj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val ids = (obj["streamIds"] as? JsonArray).orEmpty().mapNotNull {
+                            (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotEmpty() }
+                        }
+                        val updated = onSetSpeedDial(ids)
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("channels", buildJsonArray {
+                                updated.forEach { ch ->
+                                    add(buildJsonObject {
+                                        put("streamId", ch.streamId)
+                                        put("number", ch.number)
+                                        put("name", ch.name)
+                                        put("currentProgramTitle", ch.currentProgramTitle)
+                                        put("isFavorite", ch.isFavorite)
+                                        put("logoUrl", if (ch.hasLogo) "/api/channels/logo?streamId=${ch.streamId}" else "")
+                                    })
+                                }
+                            })
+                        }.toString()
+                        writeJson(output, 200, "OK", body, allowOrigin = allowedOrigin)
+                    }
+
+                    request.method == "POST" && path == "/api/channels/tune-number" -> {
+                        val obj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val num = obj.stringOrNull("number").orEmpty().trim()
+                        if (num.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Missing channel number")
+                            return
+                        }
+                        val (ok, msg) = onTuneChannelNumber(num)
+                        writeJson(
+                            output,
+                            if (ok) 200 else 404,
+                            if (ok) "OK" else "Not Found",
+                            buildJsonObject {
+                                put("ok", ok)
+                                put("message", msg)
+                                put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                            }.toString(),
+                            allowOrigin = allowedOrigin
+                        )
                     }
 
                     routeMethod == "GET" && path == "/dlna/description.xml" -> {

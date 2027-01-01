@@ -18,8 +18,11 @@ import com.xtreamtv.launcher.data.cast.CastUrlRouter
 import com.xtreamtv.launcher.data.cast.DlnaPlaybackState
 import com.xtreamtv.launcher.data.cast.DlnaSoapHandler
 import com.xtreamtv.launcher.data.cast.DlnaSsdpResponder
+import com.xtreamtv.launcher.data.web.BounceStatusSnapshot
 import com.xtreamtv.launcher.data.web.CastActionResult
 import com.xtreamtv.launcher.data.web.CastReceiversStatus
+import com.xtreamtv.launcher.data.web.LiveTranscriptLine
+import com.xtreamtv.launcher.data.web.LiveTranscriptSnapshot
 import android.util.Log
 import android.view.KeyEvent
 import androidx.lifecycle.AndroidViewModel
@@ -207,6 +210,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val deepLinkExecutor = DeepLinkExecutor(application, appsRepository, rootTools)
     private val castMediaCache = CastMediaCache(application.cacheDir)
     private val castPrefs = application.getSharedPreferences("xtream_cast_prefs", Context.MODE_PRIVATE)
+    private val speedDialPrefs = application.getSharedPreferences("xtream_speed_dial_prefs", Context.MODE_PRIVATE)
+    private var instantReplayRestoreJob: Job? = null
+    private var instantReplaySavedAiCc: Boolean? = null
+    private var instantReplaySavedNativeCc: Boolean? = null
+    private var bounceReturnReminderJob: Job? = null
+    private var lastBounceAutoFlipMs: Long = 0L
     private val castDeviceId: String by lazy {
         castPrefs.getString("device_id", null) ?: run {
             val bytes = ByteArray(6).also { java.util.Random().nextBytes(it) }
@@ -731,7 +740,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onCastStop = { stopCasting() },
         onSetCastReceivers = { airplay, dlna -> updateCastReceivers(airplay, dlna) },
         onServeCastMedia = { token -> castMediaCache.getByToken(token) },
-        dlnaHandlerProvider = { if (castPrefs.getBoolean("dlna_enabled", true)) dlnaHandler else null }
+        dlnaHandlerProvider = { if (castPrefs.getBoolean("dlna_enabled", true)) dlnaHandler else null },
+        onInstantReplay = { sec, capSec -> triggerInstantReplay(sec, capSec) },
+        onLiveTranscript = { minutes, limit -> getLiveTranscriptPayload(minutes, limit) },
+        onBounceStatus = { currentBounceStatus() },
+        onBounceAction = { action, chA, chB, slot, autoFlip -> handleBounceAction(action, chA, chB, slot, autoFlip) },
+        onGetSpeedDial = { getSpeedDialChannels() },
+        onSetSpeedDial = { ids -> setSpeedDialIds(ids) },
+        onTuneChannelNumber = { num -> tuneLiveChannelByNumber(num) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -1189,14 +1205,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setAiCcEnabled(enabled: Boolean) {
+        cancelInstantReplayRestore()
         _uiState.update { it.copy(aiCcEnabled = enabled, nativeCcEnabled = if (enabled) false else it.nativeCcEnabled) }
     }
 
     fun setNativeCcEnabled(enabled: Boolean) {
+        cancelInstantReplayRestore()
         _uiState.update { it.copy(nativeCcEnabled = enabled, aiCcEnabled = if (enabled) false else it.aiCcEnabled) }
     }
 
     fun toggleAiCc() {
+        cancelInstantReplayRestore()
         _uiState.update {
             val next = !it.aiCcEnabled
             it.copy(aiCcEnabled = next, nativeCcEnabled = if (next) false else it.nativeCcEnabled)
@@ -1204,10 +1223,55 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleNativeCc() {
+        cancelInstantReplayRestore()
         _uiState.update {
             val next = !it.nativeCcEnabled
             it.copy(nativeCcEnabled = next, aiCcEnabled = if (next) false else it.aiCcEnabled)
         }
+    }
+
+    private fun cancelInstantReplayRestore() {
+        instantReplayRestoreJob?.cancel()
+        instantReplayRestoreJob = null
+        instantReplaySavedAiCc = null
+        instantReplaySavedNativeCc = null
+    }
+
+    fun triggerInstantReplay(rewindSeconds: Int = 15, captionSeconds: Int = 20): Pair<Boolean, String> {
+        val state = _uiState.value
+        val target = state.fullscreenPlayback ?: return false to "Nothing is playing right now."
+        val rewindSec = rewindSeconds.coerceIn(5, 60)
+        val capSec = captionSeconds.coerceIn(5, 60)
+        val seekable = target !is FullscreenPlaybackTarget.Live || activePlaybackSeekable
+        if (seekable) {
+            requestRelativeSeek(-rewindSec * 1_000L, "↺ -${rewindSec}s + CC")
+        }
+        if (instantReplayRestoreJob == null) {
+            instantReplaySavedAiCc = state.aiCcEnabled
+            instantReplaySavedNativeCc = state.nativeCcEnabled
+        }
+        if (!state.aiCcEnabled && !state.nativeCcEnabled) {
+            _uiState.update { it.copy(aiCcEnabled = true) }
+        }
+        instantReplayRestoreJob?.cancel()
+        instantReplayRestoreJob = viewModelScope.launch {
+            delay(capSec * 1_000L)
+            val restoreAi = instantReplaySavedAiCc
+            val restoreNat = instantReplaySavedNativeCc
+            instantReplayRestoreJob = null
+            instantReplaySavedAiCc = null
+            instantReplaySavedNativeCc = null
+            if (restoreAi != null && restoreNat != null) {
+                _uiState.update { it.copy(aiCcEnabled = restoreAi, nativeCcEnabled = restoreNat) }
+            }
+        }
+        val msg = if (seekable) {
+            "↺ -${rewindSec}s · Subtitles on for ${capSec}s"
+        } else {
+            "Subtitles on for ${capSec}s"
+        }
+        showTemporaryBanner(msg)
+        return true to msg
     }
 
     fun handleRemoteCommand(command: RemoteCommand) {
@@ -2943,6 +3007,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val nowMs = System.currentTimeMillis()
         if (!wasInCommercial && inCommercial) {
             commercialBreakEnteredAtMs = nowMs
+            val st = _uiState.value
+            val curId = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel?.streamId.orEmpty()
+            if (curId.isNotBlank() && curId == st.bounceChannelAId && st.bounceChannelBId.isNotBlank()) {
+                if (st.bounceAutoFlipEnabled && (nowMs - lastBounceAutoFlipMs) >= 45_000L) {
+                    lastBounceAutoFlipMs = nowMs
+                    val targetB = st.liveChannels.firstOrNull { it.streamId == st.bounceChannelBId }
+                    if (targetB != null) {
+                        viewModelScope.launch {
+                            playLiveChannel(targetB)
+                            scheduleBounceReturnReminder(st.bounceChannelAName)
+                            showTemporaryBanner("Ad break on ${st.bounceChannelAName} → Flipped to ${targetB.name}")
+                        }
+                    }
+                } else {
+                    showTemporaryBanner("Ad break on ${st.bounceChannelAName} — ⇄ Flip to ${st.bounceChannelBName} ready")
+                }
+            }
         } else if (wasInCommercial && !inCommercial && commercialBreakEnteredAtMs > 0L) {
             val dwellMs = nowMs - commercialBreakEnteredAtMs
             commercialBreakEnteredAtMs = 0L
@@ -6313,6 +6394,232 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun currentBounceStatus(): BounceStatusSnapshot {
+        val st = _uiState.value
+        val curId = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel?.streamId.orEmpty()
+        return BounceStatusSnapshot(
+            channelAId = st.bounceChannelAId,
+            channelAName = st.bounceChannelAName,
+            channelBId = st.bounceChannelBId,
+            channelBName = st.bounceChannelBName,
+            autoFlipEnabled = st.bounceAutoFlipEnabled,
+            activeChannelId = curId,
+            inCommercial = st.inCommercialBreak
+        )
+    }
+
+    private fun handleBounceAction(
+        action: String,
+        channelAId: String?,
+        channelBId: String?,
+        slot: String?,
+        autoFlip: Boolean?
+    ): Pair<Boolean, String> {
+        return when (action) {
+            "set" -> {
+                setBouncePair(channelAId, channelBId, autoFlip)
+                true to "Updated 2-Game Flip pair"
+            }
+            "pin" -> pinCurrentAsBounceChannel(slot ?: "auto")
+            "flip" -> flipBounceChannel()
+            "auto" -> {
+                val enabled = autoFlip ?: !_uiState.value.bounceAutoFlipEnabled
+                _uiState.update { it.copy(bounceAutoFlipEnabled = enabled) }
+                true to if (enabled) "Auto-flip on ads enabled" else "Auto-flip on ads disabled"
+            }
+            "clear" -> {
+                clearBouncePair()
+                true to "Cleared 2-Game Flip pair"
+            }
+            else -> false to "Unknown bounce action '$action'"
+        }
+    }
+
+    fun setBouncePair(channelAId: String?, channelBId: String?, autoFlip: Boolean? = null): BounceStatusSnapshot {
+        val st = _uiState.value
+        val curLive = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+        val aId = channelAId?.trim() ?: st.bounceChannelAId.ifBlank { curLive?.streamId.orEmpty() }
+        val bId = channelBId?.trim() ?: st.bounceChannelBId
+        val aName = if (aId.isBlank()) "" else st.liveChannels.firstOrNull { it.streamId == aId }?.name ?: st.bounceChannelAName
+        val bName = if (bId.isBlank()) "" else st.liveChannels.firstOrNull { it.streamId == bId }?.name ?: st.bounceChannelBName
+        _uiState.update {
+            it.copy(
+                bounceChannelAId = aId,
+                bounceChannelAName = aName,
+                bounceChannelBId = bId,
+                bounceChannelBName = bName,
+                bounceAutoFlipEnabled = autoFlip ?: it.bounceAutoFlipEnabled
+            )
+        }
+        return currentBounceStatus()
+    }
+
+    fun pinCurrentAsBounceChannel(slot: String = "auto"): Pair<Boolean, String> {
+        val st = _uiState.value
+        val cur = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+            ?: return false to "Tune a live channel first."
+        val mode = slot.trim().lowercase()
+        val chosen = when (mode) {
+            "a" -> "a"
+            "b" -> "b"
+            else -> if (st.bounceChannelAId.isBlank() || st.bounceChannelAId == cur.streamId) "a" else "b"
+        }
+        return if (chosen == "a") {
+            _uiState.update {
+                it.copy(
+                    bounceChannelAId = cur.streamId,
+                    bounceChannelAName = cur.name,
+                    bounceChannelBId = if (it.bounceChannelBId == cur.streamId) "" else it.bounceChannelBId,
+                    bounceChannelBName = if (it.bounceChannelBId == cur.streamId) "" else it.bounceChannelBName
+                )
+            }
+            val msg = "Set Flip A: ${cur.name}"
+            showTemporaryBanner(msg)
+            true to msg
+        } else {
+            _uiState.update {
+                it.copy(
+                    bounceChannelBId = cur.streamId,
+                    bounceChannelBName = cur.name,
+                    bounceChannelAId = if (it.bounceChannelAId == cur.streamId) "" else it.bounceChannelAId,
+                    bounceChannelAName = if (it.bounceChannelAId == cur.streamId) "" else it.bounceChannelAName
+                )
+            }
+            val msg = "Set Flip B: ${cur.name}"
+            showTemporaryBanner(msg)
+            true to msg
+        }
+    }
+
+    fun flipBounceChannel(): Pair<Boolean, String> {
+        val st = _uiState.value
+        if (st.bounceChannelAId.isBlank() || st.bounceChannelBId.isBlank()) {
+            return false to "Set both Channel A and Channel B first."
+        }
+        val curId = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel?.streamId.orEmpty()
+        val targetId = if (curId == st.bounceChannelAId) st.bounceChannelBId else st.bounceChannelAId
+        val targetCh = st.liveChannels.firstOrNull { it.streamId == targetId }
+            ?: return false to "Paired channel not found in catalog."
+        val flippingFromAInAd = curId == st.bounceChannelAId && st.inCommercialBreak
+        viewModelScope.launch {
+            playLiveChannel(targetCh)
+        }
+        if (flippingFromAInAd) {
+            scheduleBounceReturnReminder(st.bounceChannelAName)
+        } else {
+            bounceReturnReminderJob?.cancel()
+            bounceReturnReminderJob = null
+        }
+        val msg = "⇄ Flipped to ${targetCh.name}"
+        showTemporaryBanner(msg)
+        return true to msg
+    }
+
+    fun clearBouncePair() {
+        bounceReturnReminderJob?.cancel()
+        bounceReturnReminderJob = null
+        _uiState.update {
+            it.copy(
+                bounceChannelAId = "",
+                bounceChannelAName = "",
+                bounceChannelBId = "",
+                bounceChannelBName = "",
+                bounceAutoFlipEnabled = false
+            )
+        }
+    }
+
+    private fun scheduleBounceReturnReminder(channelAName: String) {
+        bounceReturnReminderJob?.cancel()
+        if (channelAName.isBlank()) return
+        bounceReturnReminderJob = viewModelScope.launch {
+            delay(150_000L)
+            showTemporaryBanner("Ad break on $channelAName likely ending — ⇄ Flip back when ready")
+        }
+    }
+
+    fun getSpeedDialChannels(): List<WebChannelSummary> {
+        val st = _uiState.value
+        if (st.liveChannels.isEmpty()) return emptyList()
+        val savedIds = speedDialPrefs.getString("stream_ids", "")
+            .orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val byId = st.liveChannels.associateBy { it.streamId }
+        val resolved = if (savedIds.isNotEmpty()) {
+            savedIds.mapNotNull { byId[it] }
+        } else {
+            val favs = st.liveChannels.filter { it.streamId in st.settings.favoriteChannelIds }
+            (if (favs.isNotEmpty()) favs else st.liveChannels).take(8)
+        }
+        val catNames = st.liveCategories.associate { it.id to it.name }
+        return resolved.take(8).map { ch ->
+            val curProg = ch.resolvedCurrentProgram(st.epgByStreamId)
+            WebChannelSummary(
+                streamId = ch.streamId,
+                number = ch.number,
+                name = ch.name,
+                categoryId = ch.categoryId,
+                categoryName = catNames[ch.categoryId].orEmpty(),
+                hasCatchUp = ch.hasCatchUp,
+                isFavorite = ch.streamId in st.settings.favoriteChannelIds,
+                currentProgramTitle = curProg?.title.orEmpty(),
+                remainingMinutes = curProg?.remainingMinutes(),
+                hasLogo = !ch.logoUrl.isNullOrBlank()
+            )
+        }
+    }
+
+    fun setSpeedDialIds(streamIds: List<String>): List<WebChannelSummary> {
+        val validSet = _uiState.value.liveChannels.map { it.streamId }.toSet()
+        val clean = streamIds.map { it.trim() }
+            .filter { it.isNotEmpty() && (validSet.isEmpty() || it in validSet) }
+            .distinct()
+            .take(8)
+        speedDialPrefs.edit().putString("stream_ids", clean.joinToString(",")).apply()
+        return getSpeedDialChannels()
+    }
+
+    fun tuneLiveChannelByNumber(rawNumber: String): Pair<Boolean, String> {
+        val clean = rawNumber.trim()
+        if (clean.isEmpty()) return false to "Enter a channel number"
+        val numeric = clean.toIntOrNull()
+        val channels = _uiState.value.liveChannels
+        val match = channels.firstOrNull { it.number.trim() == clean }
+            ?: (if (numeric != null) channels.firstOrNull { it.number.trim().toIntOrNull() == numeric } else null)
+            ?: return false to "No channel #$clean"
+        viewModelScope.launch {
+            closeTransientOverlays()
+            playLiveChannel(match)
+        }
+        return true to "Tuned #${match.number} ${match.name}"
+    }
+
+    private fun getLiveTranscriptPayload(minutes: Int = 30, limit: Int = 120): LiveTranscriptSnapshot {
+        val st = _uiState.value
+        val curLive = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+        val entries = CaptionTranscriptBuffer.recentEntries(windowSec = minutes.coerceIn(1, 60) * 60)
+            .takeLast(limit.coerceIn(10, 200))
+        return LiveTranscriptSnapshot(
+            aiCcListening = isAiCcListening(st),
+            partial = CaptionTranscriptBuffer.currentPartial(),
+            activeStreamId = curLive?.streamId.orEmpty(),
+            activeChannelName = curLive?.name.orEmpty(),
+            lines = entries.map { e ->
+                LiveTranscriptLine(
+                    timestampMs = e.timestampMs,
+                    text = e.text,
+                    streamId = e.streamId,
+                    channelName = e.channelName,
+                    showTitle = e.showTitle,
+                    mediaPosMs = e.mediaPosMs
+                )
+            }
+        )
+    }
+
     override fun onCleared() {
         super.onCleared()
         dwellPreviewJob?.cancel()
@@ -6326,6 +6633,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         sportsRefreshJob?.cancel()
         backgroundAiPreGenJob?.cancel()
         sleepTimerJob?.cancel()
+        instantReplayRestoreJob?.cancel()
+        bounceReturnReminderJob?.cancel()
         voiceRecorder.cancel()
         systemStt.cancel()
         assistantSpeakJob?.cancel()
