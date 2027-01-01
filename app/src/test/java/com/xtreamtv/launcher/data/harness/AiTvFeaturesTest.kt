@@ -486,4 +486,106 @@ class AiTvFeaturesTest {
             serverThread.join(1_000L)
         }
     }
+
+    @Test
+    fun `CatchMeUpService buildSmartRecap unifies sports show and cloud frame paths`() = runTest {
+        val svc = CatchMeUpService(OpenAiAssistantClient())
+        val localSettings = LauncherSettings(assistantChatModel = "on-device")
+        val game = GameStatsSummary(
+            eventId = "g1",
+            league = "NFL",
+            statusDetail = "Q4 2:14",
+            state = "in",
+            awayTeam = "Kansas City Chiefs",
+            awayAbbrev = "KC",
+            awayScore = "17",
+            homeTeam = "Denver Broncos",
+            homeAbbrev = "DEN",
+            homeScore = "21",
+            situationText = "3rd & 5 at KC 42",
+            leaders = listOf(SportsStatLeader(teamAbbrev = "DEN", category = "Passing", playerName = "Bo Nix", displayValue = "22/30, 275 YDS"))
+        )
+
+        // 1. Sports local quality gate rejects fragments and falls back cleanly with bullets + entities
+        val sportsRes = svc.buildSmartRecap(
+            title = "ESPN",
+            subtitle = "ESPN",
+            gameSummary = game,
+            settings = localSettings,
+            preferLocalOnly = true,
+            localLlmRunner = {
+                Result.success(
+                    com.xtreamtv.launcher.data.assistant.ChatCompletionChoice(
+                        content = "MISS 97%, MISS 8-24.",
+                        rawMessage = kotlinx.serialization.json.buildJsonObject {}
+                    )
+                )
+            }
+        )
+        assertEquals(false, sportsRes.usedLlm)
+        assertTrue(sportsRes.headline.contains("DEN"))
+        assertTrue(sportsRes.bullets.isNotEmpty())
+        assertTrue(sportsRes.entities.any { it.name == "Bo Nix" })
+
+        // 2. Non-sports show combines captions, cast, director, and parsed ENTITY lines
+        val showRes = svc.buildSmartRecap(
+            title = "Dune: Part Two",
+            subtitle = "Movie",
+            description = "Paul Atreides unites with the Fremen.",
+            cast = "Timothee Chalamet, Zendaya",
+            director = "Denis Villeneuve",
+            transcript = "We must protect Arrakis before the Harkonnens strike tonight.",
+            settings = localSettings,
+            preferLocalOnly = true,
+            localLlmRunner = {
+                Result.success(
+                    com.xtreamtv.launcher.data.assistant.ChatCompletionChoice(
+                        content = "SUMMARY: Paul rallies the Fremen on Arrakis ahead of the battle.\nENTITY: Paul Atreides | Leading the Fremen defense",
+                        rawMessage = kotlinx.serialization.json.buildJsonObject {}
+                    )
+                )
+            }
+        )
+        assertTrue(showRes.usedLlm)
+        assertTrue(showRes.summary.contains("Arrakis"))
+        assertTrue(showRes.entities.any { it.name == "Paul Atreides" })
+        assertTrue(showRes.entities.any { it.name == "Denis Villeneuve" })
+
+        // 3. Cloud refresh with live screen frame sets hasFrame + thumbnailDataUrl
+        val mockServer = java.net.ServerSocket(0)
+        val serverThread = Thread {
+            val sock = try { mockServer.accept() } catch (_: Exception) { return@Thread }
+            sock.use { s ->
+                val bytes = """{"choices":[{"message":{"role":"assistant","content":"SUMMARY: Anchors are breaking down tonight's bowl game highlights.\nENTITY: SportsCenter | ESPN studio show\n- Second-half comeback recap"}}]}""".toByteArray(Charsets.UTF_8)
+                val out = s.getOutputStream()
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                out.write(bytes)
+                out.flush()
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val cloudSettings = LauncherSettings(
+                assistantBaseUrl = "http://127.0.0.1:${mockServer.localPort}/v1",
+                assistantApiKey = "sk-test",
+                assistantChatModel = "gpt-4o-mini"
+            )
+            val cloudRes = svc.buildSmartRecap(
+                title = "SportsCenter",
+                subtitle = "ESPN",
+                description = "Highlights and analysis.",
+                frameDataUrl = "data:image/jpeg;base64,TESTFRAME",
+                settings = cloudSettings,
+                forceCloud = true
+            )
+            assertTrue(cloudRes.usedLlm)
+            assertTrue(cloudRes.hasFrame)
+            assertEquals("data:image/jpeg;base64,TESTFRAME", cloudRes.thumbnailDataUrl)
+            assertTrue(cloudRes.source.contains("Screen +"))
+            assertTrue(cloudRes.entities.any { it.name == "SportsCenter" })
+            assertTrue(cloudRes.bullets.any { it.contains("comeback") })
+        } finally {
+            runCatching { mockServer.close() }
+            serverThread.join(1_000L)
+        }
+    }
 }

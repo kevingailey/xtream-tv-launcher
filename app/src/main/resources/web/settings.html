@@ -773,9 +773,10 @@
 
     <section class="card">
       <h2>AI Smart Tools</h2>
-      <p class="hint">Zero-idle tools: X-Ray what's on screen, ask what to watch, or jump straight to a quote.</p>
-      <div class="ctrl-grid" style="grid-template-columns:1fr 1fr;margin-bottom:10px">
-        <button type="button" class="small" id="btnAiXRay">✦ Live X-Ray</button>
+      <p class="hint">Pre-generated Smart Recap combines catch-up highlights, live stats, and X-Ray context.</p>
+      <div class="ctrl-grid" style="grid-template-columns:1fr auto 1fr;margin-bottom:10px">
+        <button type="button" class="small" id="btnAiSmartRecap">✦ Smart Recap</button>
+        <button type="button" class="small" id="btnAiSmartRecapCloud" title="Fresh cloud Smart Recap with live screen frame">↻ Cloud</button>
         <button type="button" class="small" id="btnAiCurate">✦ What to Watch?</button>
       </div>
       <div id="aiCuratorMoodRow" class="pills" style="margin-bottom:8px">
@@ -4515,19 +4516,25 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     });
   });
 
-  const btnXRay = document.getElementById("btnAiXRay");
-  if (btnXRay) btnXRay.addEventListener("click", async () => {
+  async function runSmartRecap(forceCloud) {
     const out = document.getElementById("aiToolOutput");
     const thumb = document.getElementById("aiXRayThumb");
     if (thumb) thumb.style.display = "none";
-    out.textContent = "Inspecting current stream…";
+    out.textContent = forceCloud ? "Refreshing Smart Recap (Cloud)…" : "Loading Smart Recap…";
     try {
-      const res = await fetch("/api/ai/xray", { method: "POST" });
+      const res = await fetch("/api/ai/smart-recap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: !!forceCloud })
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
-      let txt = data.title + " (" + data.source + ")\n" + data.summary;
+      let txt = (data.headline || "Smart Recap") + " (" + (data.source || "") + ")\n" + (data.summary || "");
+      if (data.bullets && data.bullets.length) {
+        txt += "\n\nHighlights:\n" + data.bullets.map(b => "• " + b).join("\n");
+      }
       if (data.entities && data.entities.length) {
-        txt += "\n\n" + data.entities.map(e => "• " + e.name + (e.detail ? " — " + e.detail : "")).join("\n");
+        txt += "\n\nOn Screen & Mentioned:\n" + data.entities.map(e => "• " + e.name + (e.detail ? " — " + e.detail : "")).join("\n");
       }
       out.textContent = txt;
       if (thumb && data.thumbnailDataUrl) {
@@ -4537,7 +4544,11 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     } catch (err) {
       out.textContent = "Error: " + err.message;
     }
-  });
+  }
+  const btnSmartRecap = document.getElementById("btnAiSmartRecap");
+  if (btnSmartRecap) btnSmartRecap.addEventListener("click", () => runSmartRecap(false));
+  const btnSmartRecapCloud = document.getElementById("btnAiSmartRecapCloud");
+  if (btnSmartRecapCloud) btnSmartRecapCloud.addEventListener("click", () => runSmartRecap(true));
 
   const btnCurate = document.getElementById("btnAiCurate");
   if (btnCurate) btnCurate.addEventListener("click", async () => {

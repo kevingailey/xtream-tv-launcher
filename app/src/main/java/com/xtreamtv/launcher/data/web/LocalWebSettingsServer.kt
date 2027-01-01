@@ -1066,6 +1066,48 @@ class LocalWebSettingsServer(
                         }
                     }
 
+                    request.method == "POST" && path == "/api/ai/smart-recap" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val localOnly = parsedObj?.get("localOnly")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toBooleanStrictOrNull() }.getOrNull()
+                        } ?: false
+                        val forceCloud = !localOnly && (parsedObj?.get("force")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toBooleanStrictOrNull() }.getOrNull()
+                        } ?: false)
+                        val query = parsedObj?.get("query")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content }.getOrNull()
+                        }.orEmpty()
+                        val minutes = (parsedObj?.get("minutes")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toIntOrNull() }.getOrNull()
+                        } ?: 5).coerceIn(1, 10)
+                        val recap = onCatchMeUp(query, minutes, forceCloud, localOnly)
+                        if (recap == null) {
+                            writeError(output, 503, "Service Unavailable", "Smart Recap unavailable")
+                        } else {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("headline", recap.headline)
+                                put("subtitle", recap.subtitle)
+                                put("summary", recap.summary)
+                                put("source", recap.source)
+                                put("usedLlm", recap.usedLlm)
+                                put("generatedAtMs", recap.generatedAtMs)
+                                put("hasFrame", recap.hasFrame)
+                                recap.thumbnailDataUrl?.let { put("thumbnailDataUrl", it) }
+                                put("bullets", buildJsonArray { recap.bullets.forEach { add(JsonPrimitive(it)) } })
+                                put("entities", buildJsonArray {
+                                    recap.entities.forEach { e ->
+                                        add(buildJsonObject {
+                                            put("name", e.name)
+                                            put("detail", e.detail)
+                                        })
+                                    }
+                                })
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        }
+                    }
+
                     request.method == "POST" && path == "/api/ai/xray" -> {
                         val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
                         val localOnly = parsedObj?.get("localOnly")?.let { elem ->
@@ -2174,11 +2216,21 @@ class LocalWebSettingsServer(
                             val body = buildJsonObject {
                                 put("ok", true)
                                 put("headline", recap.headline)
+                                put("subtitle", recap.subtitle)
                                 put("summary", recap.summary)
                                 put("source", recap.source)
                                 put("usedLlm", recap.usedLlm)
                                 put("generatedAtMs", recap.generatedAtMs)
+                                put("hasFrame", recap.hasFrame)
                                 put("bullets", buildJsonArray { recap.bullets.forEach { add(JsonPrimitive(it)) } })
+                                put("entities", buildJsonArray {
+                                    recap.entities.forEach { e ->
+                                        add(buildJsonObject {
+                                            put("name", e.name)
+                                            put("detail", e.detail)
+                                        })
+                                    }
+                                })
                             }.toString()
                             writeJson(output, 200, "OK", body, headOnly = isHead)
                         }
@@ -2298,6 +2350,7 @@ class LocalWebSettingsServer(
                                     "GET /api/harness/sports/pinned",
                                     "POST /api/harness/sports/pin",
                                     "POST /api/harness/sports/refresh",
+                                    "POST /api/ai/smart-recap",
                                     "GET /api/harness/catch-me-up",
                                     "GET /api/harness/routines",
                                     "POST /api/harness/routines",

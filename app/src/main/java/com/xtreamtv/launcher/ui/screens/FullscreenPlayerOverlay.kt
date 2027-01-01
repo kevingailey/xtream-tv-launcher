@@ -177,15 +177,13 @@ fun FullscreenPlayerOverlay(
     activeCrunchTimeAlert: CrunchTimeAlert? = null,
     liveSportsSwitcherEntries: List<LiveSportsChannelEntry> = emptyList(),
     hasPreviousChannel: Boolean = false,
-    activeCatchMeUp: CatchMeUpResult? = null,
-    isLoadingCatchMeUp: Boolean = false,
-    activeXRay: XRayContextResult? = null,
-    isLoadingXRay: Boolean = false,
-    onLoadXRay: (Long, Boolean) -> Unit = { _, _ -> },
+    activeSmartRecap: CatchMeUpResult? = null,
+    isLoadingSmartRecap: Boolean = false,
+    onLoadSmartRecap: (Long, Boolean) -> Unit = { _, _ -> },
     pendingSeekPositionMs: Long = -1L,
     pendingSeekLabel: String? = null,
     pendingSeekNonce: Int = 0,
-    openXRayNonce: Int = 0,
+    openSmartRecapNonce: Int = 0,
     preferredAudioLanguage: String = "",
     preferredSubtitleLanguage: String = "",
     trackPrefNonce: Int = 0,
@@ -194,7 +192,6 @@ fun FullscreenPlayerOverlay(
     onDismissCrunchTimeAlert: (String) -> Unit = {},
     onSwitchToSportsEntry: (LiveSportsChannelEntry) -> Unit = {},
     onTunePreviousChannel: () -> Unit = {},
-    onLoadCatchMeUp: (Long, Boolean) -> Unit = { _, _ -> },
     pinnedScoreGames: List<LiveSportsGame> = emptyList(),
     pinnedScoreGameIds: List<String> = emptyList(),
     onTogglePinScoreGame: (String) -> Unit = {},
@@ -216,8 +213,7 @@ fun FullscreenPlayerOverlay(
     val firstOsdFocus = remember { FocusRequester() }
     val statsCloseFocus = remember { FocusRequester() }
     val gamesSwitcherFocus = remember { FocusRequester() }
-    val recapCloseFocus = remember { FocusRequester() }
-    val xrayCloseFocus = remember { FocusRequester() }
+    val smartRecapCloseFocus = remember { FocusRequester() }
     val momentsCloseFocus = remember { FocusRequester() }
     val miniGuideCloseFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
@@ -272,21 +268,20 @@ fun FullscreenPlayerOverlay(
     var cachedCaptionLines by remember(target) { mutableStateOf<List<String>>(emptyList()) }
     var showStatsOverlay by remember(target) { mutableStateOf(false) }
     var showGamesSwitcher by remember(target) { mutableStateOf(false) }
-    var showRecapOverlay by remember(target) { mutableStateOf(false) }
-    var showXRayOverlay by remember(target) { mutableStateOf(false) }
+    var showSmartRecapOverlay by remember(target) { mutableStateOf(false) }
     var showMomentsOverlay by remember(target) { mutableStateOf(false) }
     var showMiniGuide by remember(target) { mutableStateOf(false) }
     var miniGuideFilter by remember { mutableStateOf("all") }
     var toastAlertIdShown by remember { mutableStateOf<String?>(null) }
     var showCrunchToast by remember { mutableStateOf(false) }
     var captionProbeTick by remember(target) { mutableIntStateOf(0) }
-    val anySubOverlayOpen = showStatsOverlay || showGamesSwitcher || showRecapOverlay || showXRayOverlay || showMomentsOverlay || showMiniGuide
+    val anySubOverlayOpen = showStatsOverlay || showGamesSwitcher || showSmartRecapOverlay || showMomentsOverlay || showMiniGuide
     var highlights by remember(mediaKey) { mutableStateOf(HighlightTimelineCache.highlightsFor(mediaKey)) }
     var lastHighlightCueWallMs by remember(mediaKey) { mutableLongStateOf(0L) }
     var lastCommercialStateForHl by remember(mediaKey) { mutableStateOf(false) }
     var lastMatchedScoreKey by remember(mediaKey) { mutableStateOf("") }
     var lastHandledSeekNonce by remember(target) { mutableIntStateOf(pendingSeekNonce) }
-    var lastHandledXRayNonce by remember(target) { mutableIntStateOf(openXRayNonce) }
+    var lastHandledSmartRecapNonce by remember(target) { mutableIntStateOf(openSmartRecapNonce) }
 
     val commercialKeywords = remember(target, epgByStreamId) {
         when (target) {
@@ -879,20 +874,19 @@ fun FullscreenPlayerOverlay(
         }
     }
 
-    LaunchedEffect(openXRayNonce) {
-        if (openXRayNonce != lastHandledXRayNonce) {
-            lastHandledXRayNonce = openXRayNonce
+    LaunchedEffect(openSmartRecapNonce) {
+        if (openSmartRecapNonce != lastHandledSmartRecapNonce) {
+            lastHandledSmartRecapNonce = openSmartRecapNonce
             showStatsOverlay = false
             showGamesSwitcher = false
-            showRecapOverlay = false
             showMomentsOverlay = false
             showMiniGuide = false
-            showXRayOverlay = true
-            onLoadXRay(atomicPlaybackPosMs.get().coerceAtLeast(0L), false)
+            showSmartRecapOverlay = true
+            onLoadSmartRecap(atomicPlaybackPosMs.get().coerceAtLeast(0L), false)
         }
     }
 
-    LaunchedEffect(showOsd, showStatsOverlay, showGamesSwitcher, showRecapOverlay, showXRayOverlay, showMomentsOverlay, showMiniGuide, target, errorMessage) {
+    LaunchedEffect(showOsd, showStatsOverlay, showGamesSwitcher, showSmartRecapOverlay, showMomentsOverlay, showMiniGuide, target, errorMessage) {
         when {
             showMiniGuide -> {
                 delay(100L)
@@ -902,13 +896,9 @@ fun FullscreenPlayerOverlay(
                 delay(100L)
                 runCatching { momentsCloseFocus.requestFocus() }
             }
-            showXRayOverlay -> {
+            showSmartRecapOverlay -> {
                 delay(100L)
-                runCatching { xrayCloseFocus.requestFocus() }
-            }
-            showRecapOverlay -> {
-                delay(100L)
-                runCatching { recapCloseFocus.requestFocus() }
+                runCatching { smartRecapCloseFocus.requestFocus() }
             }
             showGamesSwitcher -> {
                 delay(100L)
@@ -987,8 +977,7 @@ fun FullscreenPlayerOverlay(
         when {
             showMiniGuide -> showMiniGuide = false
             showMomentsOverlay -> showMomentsOverlay = false
-            showXRayOverlay -> showXRayOverlay = false
-            showRecapOverlay -> showRecapOverlay = false
+            showSmartRecapOverlay -> showSmartRecapOverlay = false
             showGamesSwitcher -> showGamesSwitcher = false
             showStatsOverlay -> showStatsOverlay = false
         }
@@ -1648,16 +1637,9 @@ fun FullscreenPlayerOverlay(
                                 osdTick++
                             }
                         }
-                        val canRecap = matchedGame != null || aiCcEngineActive || (isSeekableStream && CaptionTimelineCache.cueCount(mediaKey) > 0)
-                        if (canRecap) {
-                            PlayerPillButton("Recap", accent = true) {
-                                showRecapOverlay = true
-                                onLoadCatchMeUp(positionMs, false)
-                            }
-                        }
-                        PlayerPillButton("X-Ray ✦", accent = true) {
-                            showXRayOverlay = true
-                            onLoadXRay(positionMs, false)
+                        PlayerPillButton("Smart Recap ✦", accent = true) {
+                            showSmartRecapOverlay = true
+                            onLoadSmartRecap(positionMs, false)
                         }
                         if (isSeekableStream) {
                             val nextHl = HighlightTimelineCache.nextAfter(mediaKey, positionMs)
@@ -2056,7 +2038,7 @@ fun FullscreenPlayerOverlay(
         }
 
         AnimatedVisibility(
-            visible = showRecapOverlay,
+            visible = showSmartRecapOverlay,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -2064,14 +2046,14 @@ fun FullscreenPlayerOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f)),
+                    .background(Color.Black.copy(alpha = 0.58f)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth(0.76f)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(TvColors.Background.copy(alpha = 0.94f))
+                        .background(TvColors.Background.copy(alpha = 0.95f))
                         .border(1.dp, TvColors.HuluGreen.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                         .padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -2087,13 +2069,13 @@ fun FullscreenPlayerOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "CATCH ME UP",
+                                    text = "SMART RECAP",
                                     color = TvColors.HuluGreen,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Black,
                                     letterSpacing = 1.0.sp
                                 )
-                                activeCatchMeUp?.source?.takeIf { it.isNotBlank() }?.let { src ->
+                                activeSmartRecap?.source?.takeIf { it.isNotBlank() }?.let { src ->
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
@@ -2103,7 +2085,7 @@ fun FullscreenPlayerOverlay(
                                         Text(src, color = TvColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
-                                if (isLoadingCatchMeUp) {
+                                if (isLoadingSmartRecap) {
                                     CircularProgressIndicator(
                                         color = TvColors.HuluGreen,
                                         strokeWidth = 2.dp,
@@ -2112,51 +2094,60 @@ fun FullscreenPlayerOverlay(
                                 }
                             }
                             Text(
-                                text = activeCatchMeUp?.headline ?: "Building recap…",
+                                text = activeSmartRecap?.headline ?: "Building Smart Recap…",
                                 color = TvColors.TextPrimary,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            activeSmartRecap?.subtitle?.takeIf { it.isNotBlank() && it != activeSmartRecap.headline }?.let { sub ->
+                                Text(
+                                    text = sub,
+                                    color = TvColors.TextMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             PlayerPillButton(
-                                label = if (isLoadingCatchMeUp) "Loading…" else "Refresh (Cloud)",
+                                label = if (isLoadingSmartRecap) "Loading…" else "Refresh (Cloud)",
                                 accent = true
                             ) {
-                                if (!isLoadingCatchMeUp) {
-                                    onLoadCatchMeUp(positionMs, true)
+                                if (!isLoadingSmartRecap) {
+                                    onLoadSmartRecap(positionMs, true)
                                 }
                             }
                             PlayerPillButton(
                                 label = "Close",
                                 primary = true,
-                                modifier = Modifier.focusRequester(recapCloseFocus)
+                                modifier = Modifier.focusRequester(smartRecapCloseFocus)
                             ) {
-                                showRecapOverlay = false
+                                showSmartRecapOverlay = false
                                 osdTick++
                                 runCatching { rootFocusRequester.requestFocus() }
                             }
                         }
                     }
 
-                    if (isLoadingCatchMeUp && activeCatchMeUp == null) {
+                    if (isLoadingSmartRecap && activeSmartRecap == null) {
                         Text(
-                            text = "Pulling latest context from stats and captions…",
+                            text = "Pulling stats, captions, and live context…",
                             color = TvColors.TextSecondary,
                             fontSize = 14.sp
                         )
-                    } else if (activeCatchMeUp != null) {
+                    } else if (activeSmartRecap != null) {
                         Text(
-                            text = activeCatchMeUp.summary,
+                            text = activeSmartRecap.summary,
                             color = TvColors.TextPrimary,
                             fontSize = 15.sp,
                             lineHeight = 22.sp,
                             maxLines = 6,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (activeCatchMeUp.bullets.isNotEmpty()) {
+                        if (activeSmartRecap.bullets.isNotEmpty()) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2165,7 +2156,14 @@ fun FullscreenPlayerOverlay(
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                activeCatchMeUp.bullets.forEach { bullet ->
+                                Text(
+                                    text = "HIGHLIGHTS & STATS",
+                                    color = TvColors.TextMuted,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
+                                )
+                                activeSmartRecap.bullets.forEach { bullet ->
                                     Text(
                                         text = "•  $bullet",
                                         color = TvColors.TextSecondary,
@@ -2177,90 +2175,24 @@ fun FullscreenPlayerOverlay(
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        // #1 Live X-Ray Side Panel
-        AnimatedVisibility(
-            visible = showXRayOverlay,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxWidth(0.42f)
-                        .padding(28.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(TvColors.Surface.copy(alpha = 0.96f))
-                        .border(1.dp, TvColors.HairlineStrong, RoundedCornerShape(14.dp))
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "X-RAY · ${activeXRay?.source?.uppercase() ?: "LIVE CONTEXT"}",
-                                color = TvColors.Accent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.0.sp
-                            )
-                            Text(
-                                text = activeXRay?.title ?: "Inspecting current stream",
-                                color = TvColors.TextPrimary,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        PlayerPillButton(
-                            label = "Close",
-                            primary = true,
-                            modifier = Modifier.focusRequester(xrayCloseFocus)
-                        ) {
-                            showXRayOverlay = false
-                            osdTick++
-                            runCatching { rootFocusRequester.requestFocus() }
-                        }
-                    }
-                    if (isLoadingXRay && activeXRay == null) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(color = TvColors.Accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                            Text("Analyzing captions & guide info…", color = TvColors.TextSecondary, fontSize = 13.sp)
-                        }
-                    } else if (activeXRay != null) {
-                        Text(
-                            text = activeXRay.summary,
-                            color = TvColors.TextPrimary,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp
-                        )
-                        if (activeXRay.entities.isNotEmpty()) {
+                        if (activeSmartRecap.entities.isNotEmpty()) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(TvColors.SurfaceElevated)
                                     .border(1.dp, TvColors.Hairline, RoundedCornerShape(10.dp))
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                activeXRay.entities.forEach { entity ->
+                                Text(
+                                    text = "ON SCREEN & MENTIONED",
+                                    color = TvColors.Accent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
+                                )
+                                activeSmartRecap.entities.forEach { entity ->
                                     Column {
                                         Text(entity.name, color = TvColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         if (entity.detail.isNotBlank()) {
@@ -2268,11 +2200,6 @@ fun FullscreenPlayerOverlay(
                                         }
                                     }
                                 }
-                            }
-                        }
-                        PlayerPillButton(if (isLoadingXRay) "Refreshing…" else "Refresh (Cloud)") {
-                            if (!isLoadingXRay) {
-                                onLoadXRay(positionMs, true)
                             }
                         }
                     }

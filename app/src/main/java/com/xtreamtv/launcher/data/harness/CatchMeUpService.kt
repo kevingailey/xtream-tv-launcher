@@ -14,11 +14,15 @@ import java.net.URI
 @Serializable
 data class CatchMeUpResult(
     val headline: String,
+    val subtitle: String = "",
     val summary: String,
     val bullets: List<String> = emptyList(),
+    val entities: List<XRayEntity> = emptyList(),
     val source: String,
     val usedLlm: Boolean = false,
-    val generatedAtMs: Long = 0L
+    val generatedAtMs: Long = 0L,
+    val hasFrame: Boolean = false,
+    val thumbnailDataUrl: String? = null
 )
 
 class CatchMeUpService(
@@ -332,6 +336,387 @@ class CatchMeUpService(
             usedLlm = false,
             generatedAtMs = nowMs
         )
+    }
+
+    suspend fun buildSmartRecap(
+        title: String,
+        subtitle: String = "",
+        description: String = "",
+        cast: String = "",
+        director: String = "",
+        transcript: String = "",
+        minutesLookback: Int = 5,
+        gameSummary: GameStatsSummary? = null,
+        frameDataUrl: String? = null,
+        settings: LauncherSettings,
+        soulProfile: SoulProfile? = null,
+        localVisionReady: Boolean = false,
+        preferLocalOnly: Boolean = false,
+        forceCloud: Boolean = false,
+        localLlmRunner: (suspend (JsonArray) -> Result<ChatCompletionChoice>)? = null
+    ): CatchMeUpResult {
+        val nowMs = nowMsProvider()
+        val explicitLocal = settings.assistantChatModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
+        val useLocal = !forceCloud && (preferLocalOnly || explicitLocal) && localLlmRunner != null
+        val useRemote = !preferLocalOnly && !useLocal && canUseRemoteLlm(settings)
+        val visionModel = settings.assistantVisionModel.trim().ifBlank { settings.assistantChatModel }
+        val useRemoteVision = !preferLocalOnly && useRemote && !frameDataUrl.isNullOrBlank() &&
+            !visionModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true) &&
+            canUseRemoteLlm(settings.copy(assistantChatModel = visionModel))
+        val useLocalVision = useLocal && !preferLocalOnly && localVisionReady && !frameDataUrl.isNullOrBlank()
+
+        if (gameSummary != null) {
+            val awayLabel = gameSummary.awayAbbrev.ifBlank { gameSummary.awayTeam.ifBlank { "AWAY" } }
+            val homeLabel = gameSummary.homeAbbrev.ifBlank { gameSummary.homeTeam.ifBlank { "HOME" } }
+            val scorePart = if (gameSummary.awayScore.isNotBlank() && gameSummary.homeScore.isNotBlank()) {
+                "$awayLabel ${gameSummary.awayScore}–${gameSummary.homeScore} $homeLabel"
+            } else {
+                "$awayLabel @ $homeLabel"
+            }
+            val statusSuffix = if (gameSummary.statusDetail.isNotBlank()) " (${gameSummary.statusDetail})" else ""
+            val headline = "${gameSummary.league} · $scorePart$statusSuffix"
+
+            val bullets = mutableListOf<String>()
+            if (gameSummary.awayLinescores.isNotEmpty() && gameSummary.homeLinescores.isNotEmpty()) {
+                bullets.add("Periods: $awayLabel ${gameSummary.awayLinescores.joinToString("-")} | $homeLabel ${gameSummary.homeLinescores.joinToString("-")}")
+            }
+            val sitParts = mutableListOf<String>()
+            if (gameSummary.situationText.isNotBlank()) sitParts.add(gameSummary.situationText)
+            if (gameSummary.awayWinPct != null && gameSummary.homeWinPct != null) {
+                val fav = if (gameSummary.homeWinPct >= gameSummary.awayWinPct) "$homeLabel ${gameSummary.homeWinPct}%" else "$awayLabel ${gameSummary.awayWinPct}%"
+                sitParts.add("Win Prob: $fav")
+            }
+            if (sitParts.isNotEmpty()) bullets.add(sitParts.joinToString(" · "))
+
+            val entities = mutableListOf<XRayEntity>()
+            gameSummary.leaders.take(3).forEach { ldr ->
+                val cat = formatLeaderCategory(ldr.displayValue, ldr.category)
+                val stat = if (cat.isNotBlank()) "${ldr.displayValue} $cat" else ldr.displayValue
+                entities.add(XRayEntity(ldr.playerName, stat))
+            }
+            if (entities.isEmpty()) {
+                gameSummary.topPlayers.take(3).forEach { tp ->
+                    entities.add(XRayEntity(tp.playerName, tp.summaryLine))
+                }
+            }
+            if (gameSummary.leaders.isNotEmpty()) {
+                val ldrLine = gameSummary.leaders.take(2).joinToString(" · ") { ldr ->
+                    val cat = formatLeaderCategory(ldr.displayValue, ldr.category)
+                    if (cat.isNotBlank()) "${ldr.playerName} ${ldr.displayValue} $cat" else "${ldr.playerName} ${ldr.displayValue}"
+                }
+                bullets.add("Leaders: $ldrLine")
+            } else if (gameSummary.topPlayers.isNotEmpty()) {
+                val topLine = gameSummary.topPlayers.take(2).joinToString(" · ") { "${it.playerName} (${it.summaryLine})" }
+                bullets.add("Top: $topLine")
+            }
+            val edgeParts = mutableListOf<String>()
+            gameSummary.teamStats.firstOrNull()?.let { ts ->
+                edgeParts.add("${ts.label}: ${ts.awayValue} vs ${ts.homeValue}")
+            }
+            gameSummary.recentPlays.firstOrNull()?.text?.takeIf { it.isNotBlank() }?.let { play ->
+                edgeParts.add("Last: ${truncateAtWord(play, 88)}")
+            }
+            if (edgeParts.isNotEmpty()) bullets.add(edgeParts.joinToString(" · "))
+
+            val deterministicSummary = buildString {
+                append(scorePart)
+                if (gameSummary.statusDetail.isNotBlank()) append(" (${gameSummary.statusDetail})")
+                append(".")
+                if (gameSummary.situationText.isNotBlank()) {
+                    append(" ${gameSummary.situationText}.")
+                } else if (gameSummary.awayWinPct != null && gameSummary.homeWinPct != null) {
+                    val fav = if (gameSummary.homeWinPct >= gameSummary.awayWinPct) "$homeLabel (${gameSummary.homeWinPct}%)" else "$awayLabel (${gameSummary.awayWinPct}%)"
+                    append(" Win probability favors $fav.")
+                }
+                val lead = gameSummary.leaders.firstOrNull()
+                val lastPlay = gameSummary.recentPlays.firstOrNull()?.text?.takeIf { it.isNotBlank() }?.let { truncateAtWord(it, 100) }
+                if (lead != null && lastPlay != null) {
+                    val cat = formatLeaderCategory(lead.displayValue, lead.category)
+                    val leadStat = if (cat.isNotBlank()) "${lead.displayValue} $cat" else lead.displayValue
+                    append(" ${lead.playerName} leads with $leadStat; last play: $lastPlay.")
+                } else if (lead != null) {
+                    val cat = formatLeaderCategory(lead.displayValue, lead.category)
+                    val leadStat = if (cat.isNotBlank()) "${lead.displayValue} $cat" else lead.displayValue
+                    append(" ${lead.playerName} leads with $leadStat.")
+                } else if (lastPlay != null) {
+                    append(" Last play: $lastPlay.")
+                }
+            }.trim()
+
+            val cleanCaptions = filterBroadcastCaptions(transcript, maxChars = if (useLocal) 200 else 420)
+            if (useLocal || useRemote) {
+                val contextBlock = buildString {
+                    appendLine("Teams: $awayLabel vs $homeLabel")
+                    appendLine("Score: $scorePart")
+                    if (gameSummary.statusDetail.isNotBlank()) appendLine("Status: ${gameSummary.statusDetail}")
+                    if (gameSummary.situationText.isNotBlank()) appendLine("Situation: ${gameSummary.situationText}")
+                    gameSummary.leaders.firstOrNull()?.let { lead ->
+                        val cat = formatLeaderCategory(lead.displayValue, lead.category)
+                        val leadStat = if (cat.isNotBlank()) "${lead.displayValue} $cat" else lead.displayValue
+                        appendLine("Leader: ${lead.playerName} ($leadStat)")
+                    }
+                    gameSummary.recentPlays.take(if (useLocal) 1 else 3).forEach { p ->
+                        if (p.text.isNotBlank()) {
+                            appendLine("Play (${p.clock} ${p.period}): ${truncateAtWord(p.text, if (useLocal) 100 else 120)}")
+                        }
+                    }
+                    if (cleanCaptions.isNotBlank()) {
+                        appendLine("Commentary: $cleanCaptions")
+                    }
+                    if (useLocalVision || useRemoteVision) {
+                        appendLine("A live video frame is attached. Include any relevant on-screen chyron, scorebug, or player context.")
+                    }
+                }
+                val soulLine = if (useLocal) "" else soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
+                val sysPrompt = if (useLocal) {
+                    "Summarize the latest game events in 2 short plain-text sentences (max 38 words). State who is leading and what just happened. Use only the facts provided; do not repeat isolated percentages or stat codes."
+                } else {
+                    "You are a crisp TV Smart Recap announcer combining live stats, commentary, and on-screen context. Reply with 'SUMMARY: <2 concise plain-text sentences, max 45 words>' and optionally up to 2 'ENTITY: <Name> | <short context>' lines.$soulLine"
+                }
+                val userMsg = if (useLocalVision || useRemoteVision) {
+                    OpenAiAssistantClient.buildUserMessage(contextBlock, frameDataUrl, detail = "low")
+                } else {
+                    OpenAiAssistantClient.buildUserMessage(contextBlock)
+                }
+                val messages = JsonArray(
+                    listOf(
+                        buildJsonObject { put("role", "system"); put("content", sysPrompt) },
+                        userMsg
+                    )
+                )
+                val maxTok = if (useLocal) 112 else 220
+                val llmRes = if (useLocal) {
+                    localLlmRunner!!(messages)
+                } else {
+                    llmClient.chatCompletion(
+                        baseUrl = settings.assistantBaseUrl,
+                        apiKey = settings.assistantApiKey,
+                        model = if (useRemoteVision) visionModel else settings.assistantChatModel,
+                        messages = messages,
+                        tools = JsonArray(emptyList()),
+                        maxTokens = maxTok
+                    )
+                }
+                val usedFrame = (useLocalVision || useRemoteVision) && llmRes.isSuccess
+                val llmRaw = llmRes.getOrNull()?.content.orEmpty()
+                val (parsedSummary, parsedEntities, _) = parseSmartRecapOutput(llmRaw)
+                val finalSummary = sanitizeRecapText(parsedSummary.ifBlank { llmRaw }, maxChars = 340)
+                if (finalSummary.isNotBlank() && (!useLocal || !isLowQualitySummary(finalSummary))) {
+                    val mergedEntities = (parsedEntities + entities)
+                        .distinctBy { it.name.lowercase() }
+                        .take(4)
+                    val srcLabel = buildString {
+                        if (usedFrame) append("Screen + ")
+                        append("Live Stats")
+                        if (cleanCaptions.isNotBlank()) append(" + AI CC")
+                        append(if (preferLocalOnly) " + Local AI" else if (useLocal) " + On-Device AI" else " + AI")
+                    }
+                    return CatchMeUpResult(
+                        headline = headline,
+                        subtitle = subtitle,
+                        summary = finalSummary,
+                        bullets = bullets.take(4),
+                        entities = mergedEntities,
+                        source = srcLabel,
+                        usedLlm = true,
+                        generatedAtMs = nowMs,
+                        hasFrame = usedFrame,
+                        thumbnailDataUrl = if (usedFrame) frameDataUrl else null
+                    )
+                }
+            }
+
+            return CatchMeUpResult(
+                headline = headline,
+                subtitle = subtitle,
+                summary = deterministicSummary,
+                bullets = bullets.take(4),
+                entities = entities.take(4),
+                source = "Live Stats",
+                usedLlm = false,
+                generatedAtMs = nowMs
+            )
+        }
+
+        // Non-sports Smart Recap (Live, Catch-Up, Movie, Episode)
+        val safeTitle = title.ifBlank { "Now Playing" }
+        val cleanDesc = description.trim().take(if (useLocal) 180 else 600)
+        val cleanCaptions = filterBroadcastCaptions(transcript, maxChars = if (useLocal) 420 else 2_000)
+
+        val fallbackEntities = mutableListOf<XRayEntity>()
+        if (director.isNotBlank()) fallbackEntities.add(XRayEntity(director.trim(), "Director"))
+        if (cast.isNotBlank()) {
+            cast.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(3).forEach { actor ->
+                fallbackEntities.add(XRayEntity(actor, "Cast"))
+            }
+        }
+        if (fallbackEntities.size < 4 && cleanCaptions.isNotBlank()) {
+            extractMentionedEntities(cleanCaptions, safeTitle)
+                .filterNot { name -> fallbackEntities.any { it.name.equals(name, ignoreCase = true) } }
+                .take(4 - fallbackEntities.size)
+                .forEach { fallbackEntities.add(XRayEntity(it, "Mentioned in captions")) }
+        }
+
+        if (useLocal || useRemote) {
+            val contextBlock = buildString {
+                append("Title: $safeTitle")
+                if (subtitle.isNotBlank()) append(" ($subtitle)")
+                appendLine()
+                if (cleanDesc.isNotBlank()) appendLine("Guide Info: $cleanDesc")
+                if (director.isNotBlank()) appendLine("Director: $director")
+                if (cast.isNotBlank()) appendLine("Cast: $cast")
+                if (cleanCaptions.isNotBlank()) appendLine("Recent Captions (${minutesLookback}m): $cleanCaptions")
+                if (useLocalVision || useRemoteVision) {
+                    appendLine("A live video frame is attached. Read any visible lower-thirds, chyrons, scorebugs, logos, or faces.")
+                }
+                appendLine()
+                if (useLocal) {
+                    appendLine("Plain text only:")
+                    appendLine("SUMMARY: <2 short complete sentences on what is on and what just happened>")
+                    appendLine("ENTITY: <Name> | <short detail> (max 2 lines)")
+                } else {
+                    appendLine("Respond ONLY in plain text (no markdown):")
+                    appendLine("SUMMARY: <2 crisp sentences covering what is on and what just happened>")
+                    appendLine("ENTITY: <Name or Topic> | <1 short line of context> (up to 4 lines)")
+                    appendLine("- <optional concise bullet highlight, up to 3 lines>")
+                }
+            }
+            val soulLine = if (useLocal) "" else soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
+            val sysPrompt = if (useLocal) {
+                "Smart Recap TV assistant. Write 1-2 complete plain-text sentences using only the guide info and captions. Ignore ads and incomplete speech; do not invent visual details unless an image is provided."
+            } else {
+                "You are a concise TV Smart Recap assistant combining catch-up summary and live X-Ray context. Ignore stray ads or garbled ASR fragments. Plain text only, no markdown.$soulLine"
+            }
+            val userMsg = if (useLocalVision || useRemoteVision) {
+                OpenAiAssistantClient.buildUserMessage(contextBlock, frameDataUrl, detail = "low")
+            } else {
+                OpenAiAssistantClient.buildUserMessage(contextBlock)
+            }
+            val messages = JsonArray(
+                listOf(
+                    buildJsonObject { put("role", "system"); put("content", sysPrompt) },
+                    userMsg
+                )
+            )
+            val maxTok = if (useLocal) 112 else 260
+            val llmRes = if (useLocal) {
+                localLlmRunner!!(messages)
+            } else {
+                llmClient.chatCompletion(
+                    baseUrl = settings.assistantBaseUrl,
+                    apiKey = settings.assistantApiKey,
+                    model = if (useRemoteVision) visionModel else settings.assistantChatModel,
+                    messages = messages,
+                    tools = JsonArray(emptyList()),
+                    maxTokens = maxTok
+                )
+            }
+            val usedFrame = (useLocalVision || useRemoteVision) && llmRes.isSuccess
+            val llmRaw = llmRes.getOrNull()?.content.orEmpty()
+            val (parsedSummary, parsedEntities, parsedBullets) = parseSmartRecapOutput(llmRaw)
+            val finalSummary = sanitizeRecapText(parsedSummary, maxChars = 340)
+            if (finalSummary.isNotBlank() && (!useLocal || !isLowQualitySummary(finalSummary))) {
+                val mergedEntities = (parsedEntities + fallbackEntities)
+                    .distinctBy { it.name.lowercase() }
+                    .take(4)
+                val srcLabel = buildString {
+                    if (usedFrame) append("Screen + ")
+                    if (cleanCaptions.isNotBlank()) append("AI CC + ") else append("Guide + ")
+                    append(if (preferLocalOnly) "Local AI" else if (useLocal) "On-Device AI" else "AI")
+                }
+                return CatchMeUpResult(
+                    headline = safeTitle,
+                    subtitle = subtitle,
+                    summary = finalSummary,
+                    bullets = parsedBullets,
+                    entities = mergedEntities,
+                    source = srcLabel,
+                    usedLlm = true,
+                    generatedAtMs = nowMs,
+                    hasFrame = usedFrame,
+                    thumbnailDataUrl = if (usedFrame) frameDataUrl else null
+                )
+            }
+        }
+
+        // Deterministic offline fallback
+        val sentences = cleanCaptions
+            .split(sentenceSplitRegex)
+            .map { it.trim() }
+            .filter { it.length >= 10 }
+        val fallbackSummary = buildString {
+            if (cleanDesc.isNotBlank()) append(cleanDesc)
+            if (sentences.isNotEmpty()) {
+                if (isNotEmpty()) append(" ")
+                append(truncateAtWord(sentences.takeLast(2).joinToString(" "), 220))
+            }
+            if (isEmpty()) {
+                append("Watching $safeTitle. Turn on AI CC or configure an LLM API in Settings for richer Smart Recaps.")
+            }
+        }.trim()
+        val fallbackBullets = if (sentences.size > 2) {
+            sentences.takeLast(3).map { truncateAtWord(it, 110) }
+        } else {
+            emptyList()
+        }
+        return CatchMeUpResult(
+            headline = safeTitle,
+            subtitle = subtitle,
+            summary = truncateAtWord(fallbackSummary, 340),
+            bullets = fallbackBullets,
+            entities = fallbackEntities.take(4),
+            source = if (cleanCaptions.isNotBlank()) "AI CC + Guide" else "Guide Info",
+            usedLlm = false,
+            generatedAtMs = nowMs
+        )
+    }
+
+    private fun parseSmartRecapOutput(raw: String): Triple<String, List<XRayEntity>, List<String>> {
+        val cleaned = stripReasoningAndMarkdown(raw)
+        if (cleaned.isBlank()) return Triple("", emptyList(), emptyList())
+        val lines = cleaned.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val explicitSummary = lines.firstOrNull { it.startsWith("SUMMARY:", ignoreCase = true) }
+            ?.substringAfter(':')?.trim()
+        val entities = lines.filter { it.startsWith("ENTITY:", ignoreCase = true) }
+            .mapNotNull { line ->
+                val body = line.substringAfter(':').trim()
+                val name = body.substringBefore('|').trim()
+                val detail = body.substringAfter('|', "").trim()
+                if (name.isBlank()) null else XRayEntity(name, detail)
+            }
+            .take(4)
+        val bullets = lines.filter { it.startsWith("- ") || it.startsWith("• ") }
+            .map { truncateAtWord(it.removePrefix("- ").removePrefix("• ").trim(), 110) }
+            .take(3)
+        val fallbackSummary = lines
+            .filterNot {
+                it.startsWith("ENTITY:", ignoreCase = true) ||
+                    it.startsWith("- ") ||
+                    it.startsWith("• ")
+            }
+            .joinToString(" ")
+        return Triple(explicitSummary?.ifBlank { fallbackSummary } ?: fallbackSummary, entities, bullets)
+    }
+
+    private fun extractMentionedEntities(captions: String, title: String): List<String> {
+        val stopWords = setOf(
+            "The", "This", "That", "There", "Here", "What", "When", "Where", "Which", "While",
+            "After", "Before", "About", "Because", "Right", "Going", "Today", "Tonight", "Again",
+            "Just", "Back", "Down", "From", "With", "Have", "Will", "Would", "Could", "Should",
+            "Yeah", "Okay", "Well", "Look", "Good", "Great", "Very", "Much", "Some", "More"
+        )
+        val counts = LinkedHashMap<String, Int>()
+        val titleLower = title.lowercase()
+        val matches = Regex("""\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){0,2}\b""").findAll(captions)
+        for (m in matches) {
+            val phrase = m.value.trim()
+            if (phrase in stopWords || phrase.lowercase() in titleLower) continue
+            counts[phrase] = (counts[phrase] ?: 0) + 1
+        }
+        return counts.entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+            .take(4)
     }
 
     companion object {

@@ -197,17 +197,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     )
     private val catchMeUpService by lazy { CatchMeUpService(assistantClient) }
     private val aiIntelligenceService by lazy { AiTvIntelligenceService(assistantClient) }
-    private data class CachedRecapEntry(
+    private data class CachedSmartRecapEntry(
         val mediaKey: String,
         val result: CatchMeUpResult,
         val generatedAtMs: Long,
         val minutes: Int,
-        val playbackGen: Long
-    )
-    private data class CachedXRayEntry(
-        val mediaKey: String,
-        val result: XRayContextResult,
-        val generatedAtMs: Long,
         val playbackGen: Long,
         val isAiResult: Boolean
     )
@@ -215,12 +209,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val curatorCache = mutableMapOf<String, CuratorResult>()
     private val dismissedCrunchTimeIds = mutableSetOf<String>()
     private val playbackGeneration = AtomicLong(0L)
-    private val recapRequestSeq = AtomicLong(0L)
-    private val xrayRequestSeq = AtomicLong(0L)
+    private val smartRecapRequestSeq = AtomicLong(0L)
     @Volatile
-    private var cachedRecapEntry: CachedRecapEntry? = null
-    @Volatile
-    private var cachedXRayEntry: CachedXRayEntry? = null
+    private var cachedSmartRecap: CachedSmartRecapEntry? = null
     private var backgroundAiPreGenJob: Job? = null
     private val reminderStore = ShowReminderStore(File(application.filesDir, "show_reminders.json"))
     private val assistantClient = OpenAiAssistantClient(
@@ -704,7 +695,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { sportsRepository.loadPersistedAsync() }
         observeSportsBoard()
         startSportsRefresher()
-        startBackgroundRecapXRayLoop()
+        startBackgroundSmartRecapLoop()
     }
 
     private fun registerNetworkCallback() {
@@ -2062,8 +2053,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 it.copy(
                     catchUpOverlay = null,
                     detailsOverlay = null,
-                    activeCatchMeUp = null,
-                    isLoadingCatchMeUp = false,
+                    activeSmartRecap = null,
+                    isLoadingSmartRecap = false,
                     fullscreenPlayback = FullscreenPlaybackTarget.Live(
                         channel = channel,
                         channelList = channelList.ifEmpty { listOf(channel) },
@@ -2152,8 +2143,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 catchUpOverlay = null,
                 detailsOverlay = null,
-                activeCatchMeUp = null,
-                isLoadingCatchMeUp = false,
+                activeSmartRecap = null,
+                isLoadingSmartRecap = false,
                 fullscreenPlayback = FullscreenPlaybackTarget.CatchUp(
                     channel = channel,
                     program = program,
@@ -2227,8 +2218,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 detailsOverlay = null,
-                activeCatchMeUp = null,
-                isLoadingCatchMeUp = false,
+                activeSmartRecap = null,
+                isLoadingSmartRecap = false,
                 fullscreenPlayback = FullscreenPlaybackTarget.Movie(
                     movie = movie,
                     streamUrl = url,
@@ -2313,8 +2304,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 detailsOverlay = null,
-                activeCatchMeUp = null,
-                isLoadingCatchMeUp = false,
+                activeSmartRecap = null,
+                isLoadingSmartRecap = false,
                 fullscreenPlayback = FullscreenPlaybackTarget.Episode(
                     series = series,
                     episode = episode,
@@ -2443,8 +2434,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             recomputeSportsHudState(
                 it.copy(
                     hasPreviousChannel = previousLiveChannelId.isNotBlank(),
-                    activeCatchMeUp = null,
-                    isLoadingCatchMeUp = false,
+                    activeSmartRecap = null,
+                    isLoadingSmartRecap = false,
                     fullscreenPlayback = current.copy(
                         channel = nextChannel,
                         streamUrl = url,
@@ -2469,8 +2460,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     fullscreenPlayback = null,
                     activeGameStats = null,
                     isLoadingGameStats = false,
-                    activeCatchMeUp = null,
-                    isLoadingCatchMeUp = false
+                    activeSmartRecap = null,
+                    isLoadingSmartRecap = false
                 )
             )
         }
@@ -3800,7 +3791,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         return if (ageMin <= 0) " (just now)" else " (${ageMin}m ago)"
     }
 
-    private fun startBackgroundRecapXRayLoop() {
+    private fun startBackgroundSmartRecapLoop() {
         backgroundAiPreGenJob?.cancel()
         backgroundAiPreGenJob = viewModelScope.launch {
             _uiState
@@ -3808,11 +3799,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 .distinctUntilChanged()
                 .collectLatest { currentKey ->
                     playbackGeneration.incrementAndGet()
-                    cachedRecapEntry = null
-                    cachedXRayEntry = null
+                    cachedSmartRecap = null
                     val curState = _uiState.value
-                    if (curState.activeCatchMeUp != null || curState.activeXRay != null) {
-                        _uiState.update { it.copy(activeCatchMeUp = null, activeXRay = null) }
+                    if (curState.activeSmartRecap != null) {
+                        _uiState.update { it.copy(activeSmartRecap = null) }
                     }
                     if (currentKey.isBlank()) return@collectLatest
                     delay(BACKGROUND_AI_INITIAL_DELAY_MS)
@@ -3822,10 +3812,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         if (liveKey != currentKey) return@collectLatest
                         val now = System.currentTimeMillis()
                         if (isForeground && localLlm.isModelReady() && !localLlm.isInferenceInFlight() && state.assistantState.phase == AssistantPhase.IDLE) {
-                            val recapEntry = cachedRecapEntry
-                            if (recapEntry == null || recapEntry.mediaKey != currentKey || now - recapEntry.generatedAtMs >= BACKGROUND_AI_REFRESH_INTERVAL_MS) {
+                            val entry = cachedSmartRecap
+                            val refreshMs = if (entry?.isAiResult == false) BACKGROUND_AI_FALLBACK_TTL_MS else BACKGROUND_AI_REFRESH_INTERVAL_MS
+                            if (entry == null || entry.mediaKey != currentKey || now - entry.generatedAtMs >= refreshMs) {
                                 try {
-                                    catchMeUpForHarness(
+                                    buildSmartRecapForHarness(
                                         query = "",
                                         minutes = 5,
                                         positionMs = activePlaybackPositionMs,
@@ -3837,28 +3828,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                                 } catch (_: Throwable) {
                                 }
                             }
-
-                            delay(3_000L)
-                            val afterRecapState = _uiState.value
-                            val afterKey = afterRecapState.fullscreenPlayback?.let { CaptionTimelineCache.mediaKeyFor(it) }.orEmpty()
-                            if (afterKey != currentKey) return@collectLatest
-                            if (isForeground && !localLlm.isInferenceInFlight() && afterRecapState.assistantState.phase == AssistantPhase.IDLE) {
-                                val nowAfter = System.currentTimeMillis()
-                                val xrayEntry = cachedXRayEntry
-                                val xrayRefreshMs = if (xrayEntry?.isAiResult == false) BACKGROUND_AI_FALLBACK_TTL_MS else BACKGROUND_AI_REFRESH_INTERVAL_MS
-                                if (xrayEntry == null || xrayEntry.mediaKey != currentKey || nowAfter - xrayEntry.generatedAtMs >= xrayRefreshMs) {
-                                    try {
-                                        loadLiveXRayForApi(
-                                            positionMs = activePlaybackPositionMs,
-                                            forceCloud = false,
-                                            preferLocalOnly = true
-                                        )
-                                    } catch (ce: CancellationException) {
-                                        throw ce
-                                    } catch (_: Throwable) {
-                                    }
-                                }
-                            }
                         }
                         delay(BACKGROUND_AI_POLL_INTERVAL_MS)
                     }
@@ -3866,37 +3835,55 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun loadCatchMeUp(positionMs: Long = -1L, minutes: Int = 5, forceCloud: Boolean = false) {
+    fun loadSmartRecap(positionMs: Long = -1L, minutes: Int = 5, forceCloud: Boolean = false) {
         val reqGen = playbackGeneration.get()
-        val reqId = recapRequestSeq.incrementAndGet()
+        val reqId = smartRecapRequestSeq.incrementAndGet()
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingCatchMeUp = true) }
+            _uiState.update { it.copy(isLoadingSmartRecap = true) }
             val result = try {
-                catchMeUpForHarness(query = "", minutes = minutes, positionMs = positionMs, forceCloud = forceCloud)
+                buildSmartRecapForHarness(query = "", minutes = minutes, positionMs = positionMs, forceCloud = forceCloud)
             } catch (ce: CancellationException) {
-                if (recapRequestSeq.get() == reqId) {
-                    _uiState.update { it.copy(isLoadingCatchMeUp = false) }
+                if (smartRecapRequestSeq.get() == reqId) {
+                    _uiState.update { it.copy(isLoadingSmartRecap = false) }
                 }
                 throw ce
             } catch (err: Throwable) {
                 CatchMeUpResult(
-                    headline = "Catch Me Up",
-                    summary = "Could not build recap right now: ${err.message}",
+                    headline = "Smart Recap",
+                    summary = "Could not build Smart Recap right now: ${err.message}",
                     source = "Error"
                 )
             }
             _uiState.update { state ->
-                val sameSession = playbackGeneration.get() == reqGen && recapRequestSeq.get() == reqId
-                val isLatest = recapRequestSeq.get() == reqId
+                val sameSession = playbackGeneration.get() == reqGen && smartRecapRequestSeq.get() == reqId
+                val isLatest = smartRecapRequestSeq.get() == reqId
                 state.copy(
-                    activeCatchMeUp = if (sameSession) result else state.activeCatchMeUp,
-                    isLoadingCatchMeUp = if (isLatest) false else state.isLoadingCatchMeUp
+                    activeSmartRecap = if (sameSession) result else state.activeSmartRecap,
+                    isLoadingSmartRecap = if (isLatest) false else state.isLoadingSmartRecap
                 )
             }
         }
     }
 
+    fun loadCatchMeUp(positionMs: Long = -1L, minutes: Int = 5, forceCloud: Boolean = false) {
+        loadSmartRecap(positionMs = positionMs, minutes = minutes, forceCloud = forceCloud)
+    }
+
     suspend fun catchMeUpForHarness(
+        query: String = "",
+        minutes: Int = 5,
+        positionMs: Long = -1L,
+        forceCloud: Boolean = false,
+        preferLocalOnly: Boolean = false
+    ): CatchMeUpResult = buildSmartRecapForHarness(
+        query = query,
+        minutes = minutes,
+        positionMs = positionMs,
+        forceCloud = forceCloud,
+        preferLocalOnly = preferLocalOnly
+    )
+
+    suspend fun buildSmartRecapForHarness(
         query: String = "",
         minutes: Int = 5,
         positionMs: Long = -1L,
@@ -3906,13 +3893,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val mins = minutes.coerceIn(1, 10)
         val state = _uiState.value
         val cleanQuery = query.trim()
+        val priority = if (preferLocalOnly) InferencePriority.BACKGROUND_RECAP else InferencePriority.MANUAL_AI
 
         if (cleanQuery.isNotBlank()) {
             val summary = getGameStatsForHarness(query = cleanQuery, league = "", eventId = "").second
             if (summary != null) {
-                return catchMeUpService.buildGameRecap(
-                    summary = summary,
-                    recentCaptions = "",
+                return catchMeUpService.buildSmartRecap(
+                    title = cleanQuery,
+                    gameSummary = summary,
                     settings = state.settings,
                     soulProfile = soulStore.current(),
                     preferLocalOnly = preferLocalOnly,
@@ -3923,8 +3911,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                                 assistantClient,
                                 msgs,
                                 JsonArray(emptyList()),
-                                maxTokens = 88,
-                                priority = if (preferLocalOnly) InferencePriority.BACKGROUND_RECAP else InferencePriority.MANUAL_AI
+                                maxTokens = 112,
+                                priority = priority
                             )
                         }
                     } else null
@@ -3939,180 +3927,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
         val target = state.fullscreenPlayback ?: return CatchMeUpResult(
             headline = "Nothing Playing",
-            summary = "Start a live channel, game, movie, or show to get a quick recap.",
+            summary = "Start a live channel, game, movie, or show to get a Smart Recap.",
             source = "Idle"
         )
         val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
         val startGen = playbackGeneration.get()
         val nowMs = System.currentTimeMillis()
         if (!forceCloud && !preferLocalOnly) {
-            cachedRecapEntry?.takeIf {
-                it.mediaKey == mediaKey &&
-                    it.playbackGen == startGen &&
-                    it.minutes == mins &&
-                    nowMs - it.generatedAtMs <= BACKGROUND_AI_CACHE_MAX_AGE_MS
-            }?.let { entry ->
-                val baseSrc = entry.result.source.substringBefore(" (")
-                return entry.result.copy(source = "$baseSrc${formatAgeSuffix(entry.generatedAtMs, nowMs)}")
-            }
-        }
-
-        val games = if (state.sportsGames.isEmpty()) {
-            sportsRepository.refreshDefaultLeagues(force = false).games
-        } else {
-            state.sportsGames
-        }
-        val liveCaptionsShort = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(90) else ""
-        val matchedGame = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, liveCaptionsShort, state.epgByStreamId)
-
-        if (matchedGame != null) {
-            val g = matchedGame.game
-            val summary = sportsRepository.getGameStatsSummary(g, force = false) ?: GameStatsSummary(
-                eventId = g.id,
-                league = g.league,
-                statusDetail = g.statusDetail,
-                state = g.state,
-                awayTeam = g.awayTeam,
-                awayAbbrev = g.awayAbbrev,
-                awayScore = g.awayScore,
-                homeTeam = g.homeTeam,
-                homeAbbrev = g.homeAbbrev,
-                homeScore = g.homeScore,
-                awayLinescores = g.awayLinescores,
-                homeLinescores = g.homeLinescores,
-                situationText = g.situationText,
-                leaders = g.leaders
-            )
-            val captions = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
-            val built = catchMeUpService.buildGameRecap(
-                summary = summary,
-                recentCaptions = captions,
-                settings = state.settings,
-                soulProfile = soulStore.current(),
-                preferLocalOnly = preferLocalOnly,
-                forceCloud = forceCloud,
-                localLlmRunner = if (localLlm.isModelReady()) {
-                    { msgs ->
-                        localLlm.completeWithLocalServer(
-                            assistantClient,
-                            msgs,
-                            JsonArray(emptyList()),
-                            maxTokens = 88,
-                            priority = if (preferLocalOnly) InferencePriority.BACKGROUND_RECAP else InferencePriority.MANUAL_AI
-                        )
-                    }
-                } else null
-            )
-            val stillSame = playbackGeneration.get() == startGen &&
-                _uiState.value.fullscreenPlayback?.let { CaptionTimelineCache.mediaKeyFor(it) } == mediaKey
-            if (stillSame) {
-                cachedRecapEntry = CachedRecapEntry(mediaKey, built, nowMs, mins, startGen)
-            }
-            return built
-        }
-
-        val (title, subtitle) = when (target) {
-            is FullscreenPlaybackTarget.Live -> (target.channel.resolvedCurrentProgram(state.epgByStreamId)?.title ?: target.channel.name) to target.channel.name
-            is FullscreenPlaybackTarget.CatchUp -> target.program.title to "${target.channel.name} · Catch-Up"
-            is FullscreenPlaybackTarget.Movie -> target.movie.name to "Movie"
-            is FullscreenPlaybackTarget.Episode -> "${target.series.name} · S${target.episode.seasonNumber}E${target.episode.episodeNumber}" to target.episode.title
-        }
-        val transcript = if (target !is FullscreenPlaybackTarget.Live) {
-            val key = CaptionTimelineCache.mediaKeyFor(target)
-            CaptionTimelineCache.recentTextBefore(key, positionMs, mins * 60_000L)
-                .ifBlank { if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else "" }
-        } else {
-            if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
-        }
-        val built = catchMeUpService.buildShowRecap(
-            title = title,
-            subtitle = subtitle,
-            transcript = transcript,
-            minutesLookback = mins,
-            settings = state.settings,
-            soulProfile = soulStore.current(),
-            preferLocalOnly = preferLocalOnly,
-            forceCloud = forceCloud,
-            localLlmRunner = if (localLlm.isModelReady()) {
-                { msgs ->
-                    localLlm.completeWithLocalServer(
-                        assistantClient,
-                        msgs,
-                        JsonArray(emptyList()),
-                        maxTokens = 104,
-                        priority = if (preferLocalOnly) InferencePriority.BACKGROUND_RECAP else InferencePriority.MANUAL_AI
-                    )
-                }
-            } else null
-        )
-        val stillSame = playbackGeneration.get() == startGen &&
-            _uiState.value.fullscreenPlayback?.let { CaptionTimelineCache.mediaKeyFor(it) } == mediaKey
-        if (built.usedLlm && stillSame) {
-            cachedRecapEntry = CachedRecapEntry(mediaKey, built, nowMs, mins, startGen)
-        }
-        return built
-    }
-
-    private fun getRecentCaptionsForHarness(seconds: Int): Pair<Boolean, String> =
-        isAiCcListening(_uiState.value) to CaptionTranscriptBuffer.recentText(seconds)
-
-    fun loadLiveXRay(positionMs: Long = -1L, forceCloud: Boolean = false) {
-        val reqGen = playbackGeneration.get()
-        val reqId = xrayRequestSeq.incrementAndGet()
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingXRay = true) }
-            val result = try {
-                loadLiveXRayForApi(positionMs, forceCloud = forceCloud)
-            } catch (ce: CancellationException) {
-                if (xrayRequestSeq.get() == reqId) {
-                    _uiState.update { it.copy(isLoadingXRay = false) }
-                }
-                throw ce
-            } catch (err: Throwable) {
-                XRayContextResult(
-                    title = "X-Ray",
-                    subtitle = "",
-                    summary = "Could not load context right now: ${err.message}",
-                    source = "Error"
-                )
-            }
-            _uiState.update { state ->
-                val sameSession = playbackGeneration.get() == reqGen && xrayRequestSeq.get() == reqId
-                val isLatest = xrayRequestSeq.get() == reqId
-                state.copy(
-                    activeXRay = if (sameSession) result else state.activeXRay,
-                    isLoadingXRay = if (isLatest) false else state.isLoadingXRay
-                )
-            }
-        }
-    }
-
-    suspend fun loadLiveXRayForApi(
-        positionMs: Long = -1L,
-        forceCloud: Boolean = false,
-        preferLocalOnly: Boolean = false
-    ): XRayContextResult {
-        val state = _uiState.value
-        val target = state.fullscreenPlayback ?: return XRayContextResult(
-            title = "Nothing Playing",
-            subtitle = "",
-            summary = "Start a channel, movie, or show to inspect live X-Ray context.",
-            source = "Idle"
-        )
-        val mediaKey = CaptionTimelineCache.mediaKeyFor(target)
-        val startGen = playbackGeneration.get()
-        val nowMs = System.currentTimeMillis()
-        if (!forceCloud && !preferLocalOnly) {
-            cachedXRayEntry?.takeIf {
+            cachedSmartRecap?.takeIf {
                 val maxAge = if (it.isAiResult) BACKGROUND_AI_CACHE_MAX_AGE_MS else BACKGROUND_AI_FALLBACK_TTL_MS
                 it.mediaKey == mediaKey &&
                     it.playbackGen == startGen &&
+                    it.minutes == mins &&
                     nowMs - it.generatedAtMs <= maxAge
             }?.let { entry ->
                 val baseSrc = entry.result.source.substringBefore(" (")
                 return entry.result.copy(source = "$baseSrc${formatAgeSuffix(entry.generatedAtMs, nowMs)}")
             }
         }
+
         val (title, subtitle, desc, cast, director) = when (target) {
             is FullscreenPlaybackTarget.Live -> listOf(
                 target.channel.resolvedCurrentProgram(state.epgByStreamId)?.title ?: target.channel.name,
@@ -4143,17 +3976,40 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 ""
             )
         }
-        val captions = if (target !is FullscreenPlaybackTarget.Live) {
-            CaptionTimelineCache.recentTextBefore(mediaKey, positionMs, 90_000L)
-                .ifBlank { if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(60) else "" }
+
+        val games = if (state.sportsGames.isEmpty()) {
+            sportsRepository.refreshDefaultLeagues(force = false).games
         } else {
-            if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(60) else ""
+            state.sportsGames
         }
-        val matched = SportsEpgEnricher.resolvePlayingGame(target, state.sportsGames, state.sportsByChannelId, captions, state.epgByStreamId)
-        val sportsLine = matched?.game?.let { g ->
-            "${g.league}: ${SportsEpgEnricher.formatScoreText(g)} (${g.statusDetail})" +
-                (if (g.situationText.isNotBlank()) " · ${g.situationText}" else "")
-        }.orEmpty()
+        val transcript = if (target !is FullscreenPlaybackTarget.Live) {
+            CaptionTimelineCache.recentTextBefore(mediaKey, positionMs, mins * 60_000L)
+                .ifBlank { if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else "" }
+        } else {
+            if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
+        }
+        val liveCaptionsShort = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(90) else ""
+        val matchedGame = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, liveCaptionsShort, state.epgByStreamId)
+        val gameSummary = matchedGame?.let { mg ->
+            val g = mg.game
+            sportsRepository.getGameStatsSummary(g, force = false) ?: GameStatsSummary(
+                eventId = g.id,
+                league = g.league,
+                statusDetail = g.statusDetail,
+                state = g.state,
+                awayTeam = g.awayTeam,
+                awayAbbrev = g.awayAbbrev,
+                awayScore = g.awayScore,
+                homeTeam = g.homeTeam,
+                homeAbbrev = g.homeAbbrev,
+                homeScore = g.homeScore,
+                awayLinescores = g.awayLinescores,
+                homeLinescores = g.homeLinescores,
+                situationText = g.situationText,
+                leaders = g.leaders
+            )
+        }
+
         val effectiveModel = state.settings.assistantVisionModel.trim().ifBlank { state.settings.assistantChatModel }
         val useLocalVision = !preferLocalOnly && !forceCloud && localLlm.hasMmproj() &&
             effectiveModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)
@@ -4179,14 +4035,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 rootTools.captureScreenPng()
             }
         } else null
-        val built = aiIntelligenceService.buildLiveXRay(
+
+        val built = catchMeUpService.buildSmartRecap(
             title = title,
             subtitle = subtitle,
             description = desc,
             cast = cast,
             director = director,
-            recentCaptions = captions,
-            sportsLine = sportsLine,
+            transcript = transcript,
+            minutesLookback = mins,
+            gameSummary = gameSummary,
             frameDataUrl = frameDataUrl,
             settings = state.settings,
             soulProfile = soulStore.current(),
@@ -4194,23 +4052,62 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             preferLocalOnly = preferLocalOnly,
             forceCloud = forceCloud,
             localLlmRunner = if (localLlm.isModelReady()) {
-                { msgs, tools ->
+                { msgs ->
                     localLlm.completeWithLocalServer(
                         assistantClient,
                         msgs,
-                        tools,
-                        maxTokens = 96,
-                        priority = if (preferLocalOnly) InferencePriority.BACKGROUND_XRAY else InferencePriority.MANUAL_AI
+                        JsonArray(emptyList()),
+                        maxTokens = 112,
+                        priority = priority
                     )
                 }
             } else null
         )
         val stillSame = playbackGeneration.get() == startGen &&
             _uiState.value.fullscreenPlayback?.let { CaptionTimelineCache.mediaKeyFor(it) } == mediaKey
-        if (stillSame && (built.usedLlm || preferLocalOnly)) {
-            cachedXRayEntry = CachedXRayEntry(mediaKey, built, nowMs, startGen, isAiResult = built.usedLlm)
+        if (stillSame && (built.usedLlm || preferLocalOnly || gameSummary != null)) {
+            cachedSmartRecap = CachedSmartRecapEntry(
+                mediaKey = mediaKey,
+                result = built,
+                generatedAtMs = nowMs,
+                minutes = mins,
+                playbackGen = startGen,
+                isAiResult = built.usedLlm
+            )
         }
         return built
+    }
+
+    private fun getRecentCaptionsForHarness(seconds: Int): Pair<Boolean, String> =
+        isAiCcListening(_uiState.value) to CaptionTranscriptBuffer.recentText(seconds)
+
+    fun loadLiveXRay(positionMs: Long = -1L, forceCloud: Boolean = false) {
+        loadSmartRecap(positionMs = positionMs, forceCloud = forceCloud)
+    }
+
+    suspend fun loadLiveXRayForApi(
+        positionMs: Long = -1L,
+        forceCloud: Boolean = false,
+        preferLocalOnly: Boolean = false
+    ): XRayContextResult {
+        val recap = buildSmartRecapForHarness(
+            query = "",
+            minutes = 5,
+            positionMs = positionMs,
+            forceCloud = forceCloud,
+            preferLocalOnly = preferLocalOnly
+        )
+        return XRayContextResult(
+            title = recap.headline,
+            subtitle = recap.subtitle,
+            summary = recap.summary,
+            entities = recap.entities,
+            source = recap.source,
+            usedLlm = recap.usedLlm,
+            generatedAtMs = recap.generatedAtMs,
+            hasFrame = recap.hasFrame,
+            thumbnailDataUrl = recap.thumbnailDataUrl
+        )
     }
 
     fun openCuratorOverlay(mood: String = "") {
@@ -5181,7 +5078,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         return when (mode.trim().lowercase()) {
             "xray" -> {
                 if (openUi && _uiState.value.fullscreenPlayback != null) {
-                    _uiState.update { it.copy(openXRayNonce = it.openXRayNonce + 1) }
+                    _uiState.update { it.copy(openSmartRecapNonce = it.openSmartRecapNonce + 1) }
                 }
                 val res = loadLiveXRayForApi(activePlaybackPositionMs)
                 Result.success(buildJsonObject {
