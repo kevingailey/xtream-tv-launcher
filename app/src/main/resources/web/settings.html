@@ -3843,15 +3843,24 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       bubble.textContent = t.error ? (t.text + "\n" + t.error) : (t.text || "");
       row.appendChild(bubble);
       if (!isUser && Array.isArray(t.actions) && t.actions.length) {
-        const acts = document.createElement("div");
-        acts.className = "chat-actions";
-        t.actions.forEach(a => {
-          const pill = document.createElement("span");
-          pill.className = "chat-pill";
-          pill.textContent = "✓ " + (a.summary || a.tool || "Done");
-          acts.appendChild(pill);
+        const norm = s => String(s || "").trim().replace(/\s+/g, " ").replace(/[.!?]+$/, "").toLowerCase();
+        const bubbleNorm = norm(t.error ? (t.text + "\n" + t.error) : (t.text || ""));
+        const uniqueActions = t.actions.filter(a => {
+          const label = a.summary || a.tool || "Done";
+          const labelNorm = norm(label);
+          return labelNorm && labelNorm !== bubbleNorm;
         });
-        row.appendChild(acts);
+        if (uniqueActions.length) {
+          const acts = document.createElement("div");
+          acts.className = "chat-actions";
+          uniqueActions.forEach(a => {
+            const pill = document.createElement("span");
+            pill.className = "chat-pill";
+            pill.textContent = "✓ " + (a.summary || a.tool || "Done");
+            acts.appendChild(pill);
+          });
+          row.appendChild(acts);
+        }
       }
       if (!isUser && lastAudioByIndex[idx]) {
         const playBtn = document.createElement("button");

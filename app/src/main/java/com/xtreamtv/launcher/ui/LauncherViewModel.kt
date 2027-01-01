@@ -161,6 +161,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 import java.util.concurrent.atomic.AtomicLong
 
@@ -4016,13 +4017,24 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
 
         val (title, subtitle, desc, cast, director) = when (target) {
-            is FullscreenPlaybackTarget.Live -> listOf(
-                target.channel.resolvedCurrentProgram(state.epgByStreamId)?.title ?: target.channel.name,
-                target.channel.name,
-                target.channel.resolvedCurrentProgram(state.epgByStreamId)?.description.orEmpty(),
-                "",
-                ""
-            )
+            is FullscreenPlaybackTarget.Live -> {
+                var liveProg = target.channel.resolvedCurrentProgram(state.epgByStreamId)
+                if (liveProg == null) {
+                    val hydrated = withTimeoutOrNull(2_000L) {
+                        runCatching { hydrateChannelEpg(target.channel, forceRefresh = false) }.getOrNull()
+                    }
+                    liveProg = hydrated?.resolvedCurrentProgram(_uiState.value.epgByStreamId)
+                        ?: hydrated?.currentProgram
+                        ?: target.channel.resolvedCurrentProgram(_uiState.value.epgByStreamId)
+                }
+                listOf(
+                    liveProg?.title ?: target.channel.name,
+                    target.channel.name,
+                    liveProg?.description.orEmpty(),
+                    "",
+                    ""
+                )
+            }
             is FullscreenPlaybackTarget.CatchUp -> listOf(
                 target.program.title,
                 "${target.channel.name} · Catch-Up",
@@ -4134,7 +4146,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
         val stillSame = playbackGeneration.get() == startGen &&
             _uiState.value.fullscreenPlayback?.let { CaptionTimelineCache.mediaKeyFor(it) } == mediaKey
-        if (stillSame && (built.usedLlm || preferLocalOnly || gameSummary != null)) {
+        val isWaitingForContext = !built.usedLlm && built.source == "Waiting for Context"
+        if (stillSame && !isWaitingForContext && (built.usedLlm || preferLocalOnly || gameSummary != null)) {
             cachedSmartRecap = CachedSmartRecapEntry(
                 mediaKey = mediaKey,
                 result = built,

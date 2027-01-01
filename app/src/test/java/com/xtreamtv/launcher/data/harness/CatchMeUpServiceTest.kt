@@ -134,4 +134,118 @@ class CatchMeUpServiceTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun buildSmartRecapSkipsLlmWhenNoContextAvailable() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val svc = CatchMeUpService(OpenAiAssistantClient())
+            val settings = LauncherSettings(
+                assistantBaseUrl = server.url("/v1").toString().trimEnd('/'),
+                assistantApiKey = "sk-test",
+                assistantChatModel = "deepseek-flash:coral"
+            )
+            var localCalls = 0
+            val localRunner: suspend (kotlinx.serialization.json.JsonArray) -> Result<com.xtreamtv.launcher.data.assistant.ChatCompletionChoice> = {
+                localCalls++
+                Result.success(
+                    com.xtreamtv.launcher.data.assistant.ChatCompletionChoice(
+                        content = "ESPN (1080p) is now available in 1080p resolution.",
+                        rawMessage = kotlinx.serialization.json.buildJsonObject {}
+                    )
+                )
+            }
+
+            val localRes = svc.buildSmartRecap(
+                title = "ESPN (1080p)",
+                subtitle = "ESPN (1080p)",
+                description = "",
+                transcript = "",
+                settings = settings,
+                preferLocalOnly = true,
+                localLlmRunner = localRunner
+            )
+            assertEquals(0, localCalls)
+            assertEquals(0, server.requestCount)
+            assertFalse(localRes.usedLlm)
+            assertEquals("Waiting for Context", localRes.source)
+            assertTrue(localRes.summary.contains("no recent captions or program details"))
+
+            val cloudRes = svc.buildSmartRecap(
+                title = "ESPN (1080p)",
+                subtitle = "ESPN (1080p)",
+                description = "",
+                transcript = "",
+                settings = settings,
+                preferLocalOnly = false,
+                localLlmRunner = localRunner
+            )
+            assertEquals(0, localCalls)
+            assertEquals(0, server.requestCount)
+            assertFalse(cloudRes.usedLlm)
+            assertEquals("Waiting for Context", cloudRes.source)
+            assertTrue(cloudRes.summary.contains("no recent captions or program details"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun buildSmartRecapUsesLlmWhenCaptionsOrDescriptionPresent() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val svc = CatchMeUpService(OpenAiAssistantClient())
+            val settings = LauncherSettings(
+                assistantBaseUrl = server.url("/v1").toString().trimEnd('/'),
+                assistantApiKey = "sk-test",
+                assistantChatModel = "deepseek-flash:coral"
+            )
+            var localCalls = 0
+            val localRunner: suspend (kotlinx.serialization.json.JsonArray) -> Result<com.xtreamtv.launcher.data.assistant.ChatCompletionChoice> = {
+                localCalls++
+                Result.success(
+                    com.xtreamtv.launcher.data.assistant.ChatCompletionChoice(
+                        content = "SUMMARY: Hosts are breaking down the playoff bracket and injury updates.",
+                        rawMessage = kotlinx.serialization.json.buildJsonObject {}
+                    )
+                )
+            }
+
+            val captionRes = svc.buildSmartRecap(
+                title = "SportsCenter",
+                subtitle = "ESPN",
+                description = "",
+                transcript = "The anchors are breaking down tonight's playoff bracket and latest injury report.",
+                settings = settings,
+                preferLocalOnly = true,
+                localLlmRunner = localRunner
+            )
+            assertEquals(1, localCalls)
+            assertTrue(captionRes.usedLlm)
+            assertTrue(captionRes.summary.contains("playoff bracket"))
+
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"choices":[{"message":{"role":"assistant","content":"SUMMARY: Live studio coverage recapping tonight's key matchups."}}]}""")
+            )
+            val descRes = svc.buildSmartRecap(
+                title = "SportsCenter",
+                subtitle = "ESPN",
+                description = "Highlights, scores, and news from around the world of sports.",
+                transcript = "",
+                settings = settings,
+                preferLocalOnly = false,
+                localLlmRunner = localRunner
+            )
+            assertEquals(1, localCalls)
+            assertEquals(1, server.requestCount)
+            assertTrue(descRes.usedLlm)
+            assertTrue(descRes.summary.contains("key matchups"))
+        } finally {
+            server.shutdown()
+        }
+    }
 }

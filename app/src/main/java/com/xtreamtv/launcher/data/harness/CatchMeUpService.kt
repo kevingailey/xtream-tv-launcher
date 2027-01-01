@@ -557,7 +557,32 @@ class CatchMeUpService(
                 .forEach { fallbackEntities.add(XRayEntity(it, "Mentioned in captions")) }
         }
 
-        if (useLocal || useRemote) {
+        val hasContext = cleanDesc.isNotBlank() ||
+            cleanCaptions.isNotBlank() ||
+            cast.isNotBlank() ||
+            director.isNotBlank() ||
+            useLocalVision ||
+            useRemoteVision
+
+        if (!hasContext) {
+            val emptySummary = if (subtitle.isNotBlank() && !safeTitle.equals(subtitle, ignoreCase = true)) {
+                "Watching $safeTitle on $subtitle — no recent captions or program details captured yet. Wait a moment for AI captions to capture dialogue, or tap Refresh via Cloud."
+            } else {
+                "Watching $safeTitle — no recent captions or program details captured yet. Wait a moment for AI captions to capture dialogue, or tap Refresh via Cloud."
+            }
+            return CatchMeUpResult(
+                headline = safeTitle,
+                subtitle = subtitle,
+                summary = emptySummary,
+                bullets = emptyList(),
+                entities = fallbackEntities.take(4),
+                source = "Waiting for Context",
+                usedLlm = false,
+                generatedAtMs = nowMs
+            )
+        }
+
+        if (hasContext && (useLocal || useRemote)) {
             val contextBlock = buildString {
                 append("Title: $safeTitle")
                 if (subtitle.isNotBlank()) append(" ($subtitle)")
