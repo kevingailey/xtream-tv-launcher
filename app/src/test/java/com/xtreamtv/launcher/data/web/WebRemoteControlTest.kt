@@ -28,7 +28,7 @@ class WebRemoteControlTest {
             val resp = httpGet("http://127.0.0.1:$port/")
             assertEquals(200, resp.code)
             assertTrue(resp.body.contains("id=\"tabBtnRemote\""))
-            assertTrue(resp.body.contains("id=\"panel-remote\""))
+            assertTrue(resp.body.contains("id=\"view-remote\""))
             RemoteAction.entries.forEach { action ->
                 assertTrue(
                     "HTML missing data-remote-action=\"${action.apiName}\"",

@@ -283,15 +283,14 @@ class VoiceAssistantTest {
         try {
             val base = "http://127.0.0.1:$port"
 
-            // Webpage contains Assistant tab & synced Remote Chat UI
+            // Webpage contains unified Ask tab & chat composer
             val html = httpGet("$base/")
             assertEquals(200, html.code)
-            assertTrue(html.body.contains("id=\"tabBtnAssistant\""))
-            assertTrue(html.body.contains("id=\"panel-assistant\""))
+            assertTrue(html.body.contains("id=\"tabBtnAsk\""))
+            assertTrue(html.body.contains("id=\"view-ask\""))
             assertTrue(html.body.contains("id=\"asstChatLog\""))
-            assertTrue(html.body.contains("id=\"remoteChatLog\""))
-            assertTrue(html.body.contains("id=\"remoteChatInput\""))
-            assertTrue(html.body.contains("id=\"btnRemoteChatSend\""))
+            assertTrue(html.body.contains("id=\"asstTextInput\""))
+            assertTrue(html.body.contains("id=\"btnAsstAsk\""))
 
             // Status serializes turn actions for chat bubble badges
             val statusResp = httpGet("$base/api/assistant/status")

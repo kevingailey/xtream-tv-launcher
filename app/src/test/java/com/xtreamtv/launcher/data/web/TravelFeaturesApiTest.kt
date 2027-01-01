@@ -140,10 +140,10 @@ class TravelFeaturesApiTest {
             assertEquals(AppTintColor.CORAL, store.readCurrent().tintColor)
             assertEquals(BufferProfile.TRAVEL_HIGH, store.readCurrent().bufferProfile)
 
-            // Webpage contains 4 tabs
+            // Webpage contains Watch, Settings Wi-Fi sub-screen, and backup download
             val html = httpGet("$base/").body
-            assertTrue(html.contains("id=\"tabBtnChannels\""))
-            assertTrue(html.contains("id=\"tabBtnNetwork\""))
+            assertTrue(html.contains("id=\"tabBtnWatch\""))
+            assertTrue(html.contains("id=\"settings-sub-wifi\""))
             assertTrue(html.contains("href=\"/api/backup\""))
         } finally {
             server.stop()
