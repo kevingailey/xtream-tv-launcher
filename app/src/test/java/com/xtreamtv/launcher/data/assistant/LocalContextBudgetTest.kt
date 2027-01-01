@@ -586,4 +586,105 @@ class LocalContextBudgetTest {
             )
         )
     }
+
+    @Test
+    fun `AssistantHarness buildLocalWarmupSpec stays stable across nowPlaying and changes with SOUL, prompt, and date`() {
+        var customPrompt = ""
+        var nowPlaying = RemoteNowPlaying(isPlaying = true, title = "ESPN", subtitle = "SportsCenter")
+        var soul = com.xtreamtv.launcher.data.harness.SoulProfile(favoriteTeams = listOf("Broncos"))
+
+        val harness = AssistantHarness(
+            client = OpenAiAssistantClient(),
+            reminderStore = ShowReminderStore(null),
+            settingsProvider = { LauncherSettings(assistantCustomPrompt = customPrompt) },
+            channelsProvider = { emptyList() },
+            hydrateChannels = { it },
+            nowPlayingProvider = { nowPlaying },
+            onTuneChannel = {},
+            soulProfileProvider = { soul }
+        )
+
+        val day1Morning = 1_767_268_800_000L // 2026-01-01 ~12:00 UTC
+        val day1Evening = day1Morning + 3_600_000L * 4
+        val day2 = day1Morning + 86_400_000L
+
+        val spec1 = harness.buildLocalWarmupSpec(day1Morning)
+        nowPlaying = RemoteNowPlaying(isPlaying = true, title = "HBO", subtitle = "Dune")
+        val spec2 = harness.buildLocalWarmupSpec(day1Evening)
+
+        assertEquals(spec1.systemPrompt, spec2.systemPrompt)
+        assertEquals(spec1.tools.toString(), spec2.tools.toString())
+        assertEquals(spec1.cacheKey, spec2.cacheKey)
+        val toolNames = spec1.tools.map { it.jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content }
+        assertEquals(LocalToolShortlister.CORE_TOOLS, toolNames)
+
+        // Changing calendar date invalidates cacheKey
+        val specNextDay = harness.buildLocalWarmupSpec(day2)
+        assertTrue("Expected cacheKey to change across date boundary", specNextDay.cacheKey != spec1.cacheKey)
+
+        // Changing SOUL.md invalidates cacheKey
+        soul = com.xtreamtv.launcher.data.harness.SoulProfile(favoriteTeams = listOf("Nuggets"))
+        val specSoulChanged = harness.buildLocalWarmupSpec(day1Morning)
+        assertTrue("Expected cacheKey to change when SOUL changes", specSoulChanged.cacheKey != spec1.cacheKey)
+
+        // Changing custom prompt invalidates cacheKey
+        customPrompt = "Prefer brief answers."
+        val specPromptChanged = harness.buildLocalWarmupSpec(day1Morning)
+        assertTrue("Expected cacheKey to change when custom prompt changes", specPromptChanged.cacheKey != specSoulChanged.cacheKey)
+    }
+
+    @Test
+    fun `LocalLlmManager buildSlotFileName produces safe hash and tracks model identity`() {
+        val dir = java.nio.file.Files.createTempDirectory("slot_name_test").toFile()
+        try {
+            val f1 = java.io.File(dir, "lfm2.5-vl-450m.gguf").apply {
+                writeBytes(ByteArray(128))
+                setLastModified(1_700_000_000_000L)
+            }
+            val n1 = LocalLlmManager.buildSlotFileName(f1, "keyA")
+            assertTrue("Expected sys_<16hex>.slot, got $n1", Regex("""^sys_[0-9a-f]{16}\.slot$""").matches(n1))
+            assertFalse(n1.contains('/'))
+            assertFalse(n1.contains('\\'))
+            assertEquals(n1, LocalLlmManager.buildSlotFileName(f1, "keyA"))
+            assertTrue(n1 != LocalLlmManager.buildSlotFileName(f1, "keyB"))
+
+            f1.setLastModified(1_700_000_010_000L)
+            assertTrue("Expected mtime change to alter slot filename", n1 != LocalLlmManager.buildSlotFileName(f1, "keyA"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `LocalLlmManager postSlotAction sends expected save and restore requests`() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val client = okhttp3.OkHttpClient()
+            val base = server.url("").toString().trimEnd('/')
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id_slot":0,"filename":"sys_0123456789abcdef.slot"}"""))
+            assertTrue(LocalLlmManager.postSlotAction(client, base, "save", "sys_0123456789abcdef.slot"))
+            val saveReq = server.takeRequest()
+            assertEquals("POST", saveReq.method)
+            assertEquals("/slots/0?action=save", saveReq.path)
+            assertEquals("""{"filename":"sys_0123456789abcdef.slot"}""", saveReq.body.readUtf8())
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id_slot":0,"filename":"sys_0123456789abcdef.slot"}"""))
+            assertTrue(LocalLlmManager.postSlotAction(client, base, "restore", "sys_0123456789abcdef.slot"))
+            val restoreReq = server.takeRequest()
+            assertEquals("POST", restoreReq.method)
+            assertEquals("/slots/0?action=restore", restoreReq.path)
+            assertEquals("""{"filename":"sys_0123456789abcdef.slot"}""", restoreReq.body.readUtf8())
+
+            server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"failed"}"""))
+            assertFalse(LocalLlmManager.postSlotAction(client, base, "restore", "sys_0123456789abcdef.slot"))
+
+            // Reject unsafe filenames containing path separators
+            assertFalse(LocalLlmManager.postSlotAction(client, base, "restore", "../evil.slot"))
+            assertEquals(3, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

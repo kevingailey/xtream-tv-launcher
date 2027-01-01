@@ -16,12 +16,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
@@ -31,8 +40,11 @@ import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 sealed interface LocalLlmState {
     data object NotDownloaded : LocalLlmState
@@ -85,8 +97,15 @@ enum class InferencePriority {
     INTERACTIVE,
     MANUAL_AI,
     BACKGROUND_RECAP,
-    BACKGROUND_XRAY
+    BACKGROUND_XRAY,
+    BACKGROUND_WARMUP
 }
+
+data class LocalPromptWarmupSpec(
+    val systemPrompt: String,
+    val tools: JsonArray,
+    val cacheKey: String
+)
 
 data class LocalLlmTestResult(
     val reply: String,
@@ -98,6 +117,7 @@ data class LocalLlmTestResult(
 class LocalLlmManager private constructor(
     private val modelDir: File,
     private val nativeLibDir: File,
+    private val slotCacheDir: File,
     private val tailnetProxyProvider: () -> String?
 ) {
     private val baseClient = AppHttpClient.shared.newBuilder()
@@ -110,6 +130,11 @@ class LocalLlmManager private constructor(
     private val healthClient = AppHttpClient.shared.newBuilder()
         .connectTimeout(2, TimeUnit.SECONDS)
         .readTimeout(2, TimeUnit.SECONDS)
+        .build()
+
+    private val slotClient = AppHttpClient.shared.newBuilder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .build()
 
     private val serverMutex = Mutex()
@@ -131,6 +156,8 @@ class LocalLlmManager private constructor(
     @Volatile
     private var lastTelemetry: String = ""
     @Volatile
+    private var promptSlotStatus: String = ""
+    @Volatile
     private var inferenceInFlight: Boolean = false
     @Volatile
     private var keepWarmInForeground: Boolean = true
@@ -139,8 +166,13 @@ class LocalLlmManager private constructor(
     @Volatile
     private var pendingSevereMemoryRelease: Boolean = false
     @Volatile
+    private var pendingPromptPrecache: Boolean = false
+    @Volatile
     private var onServerStartedCallback: (() -> Unit)? = null
+    @Volatile
+    private var warmupSpecProvider: (() -> LocalPromptWarmupSpec?)? = null
 
+    private var warmupJob: Job? = null
     private var idleReleaseJob: Job? = null
     private val logLock = Any()
     private val stderrTail = ArrayDeque<String>()
@@ -148,6 +180,8 @@ class LocalLlmManager private constructor(
     fun lastInferenceDurationMs(): Long = lastInferenceMs
 
     fun lastTelemetrySummary(): String = lastTelemetry
+
+    fun lastSlotCacheStatus(): String = promptSlotStatus
 
     fun isInferenceInFlight(): Boolean = inferenceInFlight
 
@@ -163,6 +197,10 @@ class LocalLlmManager private constructor(
 
     fun setOnServerStarted(callback: (() -> Unit)?) {
         onServerStartedCallback = callback
+    }
+
+    fun setWarmupSpecProvider(provider: (() -> LocalPromptWarmupSpec?)?) {
+        warmupSpecProvider = provider
     }
 
     fun refreshState(): LocalLlmState {
@@ -207,6 +245,7 @@ class LocalLlmManager private constructor(
         if (targetFile.exists()) targetFile.delete()
         sourceFile.copyTo(targetFile, overwrite = true)
         sourceFile.delete()
+        clearSlotCache()
         refreshState()
         val label = if (incomingIsMmproj) "vision projector" else "local LLM"
         return Result.success("Installed $label: ${targetFile.name}")
@@ -385,6 +424,7 @@ class LocalLlmManager private constructor(
         modelDir.listFiles()?.forEach { f ->
             if (f.isFile && isMmprojFile(f)) runCatching { f.delete() }
         }
+        clearSlotCache()
         refreshState()
     }
 
@@ -393,6 +433,7 @@ class LocalLlmManager private constructor(
         if (modelDir.exists()) {
             modelDir.deleteRecursively()
         }
+        clearSlotCache()
         _state.value = LocalLlmState.NotDownloaded
         Log.i(TAG, "Local LLM model deleted")
     }
@@ -423,6 +464,7 @@ class LocalLlmManager private constructor(
 
         val port = findFreeLocalPort()
         val mmprojFile = locateMmprojFile()
+        runCatching { slotCacheDir.mkdirs() }
         val serverCmd = mutableListOf(
             bin.absolutePath,
             "--host", "127.0.0.1",
@@ -447,7 +489,11 @@ class LocalLlmManager private constructor(
                     "--flash-attn", "off",
                     "--cache-type-k", "f16",
                     "--cache-type-v", "f16",
-                    "--cache-reuse", "64"
+                    "--cache-reuse", "64",
+                    "--slot-save-path", slotCacheDir.absolutePath,
+                    "--cache-ram", PROMPT_CACHE_RAM_MIB.toString(),
+                    "--ctx-checkpoints", CTX_CHECKPOINTS.toString(),
+                    "--checkpoint-min-step", CHECKPOINT_MIN_STEP.toString()
                 )
             )
         }
@@ -507,6 +553,31 @@ class LocalLlmManager private constructor(
         runCatching { onServerStartedCallback?.invoke() }
         val bootMs = System.currentTimeMillis() - startMs
         Log.i(TAG, "llama-server ready in ${bootMs}ms on port $port (mmproj=${mmprojFile?.name ?: "none"})")
+        val spec = runCatching { warmupSpecProvider?.invoke() }.getOrNull()
+        if (spec != null && spec.systemPrompt.isNotBlank()) {
+            val slotName = buildSlotFileName(modelFile, spec.cacheKey)
+            val slotFile = File(slotCacheDir, slotName)
+            if (slotFile.isFile && slotFile.length() > 0L) {
+                val restoreStartMs = System.currentTimeMillis()
+                val restored = postSlotAction(slotClient, "http://127.0.0.1:$port", "restore", slotName)
+                val restoreMs = System.currentTimeMillis() - restoreStartMs
+                if (restored) {
+                    val sizeKb = slotFile.length() / 1024L
+                    promptSlotStatus = "restored:$slotName (${sizeKb}KB)"
+                    pendingPromptPrecache = false
+                    Log.i(TAG, "Restored prompt slot $slotName (${sizeKb}KB) in ${restoreMs}ms")
+                } else {
+                    Log.w(TAG, "Failed to restore prompt slot $slotName; deleting and scheduling rebuild")
+                    runCatching { slotFile.delete() }
+                    promptSlotStatus = "restore_failed:$slotName"
+                    pendingPromptPrecache = true
+                    schedulePromptPrecache()
+                }
+            } else {
+                pendingPromptPrecache = true
+                schedulePromptPrecache()
+            }
+        }
         _state.value = LocalLlmState.Ready(
             totalBytes = modelFile.length(),
             fileName = modelFile.name,
@@ -526,11 +597,14 @@ class LocalLlmManager private constructor(
         readTimeoutSec: Long? = null,
         priority: InferencePriority = InferencePriority.INTERACTIVE
     ): Result<ChatCompletionChoice> {
-        val isBackground = priority == InferencePriority.BACKGROUND_RECAP || priority == InferencePriority.BACKGROUND_XRAY
+        val isBackground = priority == InferencePriority.BACKGROUND_RECAP ||
+            priority == InferencePriority.BACKGROUND_XRAY ||
+            priority == InferencePriority.BACKGROUND_WARMUP
         if (isBackground && (serverMutex.isLocked || inferenceInFlight)) {
             return Result.failure(CancellationException("Skipped $priority: llama-server busy"))
         }
         if (!isBackground) {
+            warmupJob?.cancel(CancellationException("Preempted by $priority"))
             activeBackgroundJob?.cancel(CancellationException("Preempted by $priority"))
         }
         idleReleaseJob?.cancel()
@@ -617,6 +691,9 @@ class LocalLlmManager private constructor(
                     }
                     publishStoppedState()
                 } else {
+                    if (pendingPromptPrecache && serverReady) {
+                        schedulePromptPrecache()
+                    }
                     scheduleIdleRelease()
                 }
             }
@@ -645,9 +722,150 @@ class LocalLlmManager private constructor(
         }
     }
 
+    private fun schedulePromptPrecache() {
+        warmupJob?.cancel()
+        warmupJob = runtimeScope.launch(Dispatchers.IO) {
+            delay(400L)
+            if (!isActive || !serverReady || inferenceInFlight || pendingSevereMemoryRelease) return@launch
+            if (!serverMutex.tryLock()) return@launch
+            val job = currentCoroutineContext()[Job]
+            activeBackgroundJob = job
+            inferenceInFlight = true
+            try {
+                val proc = serverProcess
+                val port = activePort
+                if (proc == null || !proc.isAlive || !serverReady || port <= 0) return@launch
+                val modelFile = locateGgufFile() ?: return@launch
+                val spec = runCatching { warmupSpecProvider?.invoke() }.getOrNull() ?: return@launch
+                if (spec.systemPrompt.isBlank()) {
+                    pendingPromptPrecache = false
+                    return@launch
+                }
+                val slotName = buildSlotFileName(modelFile, spec.cacheKey)
+                val slotFile = File(slotCacheDir, slotName)
+                if (slotFile.isFile && slotFile.length() > 0L) {
+                    pendingPromptPrecache = false
+                    return@launch
+                }
+                val t0 = System.currentTimeMillis()
+                val ok = prefillPromptLocked(port, spec)
+                if (ok && isActive && serverProcess?.isAlive == true) {
+                    pruneStaleSlotFiles(keepName = slotName)
+                    val saved = postSlotAction(slotClient, "http://127.0.0.1:$port", "save", slotName)
+                    val elapsed = System.currentTimeMillis() - t0
+                    if (saved) {
+                        pendingPromptPrecache = false
+                        val sizeKb = slotFile.length() / 1024L
+                        promptSlotStatus = "saved:$slotName (${sizeKb}KB)"
+                        Log.i(TAG, "Saved prompt slot $slotName (${sizeKb}KB) in ${elapsed}ms")
+                    } else {
+                        pendingPromptPrecache = false
+                        promptSlotStatus = "save_failed:$slotName"
+                        Log.w(TAG, "Failed to save prompt slot $slotName after prefill (${elapsed}ms)")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Prompt precache failed: ${t.message}")
+            } finally {
+                if (activeBackgroundJob === job) {
+                    activeBackgroundJob = null
+                }
+                inferenceInFlight = false
+                if (pendingSevereMemoryRelease) {
+                    pendingSevereMemoryRelease = false
+                    withContext(Dispatchers.IO) { destroyProcessLocked() }
+                    publishStoppedState()
+                }
+                serverMutex.unlock()
+            }
+        }
+    }
+
+    private suspend fun prefillPromptLocked(port: Int, spec: LocalPromptWarmupSpec): Boolean {
+        val url = "http://127.0.0.1:$port/v1/chat/completions"
+        val payload = buildJsonObject {
+            put("model", "lfm2")
+            put("messages", buildJsonArray {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", spec.systemPrompt)
+                })
+            })
+            if (spec.tools.isNotEmpty()) {
+                put("tools", spec.tools)
+                put("tool_choice", "auto")
+            }
+            put("temperature", 0.0)
+            put("max_tokens", 1)
+            put("cache_prompt", true)
+            put("add_generation_prompt", false)
+        }.toString()
+        val req = Request.Builder()
+            .url(url)
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        val call = slotClient.newCall(req)
+        return try {
+            val (code, body) = suspendCancellableCoroutine<Pair<Int, String>> { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { resp ->
+                            try {
+                                val text = resp.body?.string().orEmpty()
+                                if (cont.isActive) cont.resume(resp.code to text)
+                            } catch (e: IOException) {
+                                if (cont.isActive) cont.resumeWithException(e)
+                            }
+                        }
+                    }
+                })
+            }
+            if (code !in 200..299) {
+                Log.w(TAG, "Prompt prefill returned HTTP $code: ${body.take(180)}")
+                false
+            } else {
+                true
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(TAG, "Prompt prefill failed: ${t.message}")
+            false
+        }
+    }
+
+    private fun pruneStaleSlotFiles(keepName: String) {
+        if (!slotCacheDir.exists()) return
+        slotCacheDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith("sys_") && f.name.endsWith(".slot") && f.name != keepName) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
+    private fun clearSlotCache() {
+        pendingPromptPrecache = false
+        promptSlotStatus = ""
+        if (!slotCacheDir.exists()) return
+        slotCacheDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.endsWith(".slot")) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
     suspend fun stopServerAwait() {
         idleReleaseJob?.cancel()
         idleReleaseJob = null
+        warmupJob?.cancel(CancellationException("Server stop requested"))
+        warmupJob = null
         activeBackgroundJob?.cancel(CancellationException("Server stop requested"))
         serverMutex.withLock {
             withContext(Dispatchers.IO) {
@@ -661,6 +879,8 @@ class LocalLlmManager private constructor(
     fun stopServer() {
         idleReleaseJob?.cancel()
         idleReleaseJob = null
+        warmupJob?.cancel(CancellationException("Server stop requested"))
+        warmupJob = null
         activeBackgroundJob?.cancel(CancellationException("Server stop requested"))
         runtimeScope.launch {
             stopServerAwait()
@@ -806,17 +1026,54 @@ class LocalLlmManager private constructor(
         fun forTesting(modelDir: File): LocalLlmManager = LocalLlmManager(
             modelDir = modelDir,
             nativeLibDir = modelDir,
+            slotCacheDir = File(modelDir, "slot_cache"),
             tailnetProxyProvider = { null }
         )
         private const val APPROX_FALLBACK_BYTES = 240L * 1024L * 1024L
         private const val STARTUP_TIMEOUT_MS = 60_000L
         private const val IDLE_RELEASE_MS = 90_000L
         internal const val CONTEXT_SIZE = 6144
+        internal const val PROMPT_CACHE_RAM_MIB = 24
+        internal const val CTX_CHECKPOINTS = 8
+        internal const val CHECKPOINT_MIN_STEP = 128
         private const val INFERENCE_THREADS = 3
         private const val BATCH_THREADS = 3
         private const val BATCH_SIZE = 128
         private const val UBATCH_SIZE = 64
         private const val MAX_STDERR_LINES = 40
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        internal fun sha256Hex16(input: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder(16)
+            for (i in 0 until 8) {
+                sb.append(String.format(Locale.US, "%02x", digest[i]))
+            }
+            return sb.toString()
+        }
+
+        internal fun buildSlotFileName(modelFile: File, cacheKey: String): String {
+            val identity = "${modelFile.name}|${modelFile.length()}|${modelFile.lastModified()}|$cacheKey"
+            return "sys_${sha256Hex16(identity)}.slot"
+        }
+
+        internal fun postSlotAction(
+            client: OkHttpClient,
+            baseUrl: String,
+            action: String,
+            filename: String
+        ): Boolean {
+            if (filename.contains('/') || filename.contains('\\') || filename.isBlank()) return false
+            val url = "${baseUrl.trimEnd('/')}/slots/0?action=$action"
+            val bodyJson = buildJsonObject { put("filename", filename) }.toString()
+            val req = Request.Builder()
+                .url(url)
+                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            return runCatching {
+                client.newCall(req).execute().use { resp -> resp.isSuccessful }
+            }.getOrDefault(false)
+        }
 
         fun deriveGgufFileName(url: String): String {
             val cleanPath = url.substringBefore('?').substringBefore('#').trimEnd('/')
@@ -851,6 +1108,7 @@ class LocalLlmManager private constructor(
                 instance ?: LocalLlmManager(
                     modelDir = File(context.applicationContext.filesDir, "ai_llm"),
                     nativeLibDir = File(context.applicationContext.applicationInfo.nativeLibraryDir),
+                    slotCacheDir = File(context.applicationContext.cacheDir, "llama_slots"),
                     tailnetProxyProvider = tailnetProxyProvider
                 ).also { instance = it }
             }

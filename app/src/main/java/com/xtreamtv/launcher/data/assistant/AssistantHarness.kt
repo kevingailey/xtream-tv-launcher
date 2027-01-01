@@ -1886,6 +1886,26 @@ class AssistantHarness(
         return (matched + channels.filterNot { it in matched }).take(15)
     }
 
+    fun buildLocalWarmupSpec(nowMs: Long = System.currentTimeMillis()): LocalPromptWarmupSpec {
+        val coreNames = LocalToolShortlister.CORE_TOOLS.toSet()
+        val sysPrompt = buildSystemPrompt(
+            nowMs = nowMs,
+            nowPlaying = RemoteNowPlaying(),
+            useLocalLlm = true,
+            activeToolNames = coreNames
+        )
+        val coreTools = LocalToolShortlister.compactToolsSchema(
+            LocalToolShortlister.filterToolsSchema(cachedToolsSchema, coreNames)
+        )
+        val dayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+        val cacheKey = LocalLlmManager.sha256Hex16("$dayKey\n$sysPrompt\n$coreTools")
+        return LocalPromptWarmupSpec(
+            systemPrompt = sysPrompt,
+            tools = coreTools,
+            cacheKey = cacheKey
+        )
+    }
+
     private fun buildSystemPrompt(
         nowMs: Long,
         nowPlaying: RemoteNowPlaying,

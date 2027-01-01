@@ -709,6 +709,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         localLlm.setOnServerStarted {
             viewModelScope.launch { rootTools.reniceLlamaServer() }
         }
+        localLlm.setWarmupSpecProvider { assistantHarness.buildLocalWarmupSpec() }
         System1Router.setModelDir(File(application.filesDir, "ai_llm"))
         viewModelScope.launch { sportsRepository.loadPersistedAsync() }
         observeSportsBoard()
