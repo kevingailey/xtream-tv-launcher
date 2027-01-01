@@ -7,7 +7,19 @@ import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
+import android.net.nsd.NsdManager
+import android.net.wifi.WifiManager
 import android.provider.Settings
+import com.xtreamtv.launcher.data.cast.AirPlayPlaybackState
+import com.xtreamtv.launcher.data.cast.AirPlayReceiver
+import com.xtreamtv.launcher.data.cast.CastMediaCache
+import com.xtreamtv.launcher.data.cast.CastRouteDecision
+import com.xtreamtv.launcher.data.cast.CastUrlRouter
+import com.xtreamtv.launcher.data.cast.DlnaPlaybackState
+import com.xtreamtv.launcher.data.cast.DlnaSoapHandler
+import com.xtreamtv.launcher.data.cast.DlnaSsdpResponder
+import com.xtreamtv.launcher.data.web.CastActionResult
+import com.xtreamtv.launcher.data.web.CastReceiversStatus
 import android.util.Log
 import android.view.KeyEvent
 import androidx.lifecycle.AndroidViewModel
@@ -193,6 +205,126 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     )
     private val webLookupService = WebLookupService()
     private val deepLinkExecutor = DeepLinkExecutor(application, appsRepository, rootTools)
+    private val castMediaCache = CastMediaCache(application.cacheDir)
+    private val castPrefs = application.getSharedPreferences("xtream_cast_prefs", Context.MODE_PRIVATE)
+    private val castDeviceId: String by lazy {
+        castPrefs.getString("device_id", null) ?: run {
+            val bytes = ByteArray(6).also { java.util.Random().nextBytes(it) }
+            bytes[0] = ((bytes[0].toInt() and 0xFC) or 0x02).toByte()
+            val mac = bytes.joinToString(":") { String.format(java.util.Locale.US, "%02X", it) }
+            castPrefs.edit().putString("device_id", mac).apply()
+            mac
+        }
+    }
+    private val dlnaUdn: String by lazy {
+        castPrefs.getString("dlna_udn", null) ?: run {
+            val id = java.util.UUID.randomUUID().toString()
+            castPrefs.edit().putString("dlna_udn", id).apply()
+            id
+        }
+    }
+    private val airPlayReceiver: AirPlayReceiver by lazy {
+        AirPlayReceiver(
+            deviceNameProvider = { castFriendlyName() },
+            deviceId = castDeviceId,
+            nsdManager = getApplication<Application>().getSystemService(Context.NSD_SERVICE) as? NsdManager,
+            playbackStateProvider = {
+                val target = _uiState.value.fullscreenPlayback
+                val playing = target != null
+                AirPlayPlaybackState(
+                    isPlaying = playing,
+                    isPaused = activePlaybackPaused,
+                    positionSec = activePlaybackPositionMs.coerceAtLeast(0L) / 1000.0,
+                    durationSec = activePlaybackDurationMs.coerceAtLeast(0L) / 1000.0,
+                    readyToPlay = playing
+                )
+            },
+            onPlay = { url, startFrac ->
+                viewModelScope.launch {
+                    val durMs = activePlaybackDurationMs
+                    val posSec = if (startFrac > 0.0 && durMs > 0L) (durMs * startFrac) / 1000.0 else 0.0
+                    startCastPlayback(
+                        url = url,
+                        title = "",
+                        source = "AirPlay",
+                        positionSec = posSec,
+                        forcePlayer = true
+                    )
+                }
+            },
+            onSeekSec = { posSec ->
+                if (posSec >= 0.0) {
+                    requestSeekTo((posSec * 1000.0).toLong(), "AirPlay Seek")
+                }
+            },
+            onSetRate = { rate -> setActivePlaybackPaused(rate <= 0.01) },
+            onStop = { stopCasting() }
+        )
+    }
+    private val dlnaHandler: DlnaSoapHandler by lazy {
+        DlnaSoapHandler(
+            friendlyNameProvider = { castFriendlyName() },
+            udn = dlnaUdn,
+            stateProvider = {
+                val target = _uiState.value.fullscreenPlayback
+                val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val maxV = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                val curV = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 8
+                val muted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                    am?.isStreamMute(AudioManager.STREAM_MUSIC) == true
+                } else {
+                    curV == 0
+                }
+                val transport = when {
+                    target == null -> "STOPPED"
+                    activePlaybackPaused -> "PAUSED_PLAYBACK"
+                    else -> "PLAYING"
+                }
+                val curUri = (target as? FullscreenPlaybackTarget.Cast)?.streamUrl.orEmpty()
+                val curTitle = target?.let { activeTargetLabel(it) }.orEmpty()
+                DlnaPlaybackState(
+                    transportState = transport,
+                    currentUri = curUri,
+                    currentTitle = curTitle,
+                    positionMs = activePlaybackPositionMs.coerceAtLeast(0L),
+                    durationMs = activePlaybackDurationMs.coerceAtLeast(0L),
+                    volumePercent = ((curV * 100) / maxV).coerceIn(0, 100),
+                    muted = muted
+                )
+            },
+            onPlay = { uri, title ->
+                viewModelScope.launch {
+                    val cur = _uiState.value.fullscreenPlayback
+                    if (uri.isNotBlank() && (cur !is FullscreenPlaybackTarget.Cast || cur.streamUrl != uri)) {
+                        startCastPlayback(url = uri, title = title, source = "DLNA", forcePlayer = true)
+                    } else if (cur != null) {
+                        setActivePlaybackPaused(false)
+                    }
+                }
+            },
+            onPause = { setActivePlaybackPaused(true) },
+            onStop = { stopCasting() },
+            onSeekMs = { ms -> requestSeekTo(ms, "DLNA Seek") },
+            onSetVolumePercent = { pct ->
+                val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@DlnaSoapHandler
+                val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val targetVol = ((pct.coerceIn(0, 100) * maxV) / 100).coerceIn(0, maxV)
+                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, AudioManager.FLAG_SHOW_UI) }
+            },
+            onSetMute = { muted ->
+                val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@DlnaSoapHandler
+                val dir = if (muted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
+                runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0) }
+            }
+        )
+    }
+    private val dlnaSsdpResponder: DlnaSsdpResponder by lazy {
+        DlnaSsdpResponder(
+            udn = dlnaUdn,
+            httpPortProvider = { webSettingsServer.port },
+            wifiManager = getApplication<Application>().getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        )
+    }
     private val sportsRepository = LiveSportsRepository(
         cacheFile = File(application.filesDir, "sports_scoreboard_cache.json")
     )
@@ -588,7 +720,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             watchAutomationStore.delete(idOrName).also { refreshAutomationAndWebhookCounts() }
         },
         onRunAutomation = { idOrName -> runWatchAutomationByIdOrName(idOrName) },
-        onWebLookup = { query, kind -> webLookupService.lookup(query, kind) }
+        onWebLookup = { query, kind -> webLookupService.lookup(query, kind) },
+        onCastStatus = { currentCastReceiversStatus() },
+        onCastUrl = { url, title, posSec, forcePlayer ->
+            startCastPlayback(url = url, title = title, source = "Web Cast", positionSec = posSec, forcePlayer = forcePlayer)
+        },
+        onCastUploadStream = { input, contentLength, fileName, contentType ->
+            castLocalUpload(input, contentLength, fileName, contentType)
+        },
+        onCastStop = { stopCasting() },
+        onSetCastReceivers = { airplay, dlna -> updateCastReceivers(airplay, dlna) },
+        onServeCastMedia = { token -> castMediaCache.getByToken(token) },
+        dlnaHandlerProvider = { if (castPrefs.getBoolean("dlna_enabled", true)) dlnaHandler else null }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -740,6 +883,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val port = webSettingsServer.start()
             embeddedTailscale.configureWebServerPort(port)
             refreshWebSettingsUrl(port = port)
+            applyCastReceiverState()
             Log.i(TAG, "Web settings server started on port $port (${_uiState.value.webSettingsUrl})")
         }.onFailure { err ->
             Log.w(TAG, "Failed to start web settings server: ${err.message}", err)
@@ -969,6 +1113,24 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     inCommercial = state.inCommercialBreak,
                     commercialSpanCount = state.commercialSpanCount,
                     mediaKind = "episode",
+                    positionMs = activePlaybackPositionMs,
+                    durationMs = activePlaybackDurationMs,
+                    seekable = true,
+                    isPaused = activePlaybackPaused
+                )
+                is FullscreenPlaybackTarget.Cast -> RemoteNowPlaying(
+                    screen = playback.source,
+                    title = playback.title,
+                    subtitle = playback.subtitle,
+                    isPlaying = true,
+                    isLive = false,
+                    canRestart = false,
+                    aiCcEnabled = state.aiCcEnabled,
+                    aiCcListening = isAiCcListening(state),
+                    nativeCcEnabled = state.nativeCcEnabled,
+                    inCommercial = state.inCommercialBreak,
+                    commercialSpanCount = state.commercialSpanCount,
+                    mediaKind = "cast",
                     positionMs = activePlaybackPositionMs,
                     durationMs = activePlaybackDurationMs,
                     seekable = true,
@@ -2420,7 +2582,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onPlaybackProgress(target: FullscreenPlaybackTarget, positionMs: Long, durationMs: Long) {
-        if (target is FullscreenPlaybackTarget.Live) return
+        if (target is FullscreenPlaybackTarget.Live || target is FullscreenPlaybackTarget.Cast) return
         val nowMs = System.currentTimeMillis()
         val item = when (target) {
             is FullscreenPlaybackTarget.Movie -> WatchHistoryItem(
@@ -2461,6 +2623,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 updatedAtMs = nowMs
             )
             is FullscreenPlaybackTarget.Live -> return
+            is FullscreenPlaybackTarget.Cast -> return
         }
         viewModelScope.launch {
             watchHistoryRepository.recordProgress(item)
@@ -4057,6 +4220,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 target.series.cast.orEmpty(),
                 ""
             )
+            is FullscreenPlaybackTarget.Cast -> listOf(
+                target.title,
+                target.subtitle,
+                "",
+                "",
+                ""
+            )
         }
 
         val games = if (state.sportsGames.isEmpty()) {
@@ -5009,6 +5179,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         is FullscreenPlaybackTarget.CatchUp -> "${target.channel.name} · ${target.program.title}"
         is FullscreenPlaybackTarget.Movie -> target.movie.name
         is FullscreenPlaybackTarget.Episode -> "${target.series.name} S${target.episode.seasonNumber}E${target.episode.episodeNumber}"
+        is FullscreenPlaybackTarget.Cast -> target.title
     }
 
     fun currentTailnetProxyAddr(): String? =
@@ -5972,6 +6143,176 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private fun episodeHistoryKey(episodeId: String): String = "episode_$episodeId"
     private fun catchUpHistoryKey(streamId: String, programId: String): String = "catchup_${streamId}_$programId"
 
+    private fun castFriendlyName(): String {
+        val raw = _uiState.value.settings.sidebarName.trim()
+        return if (raw.isBlank() || raw.equals("xtream", ignoreCase = true)) "Xtream TV" else raw
+    }
+
+    private fun currentCastReceiversStatus(): CastReceiversStatus {
+        val airplayEnabled = castPrefs.getBoolean("airplay_enabled", true)
+        val dlnaEnabled = castPrefs.getBoolean("dlna_enabled", true)
+        return CastReceiversStatus(
+            airplayEnabled = airplayEnabled,
+            airplayRunning = airPlayReceiver.isRunning,
+            airplayPort = if (airPlayReceiver.port > 0) airPlayReceiver.port else AirPlayReceiver.DEFAULT_PORT,
+            dlnaEnabled = dlnaEnabled,
+            dlnaRunning = dlnaSsdpResponder.isRunning,
+            deviceName = castFriendlyName()
+        )
+    }
+
+    private fun applyCastReceiverState() {
+        val airplayEnabled = castPrefs.getBoolean("airplay_enabled", true)
+        val dlnaEnabled = castPrefs.getBoolean("dlna_enabled", true)
+        if (airplayEnabled && !airPlayReceiver.isRunning) {
+            runCatching { airPlayReceiver.start() }
+                .onFailure { Log.w(TAG, "AirPlay receiver failed to start: ${it.message}") }
+        } else if (!airplayEnabled && airPlayReceiver.isRunning) {
+            airPlayReceiver.stop()
+        }
+        if (dlnaEnabled && !dlnaSsdpResponder.isRunning) {
+            runCatching { dlnaSsdpResponder.start() }
+                .onFailure { Log.w(TAG, "DLNA SSDP responder failed to start: ${it.message}") }
+        } else if (!dlnaEnabled && dlnaSsdpResponder.isRunning) {
+            dlnaSsdpResponder.stop()
+        }
+    }
+
+    private fun updateCastReceivers(airplayEnabled: Boolean?, dlnaEnabled: Boolean?): CastReceiversStatus {
+        val ed = castPrefs.edit()
+        if (airplayEnabled != null) ed.putBoolean("airplay_enabled", airplayEnabled)
+        if (dlnaEnabled != null) ed.putBoolean("dlna_enabled", dlnaEnabled)
+        ed.apply()
+        applyCastReceiverState()
+        return currentCastReceiversStatus()
+    }
+
+    suspend fun startCastPlayback(
+        url: String,
+        title: String = "",
+        source: String = "Web Cast",
+        positionSec: Double = 0.0,
+        forcePlayer: Boolean = false
+    ): CastActionResult {
+        return when (val decision = CastUrlRouter.route(url, titleOverride = title, forcePlayer = forcePlayer)) {
+            is CastRouteDecision.Rejected -> CastActionResult(ok = false, mode = "error", message = decision.reason)
+            is CastRouteDecision.HandoffToApp -> {
+                val installed = _uiState.value.installedApps
+                val pkg = decision.packageCandidates.firstOrNull { cand ->
+                    installed.any { it.packageName.equals(cand, ignoreCase = true) }
+                }.orEmpty()
+                val res = deepLinkExecutor.openDeepLink(uri = decision.url, packageName = pkg, installed = installed)
+                CastActionResult(
+                    ok = res.ok,
+                    mode = "app_handoff",
+                    title = decision.appName,
+                    app = decision.appName,
+                    message = if (res.ok) "Opened in ${decision.appName}" else res.message
+                )
+            }
+            is CastRouteDecision.PlayInPlayer -> {
+                val target = FullscreenPlaybackTarget.Cast(
+                    id = java.util.UUID.randomUUID().toString().take(8),
+                    title = decision.title,
+                    subtitle = source,
+                    streamUrl = decision.url,
+                    source = source,
+                    mimeType = decision.mimeType,
+                    resumePositionMs = (positionSec * 1000.0).toLong().coerceAtLeast(0L),
+                    isLocalFile = false
+                )
+                activePlaybackPositionMs = target.resumePositionMs
+                activePlaybackDurationMs = 0L
+                activePlaybackPaused = false
+                _uiState.update {
+                    it.copy(
+                        fullscreenPlayback = target,
+                        isSettingsOpen = false,
+                        isWifiOverlayOpen = false,
+                        isTailscaleOverlayOpen = false,
+                        isCustomizeRowsOpen = false,
+                        isAssistantOverlayOpen = false,
+                        isCuratorOverlayOpen = false
+                    )
+                }
+                showTemporaryBanner("Casting: ${decision.title}")
+                CastActionResult(
+                    ok = true,
+                    mode = "player",
+                    title = decision.title,
+                    message = "Playing ${decision.title} on TV"
+                )
+            }
+        }
+    }
+
+    private fun castLocalUpload(
+        input: java.io.InputStream,
+        contentLength: Long,
+        fileName: String,
+        contentType: String
+    ): CastActionResult {
+        val saved = castMediaCache.saveFromStream(input, contentLength, fileName, contentType)
+            .getOrElse { err ->
+                return CastActionResult(ok = false, mode = "error", message = err.message ?: "Upload failed")
+            }
+        val webPort = webSettingsServer.port
+        if (webPort <= 0) {
+            castMediaCache.clear()
+            return CastActionResult(ok = false, mode = "error", message = "Local web server not ready")
+        }
+        val localUrl = "http://127.0.0.1:$webPort/cast-media/${saved.token}"
+        val target = FullscreenPlaybackTarget.Cast(
+            id = saved.token.take(8),
+            title = saved.fileName.substringBeforeLast('.').ifBlank { saved.fileName },
+            subtitle = "Phone Upload",
+            streamUrl = localUrl,
+            source = "Upload",
+            mimeType = saved.mimeType,
+            resumePositionMs = 0L,
+            isLocalFile = true
+        )
+        activePlaybackPositionMs = 0L
+        activePlaybackDurationMs = 0L
+        activePlaybackPaused = false
+        _uiState.update {
+            it.copy(
+                fullscreenPlayback = target,
+                isSettingsOpen = false,
+                isWifiOverlayOpen = false,
+                isTailscaleOverlayOpen = false,
+                isCustomizeRowsOpen = false,
+                isAssistantOverlayOpen = false,
+                isCuratorOverlayOpen = false
+            )
+        }
+        showTemporaryBanner("Playing upload: ${target.title}")
+        return CastActionResult(
+            ok = true,
+            mode = "player",
+            title = target.title,
+            message = "Playing ${target.title} (${saved.sizeBytes / (1024L * 1024L).coerceAtLeast(1L)} MB)"
+        )
+    }
+
+    fun stopCasting() {
+        castMediaCache.clear()
+        val cur = _uiState.value.fullscreenPlayback
+        if (cur is FullscreenPlaybackTarget.Cast) {
+            closeFullscreenPlayer()
+        }
+    }
+
+    fun setActivePlaybackPaused(paused: Boolean) {
+        activePlaybackPaused = paused
+        _uiState.update {
+            it.copy(
+                pendingPlayWhenReady = !paused,
+                pendingPlayWhenReadyNonce = it.pendingPlayWhenReadyNonce + 1
+            )
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         dwellPreviewJob?.cancel()
@@ -6001,6 +6342,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             networkCallbackRegistered = false
         }
         webSettingsServer.stop()
+        airPlayReceiver.stop()
+        dlnaSsdpResponder.stop()
+        castMediaCache.clear()
         embeddedTailscale.disconnect()
     }
 

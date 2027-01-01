@@ -125,6 +125,8 @@ data class LauncherUiState(
     val pendingSeekPositionMs: Long = -1L,
     val pendingSeekLabel: String? = null,
     val pendingSeekNonce: Int = 0,
+    val pendingPlayWhenReady: Boolean? = null,
+    val pendingPlayWhenReadyNonce: Int = 0,
     val openSmartRecapNonce: Int = 0,
     val preferredAudioLanguage: String = "",
     val preferredSubtitleLanguage: String = "",

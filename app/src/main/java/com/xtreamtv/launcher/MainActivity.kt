@@ -210,6 +210,8 @@ class MainActivity : ComponentActivity() {
                             pendingSeekPositionMs = uiState.pendingSeekPositionMs,
                             pendingSeekLabel = uiState.pendingSeekLabel,
                             pendingSeekNonce = uiState.pendingSeekNonce,
+                            pendingPlayWhenReady = uiState.pendingPlayWhenReady,
+                            pendingPlayWhenReadyNonce = uiState.pendingPlayWhenReadyNonce,
                             openSmartRecapNonce = uiState.openSmartRecapNonce,
                             preferredAudioLanguage = uiState.preferredAudioLanguage,
                             preferredSubtitleLanguage = uiState.preferredSubtitleLanguage,

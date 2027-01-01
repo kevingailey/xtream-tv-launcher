@@ -220,6 +220,17 @@ sealed interface FullscreenPlaybackTarget {
         val streamUrl: String,
         val resumePositionMs: Long = 0L
     ) : FullscreenPlaybackTarget
+
+    data class Cast(
+        val id: String,
+        val title: String,
+        val subtitle: String = "Cast Video",
+        val streamUrl: String,
+        val source: String = "Web Cast",
+        val mimeType: String? = null,
+        val resumePositionMs: Long = 0L,
+        val isLocalFile: Boolean = false
+    ) : FullscreenPlaybackTarget
 }
 
 enum class HomeNavSection(val label: String) {

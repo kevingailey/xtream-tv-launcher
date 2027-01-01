@@ -8,6 +8,9 @@ import com.xtreamtv.launcher.data.assistant.LocalLlmTestResult
 import com.xtreamtv.launcher.data.assistant.LocalTtsState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.assistant.VoiceFeedbackEntry
+import com.xtreamtv.launcher.data.cast.CachedCastMedia
+import com.xtreamtv.launcher.data.cast.CastMediaCache
+import com.xtreamtv.launcher.data.cast.DlnaSoapHandler
 import com.xtreamtv.launcher.data.update.OtaReleaseInfo
 import com.xtreamtv.launcher.data.update.OtaUpdateState
 import com.xtreamtv.launcher.data.captions.CaptionSearchHit
@@ -74,7 +77,9 @@ import kotlinx.serialization.json.put
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -82,6 +87,23 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+
+data class CastReceiversStatus(
+    val airplayEnabled: Boolean = false,
+    val airplayRunning: Boolean = false,
+    val airplayPort: Int = 7000,
+    val dlnaEnabled: Boolean = false,
+    val dlnaRunning: Boolean = false,
+    val deviceName: String = "Xtream TV"
+)
+
+data class CastActionResult(
+    val ok: Boolean,
+    val mode: String = "error",
+    val title: String = "",
+    val app: String = "",
+    val message: String = ""
+)
 
 data class WebSettingsSnapshot(
     val rows: List<HomeRowConfig> = emptyList(),
@@ -323,7 +345,20 @@ class LocalWebSettingsServer(
     },
     private val onWebLookup: suspend (query: String, kind: String) -> WebLookupResult = { q, k ->
         WebLookupResult(ok = false, kind = k, title = q, summary = "Web lookup unavailable", source = "none")
-    }
+    },
+    private val onCastStatus: () -> CastReceiversStatus = { CastReceiversStatus() },
+    private val onCastUrl: suspend (url: String, title: String, positionSec: Double, forcePlayer: Boolean) -> CastActionResult = { _, _, _, _ ->
+        CastActionResult(ok = false, message = "Casting unavailable")
+    },
+    private val onCastUploadStream: (input: InputStream, contentLength: Long, fileName: String, contentType: String) -> CastActionResult = { _, _, _, _ ->
+        CastActionResult(ok = false, message = "Cast upload unavailable")
+    },
+    private val onCastStop: () -> Unit = {},
+    private val onSetCastReceivers: (airplayEnabled: Boolean?, dlnaEnabled: Boolean?) -> CastReceiversStatus = { _, _ ->
+        CastReceiversStatus()
+    },
+    private val onServeCastMedia: (token: String) -> CachedCastMedia? = { null },
+    private val dlnaHandlerProvider: () -> DlnaSoapHandler? = { null }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
@@ -442,16 +477,16 @@ class LocalWebSettingsServer(
             val input = BufferedInputStream(client.getInputStream())
             val output = client.getOutputStream()
 
-            val request = readHttpRequest(input, output) ?: return
-            val path = request.path.substringBefore('?')
-            val isHead = request.method == "HEAD"
-            val routeMethod = if (isHead) "GET" else request.method
-            val originHeader = request.headers["origin"]
-            val hostHeader = request.headers["host"]
+            val head = readHttpHeaders(input, output) ?: return
+            val path = head.path.substringBefore('?')
+            val isHead = head.method == "HEAD"
+            val routeMethod = if (isHead) "GET" else head.method
+            val originHeader = head.headers["origin"]
+            val hostHeader = head.headers["host"]
             val allowedOrigin = sameOriginOrNull(originHeader, hostHeader)
             val configuredPin = settingsStore.readCurrent().webSettingsPin.trim()
-            val providedPin = request.headers["x-xtream-pin"]?.trim()
-                ?: parseQueryParams(request.path)["pin"]?.trim().orEmpty()
+            val providedPin = head.headers["x-xtream-pin"]?.trim()
+                ?: parseQueryParams(head.path)["pin"]?.trim().orEmpty()
             val isAuthenticated = configuredPin.isEmpty() || providedPin == configuredPin
 
             if (path.startsWith("/api/") && path != "/api/auth/status" && routeMethod != "OPTIONS" && !isAuthenticated) {
@@ -462,6 +497,50 @@ class LocalWebSettingsServer(
                 writeJson(output, 401, "Unauthorized", errBody, headOnly = isHead, allowOrigin = allowedOrigin)
                 return
             }
+
+            // Streaming upload endpoint for phone videos (zero full-file RAM buffering)
+            if (head.method == "POST" && path == "/api/cast/upload") {
+                val contentLength = head.headers["content-length"]?.toLongOrNull() ?: 0L
+                if (contentLength <= 0L || contentLength > CastMediaCache.MAX_UPLOAD_BYTES) {
+                    writeError(
+                        output,
+                        if (contentLength > CastMediaCache.MAX_UPLOAD_BYTES) 413 else 400,
+                        if (contentLength > CastMediaCache.MAX_UPLOAD_BYTES) "Payload Too Large" else "Bad Request",
+                        "Upload must be between 1 byte and ${CastMediaCache.MAX_UPLOAD_BYTES / (1024L * 1024L)} MB"
+                    )
+                    return
+                }
+                runCatching { client.soTimeout = 60_000 }
+                val rawName = head.headers["x-cast-filename"]
+                    ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    ?.ifBlank { "Cast Video.mp4" }
+                    ?: "Cast Video.mp4"
+                val contentType = head.headers["content-type"].orEmpty()
+                val res = onCastUploadStream(input, contentLength, rawName, contentType)
+                val body = buildJsonObject {
+                    put("ok", res.ok)
+                    put("mode", res.mode)
+                    put("title", res.title)
+                    put("app", res.app)
+                    put("message", res.message)
+                }.toString()
+                writeJson(output, if (res.ok) 200 else 400, if (res.ok) "OK" else "Bad Request", body, allowOrigin = allowedOrigin)
+                return
+            }
+
+            // Token-protected loopback media server with HTTP Range (206) support for ExoPlayer
+            if (routeMethod == "GET" && path.startsWith("/cast-media/")) {
+                val token = path.removePrefix("/cast-media/").substringBefore('/').trim()
+                val media = onServeCastMedia(token)
+                if (media == null) {
+                    writeError(output, 404, "Not Found", "Cast media not found")
+                    return
+                }
+                serveCastMediaFile(output, media, head.headers["range"], headOnly = isHead)
+                return
+            }
+
+            val request = readHttpBody(head, input, output) ?: return
 
             try {
                 when {
@@ -2625,6 +2704,137 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", buildStateJson(updated, snapshotProvider()).toString())
                     }
 
+                    routeMethod == "GET" && path == "/api/cast/status" -> {
+                        val st = onCastStatus()
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("airplayEnabled", st.airplayEnabled)
+                            put("airplayRunning", st.airplayRunning)
+                            put("airplayPort", st.airplayPort)
+                            put("dlnaEnabled", st.dlnaEnabled)
+                            put("dlnaRunning", st.dlnaRunning)
+                            put("deviceName", st.deviceName)
+                            put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                        }.toString()
+                        writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
+                    }
+
+                    request.method == "POST" && path == "/api/cast" -> {
+                        val obj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val url = obj.stringOrNull("url").orEmpty().trim()
+                        if (url.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Missing url")
+                            return
+                        }
+                        val title = obj.stringOrNull("title").orEmpty().trim()
+                        val posSec = obj["positionSec"]?.let { runCatching { (it as? JsonPrimitive)?.content?.toDoubleOrNull() }.getOrNull() } ?: 0.0
+                        val forcePlayer = (obj["forcePlayer"] as? JsonPrimitive)?.content?.equals("true", ignoreCase = true) == true
+                        val res = onCastUrl(url, title, posSec, forcePlayer)
+                        val body = buildJsonObject {
+                            put("ok", res.ok)
+                            put("mode", res.mode)
+                            put("title", res.title)
+                            put("app", res.app)
+                            put("message", res.message)
+                        }.toString()
+                        writeJson(output, if (res.ok) 200 else 400, if (res.ok) "OK" else "Bad Request", body, allowOrigin = allowedOrigin)
+                    }
+
+                    request.method == "POST" && path == "/api/cast/stop" -> {
+                        onCastStop()
+                        writeJson(output, 200, "OK", buildJsonObject { put("ok", true) }.toString(), allowOrigin = allowedOrigin)
+                    }
+
+                    request.method == "POST" && path == "/api/cast/receivers" -> {
+                        val obj = try {
+                            json.parseToJsonElement(request.body).jsonObject
+                        } catch (_: Exception) {
+                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                            return
+                        }
+                        val airplay = (obj["airplayEnabled"] as? JsonPrimitive)?.content?.let {
+                            when {
+                                it.equals("true", ignoreCase = true) -> true
+                                it.equals("false", ignoreCase = true) -> false
+                                else -> null
+                            }
+                        }
+                        val dlna = (obj["dlnaEnabled"] as? JsonPrimitive)?.content?.let {
+                            when {
+                                it.equals("true", ignoreCase = true) -> true
+                                it.equals("false", ignoreCase = true) -> false
+                                else -> null
+                            }
+                        }
+                        val st = onSetCastReceivers(airplay, dlna)
+                        val body = buildJsonObject {
+                            put("ok", true)
+                            put("airplayEnabled", st.airplayEnabled)
+                            put("airplayRunning", st.airplayRunning)
+                            put("airplayPort", st.airplayPort)
+                            put("dlnaEnabled", st.dlnaEnabled)
+                            put("dlnaRunning", st.dlnaRunning)
+                            put("deviceName", st.deviceName)
+                        }.toString()
+                        writeJson(output, 200, "OK", body, allowOrigin = allowedOrigin)
+                    }
+
+                    routeMethod == "GET" && path == "/dlna/description.xml" -> {
+                        val h = dlnaHandlerProvider()
+                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                        else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.deviceDescriptionXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/dlna/avtransport.xml" -> {
+                        val h = dlnaHandlerProvider()
+                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                        else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.avTransportScpdXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/dlna/rendering.xml" -> {
+                        val h = dlnaHandlerProvider()
+                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                        else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.renderingControlScpdXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/dlna/connection.xml" -> {
+                        val h = dlnaHandlerProvider()
+                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                        else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.connectionManagerScpdXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
+                    }
+
+                    request.method == "POST" && path == "/dlna/avtransport/control" -> {
+                        val h = dlnaHandlerProvider()
+                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                        else {
+                            val (code, xml) = h.handleAvTransportAction(request.headers["soapaction"].orEmpty(), request.body)
+                            writeResponse(output, code, if (code == 200) "OK" else "Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(StandardCharsets.UTF_8))
+                        }
+                    }
+
+                    request.method == "POST" && path == "/dlna/rendering/control" -> {
+                        val h = dlnaHandlerProvider()
+                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                        else {
+                            val (code, xml) = h.handleRenderingControlAction(request.headers["soapaction"].orEmpty(), request.body)
+                            writeResponse(output, code, if (code == 200) "OK" else "Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(StandardCharsets.UTF_8))
+                        }
+                    }
+
+                    request.method == "POST" && path == "/dlna/connection/control" -> {
+                        val h = dlnaHandlerProvider()
+                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                        else {
+                            val (code, xml) = h.handleConnectionManagerAction(request.headers["soapaction"].orEmpty(), request.body)
+                            writeResponse(output, code, if (code == 200) "OK" else "Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(StandardCharsets.UTF_8))
+                        }
+                    }
+
                     else -> {
                         writeError(output, 404, "Not Found", "Unknown endpoint: ${request.method} $path")
                     }
@@ -3022,7 +3232,7 @@ class LocalWebSettingsServer(
         list.forEach { add(reminderToJson(it)) }
     }
 
-    private fun readHttpRequest(input: BufferedInputStream, output: OutputStream): HttpRequest? {
+    private fun readHttpHeaders(input: BufferedInputStream, output: OutputStream): HttpRequestHead? {
         val headerBytes = ByteArrayOutputStream()
         var matched = 0
         while (headerBytes.size() < MAX_HEADER_BYTES) {
@@ -3061,7 +3271,11 @@ class LocalWebSettingsServer(
             output.flush()
         }
 
-        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        return HttpRequestHead(method = method, path = path, headers = headers)
+    }
+
+    private fun readHttpBody(head: HttpRequestHead, input: BufferedInputStream, output: OutputStream): HttpRequest? {
+        val contentLength = head.headers["content-length"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         if (contentLength > MAX_BODY_BYTES) {
             writeError(output, 413, "Payload Too Large", "Request body exceeds maximum size")
             return null
@@ -3076,11 +3290,74 @@ class LocalWebSettingsServer(
         }
 
         return HttpRequest(
-            method = method,
-            path = path,
-            headers = headers,
+            method = head.method,
+            path = head.path,
+            headers = head.headers,
             body = String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8)
         )
+    }
+
+    private fun serveCastMediaFile(
+        output: OutputStream,
+        media: CachedCastMedia,
+        rangeHeader: String?,
+        headOnly: Boolean
+    ) {
+        val total = media.file.length()
+        if (total <= 0L) {
+            writeError(output, 404, "Not Found", "Cast media empty")
+            return
+        }
+        var start = 0L
+        var end = total - 1L
+        var isPartial = false
+        if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=", ignoreCase = true)) {
+            val spec = rangeHeader.substringAfter('=').substringBefore(',').trim()
+            val dash = spec.indexOf('-')
+            if (dash >= 0) {
+                val sPart = spec.substring(0, dash).trim()
+                val ePart = spec.substring(dash + 1).trim()
+                if (sPart.isNotEmpty()) {
+                    start = sPart.toLongOrNull() ?: 0L
+                    end = ePart.toLongOrNull() ?: (total - 1L)
+                } else if (ePart.isNotEmpty()) {
+                    val suffix = ePart.toLongOrNull() ?: 0L
+                    start = (total - suffix).coerceAtLeast(0L)
+                    end = total - 1L
+                }
+                start = start.coerceIn(0L, total - 1L)
+                end = end.coerceIn(start, total - 1L)
+                isPartial = true
+            }
+        }
+        val contentLen = (end - start + 1L).coerceAtLeast(0L)
+        val headers = buildString {
+            append(if (isPartial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+            append("Content-Type: ").append(media.mimeType).append("\r\n")
+            append("Content-Length: ").append(contentLen).append("\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            if (isPartial) {
+                append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(total).append("\r\n")
+            }
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(StandardCharsets.ISO_8859_1)
+        output.write(headers)
+        if (!headOnly && contentLen > 0L) {
+            RandomAccessFile(media.file, "r").use { raf ->
+                raf.seek(start)
+                val buf = ByteArray(64 * 1024)
+                var remaining = contentLen
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val n = raf.read(buf, 0, toRead)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                    remaining -= n
+                }
+            }
+        }
+        output.flush()
     }
 
     private fun writeJson(
@@ -3154,6 +3431,12 @@ class LocalWebSettingsServer(
         val prim = this[key] as? JsonPrimitive ?: return null
         return if (prim.isString) prim.content else null
     }
+
+    private data class HttpRequestHead(
+        val method: String,
+        val path: String,
+        val headers: Map<String, String>
+    )
 
     private data class HttpRequest(
         val method: String,

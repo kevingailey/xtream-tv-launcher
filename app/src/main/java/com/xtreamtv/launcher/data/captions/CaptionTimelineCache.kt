@@ -51,6 +51,7 @@ object CaptionTimelineCache {
         is FullscreenPlaybackTarget.Episode -> "episode_${target.episode.id}"
         is FullscreenPlaybackTarget.CatchUp -> "catchup_${target.channel.streamId}_${target.program.id}"
         is FullscreenPlaybackTarget.Live -> "live_${target.channel.streamId}"
+        is FullscreenPlaybackTarget.Cast -> "cast_${target.id}"
     }
 
     fun recordSpeechCue(mediaKey: String, startMs: Long, endMs: Long, text: String) {

@@ -1552,7 +1552,16 @@
 
       <!-- Discover Pane (Curator, Quote Search, Reminders) -->
       <div id="watch-pane-discover" hidden>
-        <div class="group-label" style="margin-top:2px">What to Watch</div>
+        <div class="group-label" style="margin-top:2px">Cast to TV</div>
+        <div class="group-card group-pad" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <div style="min-width:0">
+            <div style="font-size:15px;font-weight:600">Send video or link</div>
+            <div class="field-hint" style="margin:2px 0 0">AirPlay, DLNA, direct URL, phone upload, or app handoff</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btnWatchOpenCast">Cast</button>
+        </div>
+
+        <div class="group-label">What to Watch</div>
         <div class="group-card group-pad">
           <div class="pills" id="aiCuratorMoodRow" style="margin-bottom:10px">
             <button type="button" class="pill active" data-curate-mood="">Surprise Me</button>
@@ -2329,6 +2338,7 @@
   </div>
   <div class="sheet-body">
     <div class="btn-row">
+      <button type="button" class="btn btn-primary" id="btnOpenCastSheet">Cast to TV</button>
       <button type="button" class="btn" data-remote-action="restart_show">Restart Show</button>
       <button type="button" class="btn" data-remote-action="skip_commercial">Skip Ad</button>
       <button type="button" class="btn" data-remote-action="toggle_cc" id="btnRemoteCc">Native CC</button>
@@ -2364,6 +2374,83 @@
       <div class="tv-screen-wrap">
         <img id="tvScreenImg" alt="Live TV screenshot">
         <span class="field-hint" id="tvScreenMsg" style="margin:0">Tap Refresh to capture the TV screen.</span>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- Cast to TV Sheet -->
+<dialog class="sheet" id="sheetCast" closedby="any" aria-labelledby="sheetCastTitle">
+  <div class="sheet-head">
+    <h2 id="sheetCastTitle">Cast to TV</h2>
+    <button type="button" class="sheet-close" data-close-dialog="sheetCast" aria-label="Close">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="sheet-body">
+    <form id="castUrlForm" class="group-card group-pad" style="margin:0">
+      <div class="field">
+        <label class="field-label" for="castUrlInput">Video URL or Streaming App Link</label>
+        <input type="url" id="castUrlInput" placeholder="https://… (.mp4, .m3u8, YouTube, Netflix, Prime)" autocomplete="off">
+      </div>
+      <div class="field">
+        <label class="field-label" for="castTitleInput">Title (optional)</label>
+        <input type="text" id="castTitleInput" placeholder="Shown on TV overlay" maxlength="80" autocomplete="off">
+      </div>
+      <div class="btn-row">
+        <button type="submit" class="btn btn-primary" id="btnCastUrlSubmit">Cast to TV</button>
+        <button type="button" class="btn btn-danger" id="btnCastStop" hidden>Stop Cast</button>
+      </div>
+      <div class="field-hint" id="castStatusMsg" style="margin:8px 0 0">Direct streams play in Xtream TV with AI captions. YouTube, Netflix, Prime &amp; more open in their native TV app.</div>
+    </form>
+
+    <div>
+      <div class="recap-section-label">Send Video from Phone</div>
+      <div class="group-card group-pad" style="margin:0">
+        <label for="castFileInput" class="field-hint" style="display:block;margin:0 0 8px">Pick a video file (up to 150 MB) to stream straight to the TV.</label>
+        <input type="file" id="castFileInput" accept="video/*" style="width:100%;font-size:14px;color:var(--text-primary)">
+        <div id="castUploadWrap" hidden style="margin-top:10px">
+          <div style="height:6px;border-radius:99px;background:var(--surface-raised);overflow:hidden">
+            <div id="castUploadBar" style="height:100%;width:0%;background:var(--accent);transition:width 120ms linear"></div>
+          </div>
+          <div class="field-hint" id="castUploadText" style="margin:6px 0 0">Uploading…</div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="recap-section-label">Native Casting Receivers</div>
+      <div class="group-card" style="margin:0">
+        <label class="switch-row">
+          <span class="switch-copy">
+            <span class="switch-title">AirPlay Video</span>
+            <span class="switch-desc" id="castAirplayDesc">iPhone Safari, Photos, VLC &amp; Infuse</span>
+          </span>
+          <input type="checkbox" switch id="chkAirPlayEnabled">
+        </label>
+        <label class="switch-row">
+          <span class="switch-copy">
+            <span class="switch-title">DLNA / UPnP Renderer</span>
+            <span class="switch-desc" id="castDlnaDesc">Web Video Caster, BubbleUPnP &amp; VLC</span>
+          </span>
+          <input type="checkbox" switch id="chkDlnaEnabled">
+        </label>
+      </div>
+    </div>
+
+    <div>
+      <div class="recap-section-label">iPhone Share Sheet Shortcut</div>
+      <div class="group-card group-pad" style="margin:0">
+        <div class="field-hint" style="margin:0 0 8px">Share any link from any iPhone app straight to this TV:</div>
+        <ol style="margin:0 0 10px 18px;padding:0;font-size:13px;line-height:1.45;color:var(--text-secondary)">
+          <li>In Apple Shortcuts, add <strong>Receive URLs from Share Sheet</strong>.</li>
+          <li>Add <strong>Get Contents of URL</strong> (Method: POST, Body: JSON <code>{"url": Shortcut Input}</code>) to the endpoint below.</li>
+          <li>Optional: add header <code>X-Xtream-Pin</code> if you set a remote PIN.</li>
+        </ol>
+        <div class="input-with-btn">
+          <input type="text" id="castShortcutEndpoint" readonly aria-label="Cast API endpoint" style="font-size:13px">
+          <button type="button" class="btn btn-sm" id="btnCopyCastEndpoint">Copy</button>
+        </div>
       </div>
     </div>
   </div>
@@ -2980,7 +3067,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     lastNowPlaying = np;
     const isPlaying = Boolean(np.isPlaying);
     const kind = np.mediaKind || (np.isLive ? "live" : (isPlaying ? "movie" : "idle"));
-    const isVod = isPlaying && (kind === "movie" || kind === "episode" || kind === "catchup");
+    const isVod = isPlaying && (kind === "movie" || kind === "episode" || kind === "catchup" || kind === "cast");
     const isLiveCtx = isPlaying && kind === "live";
     const remoteCtx = isVod ? "vod" : (isLiveCtx ? "live" : "idle");
 
@@ -4038,7 +4125,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       Object.keys(serverSettings).forEach(k => {
         if (!dirtyKeys.has(k)) draft[k] = deepClone(serverSettings[k]);
       });
-      renderAllSettings();
+  renderAllSettings();
       updateSaveBar();
       showToast("Saved", "ok");
       return true;
@@ -4060,7 +4147,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       if (w) w.classList.remove("is-dirty");
     });
     dirtyKeys.clear();
-    renderAllSettings();
+  renderAllSettings();
     updateSaveBar();
     showToast("Changes discarded", "ok");
   });
@@ -5081,7 +5168,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
       appState = data; serverSettings = deepClone(data.settings || {}); draft = deepClone(serverSettings); dirtyKeys.clear();
-      renderAllSettings(); updateSaveBar();
+  renderAllSettings(); updateSaveBar();
       showInlineMsg("backupResult", "Settings restored.", "ok");
     } catch (err) { showInlineMsg("backupResult", "Restore failed: " + err.message, "err"); }
     finally { e.target.value = ""; }
@@ -5170,6 +5257,158 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       lastSeekCommitAt = Date.now();
       seekPlayback({ deltaMs }, false);
     });
+  });
+
+  // Cast to TV Sheet (URL/App Handoff, Phone Upload, AirPlay/DLNA toggles, iOS Shortcut)
+  async function refreshCastStatus() {
+    const endpointEl = el("castShortcutEndpoint");
+    if (endpointEl) endpointEl.value = location.origin + "/api/cast";
+    try {
+      const resp = await fetch("/api/cast/status");
+      if (!resp.ok) return;
+      const d = await resp.json();
+      const apChk = el("chkAirPlayEnabled");
+      const dlChk = el("chkDlnaEnabled");
+      if (apChk) apChk.checked = Boolean(d.airplayEnabled);
+      if (dlChk) dlChk.checked = Boolean(d.dlnaEnabled);
+      const dev = d.deviceName || "Xtream TV";
+      const apDesc = el("castAirplayDesc");
+      if (apDesc) apDesc.textContent = d.airplayRunning
+        ? "On as \"" + dev + "\" (port " + (d.airplayPort || 7000) + ")"
+        : (d.airplayEnabled ? "Starting…" : "Off");
+      const dlDesc = el("castDlnaDesc");
+      if (dlDesc) dlDesc.textContent = d.dlnaRunning
+        ? "On as \"" + dev + "\" (MediaRenderer)"
+        : (d.dlnaEnabled ? "Starting…" : "Off");
+      const stopBtn = el("btnCastStop");
+      if (stopBtn) {
+        const np = d.nowPlaying || lastNowPlaying || {};
+        stopBtn.hidden = !(np.isPlaying && np.mediaKind === "cast");
+      }
+    } catch (_) {}
+  }
+
+  function openCastSheet() {
+    const more = el("sheetMore");
+    if (more && more.open) more.close();
+    const dlg = el("sheetCast");
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    refreshCastStatus();
+  }
+
+  el("btnOpenCastSheet")?.addEventListener("click", openCastSheet);
+  el("btnWatchOpenCast")?.addEventListener("click", openCastSheet);
+
+  el("castUrlForm")?.addEventListener("submit", async e => {
+    e.preventDefault();
+    const url = (el("castUrlInput")?.value || "").trim();
+    const title = (el("castTitleInput")?.value || "").trim();
+    const msg = el("castStatusMsg");
+    if (!url) { if (msg) msg.textContent = "Enter a video URL or app link."; return; }
+    const btn = el("btnCastUrlSubmit");
+    if (btn) btn.disabled = true;
+    if (msg) msg.textContent = "Sending to TV…";
+    try {
+      const resp = await fetch("/api/cast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, title })
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (resp.ok && d.ok) {
+        if (msg) msg.textContent = d.message || "Playing on TV.";
+        el("castUrlInput").value = "";
+        showToast(d.message || "Casting to TV");
+        pollRemoteStatus();
+        refreshCastStatus();
+      } else {
+        if (msg) msg.textContent = d.message || d.error || "Could not cast link.";
+      }
+    } catch (_) {
+      if (msg) msg.textContent = "Network error sending cast link.";
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  el("btnCastStop")?.addEventListener("click", async () => {
+    try {
+      await fetch("/api/cast/stop", { method: "POST" });
+      showToast("Stopped cast");
+      if (el("castStatusMsg")) el("castStatusMsg").textContent = "Cast stopped.";
+      pollRemoteStatus();
+      refreshCastStatus();
+    } catch (_) {}
+  });
+
+  el("castFileInput")?.addEventListener("change", e => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const wrap = el("castUploadWrap");
+    const bar = el("castUploadBar");
+    const txt = el("castUploadText");
+    if (wrap) wrap.hidden = false;
+    if (bar) bar.style.width = "0%";
+    if (txt) txt.textContent = "Uploading " + file.name + "…";
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/cast/upload", true);
+    xhr.setRequestHeader("Content-Type", file.type || "video/mp4");
+    xhr.setRequestHeader("X-Cast-Filename", encodeURIComponent(file.name));
+    if (sessionPin) xhr.setRequestHeader("X-Xtream-Pin", sessionPin);
+    xhr.upload.onprogress = ev => {
+      if (ev.lengthComputable && bar && txt) {
+        const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+        bar.style.width = pct + "%";
+        txt.textContent = "Uploading… " + pct + "%";
+      }
+    };
+    xhr.onload = () => {
+      let d = {};
+      try { d = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
+      if (xhr.status >= 200 && xhr.status < 300 && d.ok) {
+        if (bar) bar.style.width = "100%";
+        if (txt) txt.textContent = d.message || "Playing on TV!";
+        showToast(d.message || "Playing uploaded video");
+        pollRemoteStatus();
+        refreshCastStatus();
+      } else {
+        if (txt) txt.textContent = d.message || d.error || ("Upload failed (HTTP " + xhr.status + ")");
+      }
+      e.target.value = "";
+    };
+    xhr.onerror = () => {
+      if (txt) txt.textContent = "Upload interrupted.";
+      e.target.value = "";
+    };
+    xhr.send(file);
+  });
+
+  async function toggleCastReceiver(patch) {
+    try {
+      await fetch("/api/cast/receivers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch)
+      });
+      refreshCastStatus();
+    } catch (_) {}
+  }
+  el("chkAirPlayEnabled")?.addEventListener("change", e => toggleCastReceiver({ airplayEnabled: e.target.checked }));
+  el("chkDlnaEnabled")?.addEventListener("change", e => toggleCastReceiver({ dlnaEnabled: e.target.checked }));
+
+  el("btnCopyCastEndpoint")?.addEventListener("click", async () => {
+    const val = el("castShortcutEndpoint")?.value || (location.origin + "/api/cast");
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(val);
+        showToast("Copied cast endpoint");
+        return;
+      }
+    } catch (_) {}
+    const inp = el("castShortcutEndpoint");
+    if (inp) { inp.focus(); inp.select(); }
+    showToast("Select and copy endpoint");
   });
 
   renderAllSettings();

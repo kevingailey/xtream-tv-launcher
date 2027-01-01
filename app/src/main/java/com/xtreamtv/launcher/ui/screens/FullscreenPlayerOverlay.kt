@@ -183,6 +183,8 @@ fun FullscreenPlayerOverlay(
     pendingSeekPositionMs: Long = -1L,
     pendingSeekLabel: String? = null,
     pendingSeekNonce: Int = 0,
+    pendingPlayWhenReady: Boolean? = null,
+    pendingPlayWhenReadyNonce: Int = 0,
     openSmartRecapNonce: Int = 0,
     preferredAudioLanguage: String = "",
     preferredSubtitleLanguage: String = "",
@@ -229,6 +231,7 @@ fun FullscreenPlayerOverlay(
         is FullscreenPlaybackTarget.CatchUp -> target.streamUrl
         is FullscreenPlaybackTarget.Movie -> target.streamUrl
         is FullscreenPlaybackTarget.Episode -> target.streamUrl
+        is FullscreenPlaybackTarget.Cast -> target.streamUrl
     }
 
     val candidateTsUrl = remember(target, liveTimeshiftEnabled) {
@@ -300,6 +303,7 @@ fun FullscreenPlayerOverlay(
             is FullscreenPlaybackTarget.CatchUp -> CommercialDetector.extractKeywords(target.channel.name, target.program.title)
             is FullscreenPlaybackTarget.Movie -> CommercialDetector.extractKeywords(target.movie.name)
             is FullscreenPlaybackTarget.Episode -> CommercialDetector.extractKeywords(target.series.name, target.episode.title)
+            is FullscreenPlaybackTarget.Cast -> CommercialDetector.extractKeywords(target.title)
         }
     }
     val commercialDetector = remember(mediaKey, isSeekableStream) {
@@ -397,6 +401,7 @@ fun FullscreenPlayerOverlay(
                 is FullscreenPlaybackTarget.CatchUp -> target.resumePositionMs
                 is FullscreenPlaybackTarget.Movie -> target.resumePositionMs
                 is FullscreenPlaybackTarget.Episode -> target.resumePositionMs
+                is FullscreenPlaybackTarget.Cast -> target.resumePositionMs
                 is FullscreenPlaybackTarget.Live -> 0L
             }
         )
@@ -841,12 +846,34 @@ fun FullscreenPlayerOverlay(
         osdTick++
 
         val builder = MediaItem.Builder().setUri(urlToPlay)
-        if (urlToPlay.endsWith(".m3u8", ignoreCase = true)) {
-            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        val castMime = (target as? FullscreenPlaybackTarget.Cast)?.mimeType
+        when {
+            !castMime.isNullOrBlank() && castMime.contains("mpegurl", ignoreCase = true) ->
+                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            !castMime.isNullOrBlank() && castMime.contains("dash", ignoreCase = true) ->
+                builder.setMimeType(MimeTypes.APPLICATION_MPD)
+            urlToPlay.substringBefore('?').endsWith(".m3u8", ignoreCase = true) ->
+                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            urlToPlay.substringBefore('?').endsWith(".mpd", ignoreCase = true) ->
+                builder.setMimeType(MimeTypes.APPLICATION_MPD)
+            !castMime.isNullOrBlank() ->
+                builder.setMimeType(castMime)
         }
         exoPlayer.setMediaItem(builder.build())
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
+    }
+
+    var lastHandledPlayWhenReadyNonce by remember { mutableIntStateOf(pendingPlayWhenReadyNonce) }
+    LaunchedEffect(pendingPlayWhenReadyNonce) {
+        if (pendingPlayWhenReadyNonce > lastHandledPlayWhenReadyNonce) {
+            lastHandledPlayWhenReadyNonce = pendingPlayWhenReadyNonce
+            if (pendingPlayWhenReady != null) {
+                exoPlayer.playWhenReady = pendingPlayWhenReady
+                showOsd = true
+                osdTick++
+            }
+        }
     }
 
     // Lightweight RAM-only PixelCopy frame sampler (zero eMMC writes, zero Compose state churn).
@@ -857,6 +884,7 @@ fun FullscreenPlayerOverlay(
             is FullscreenPlaybackTarget.CatchUp -> "${target.channel.name} · ${target.program.title}"
             is FullscreenPlaybackTarget.Movie -> target.movie.name
             is FullscreenPlaybackTarget.Episode -> "${target.series.name} S${target.episode.seasonNumber}E${target.episode.episodeNumber}"
+            is FullscreenPlaybackTarget.Cast -> target.title
         }
         delay(6_000L)
         while (true) {
@@ -1565,6 +1593,43 @@ fun FullscreenPlayerOverlay(
                             )
                             Spacer(Modifier.height(8.dp))
                         }
+
+                        is FullscreenPlaybackTarget.Cast -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TvLivePill(target.source.uppercase())
+                                Text(
+                                    text = target.subtitle.uppercase(),
+                                    color = TvColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.1.sp
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = target.title,
+                                color = TvColors.TextPrimary,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val frac = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            val durLabel = if (durationMs > 0L) "${formatDuration(positionMs)} / ${formatDuration(durationMs)}" else formatDuration(positionMs)
+                            Text(durLabel, color = TvColors.TextSecondary, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            SeekProgressBarWithCommercials(
+                                progressFraction = frac,
+                                durationMs = durationMs,
+                                spans = commercialState.spans,
+                                activeSpanStartMs = if (commercialState.inCommercial) commercialState.activeSpanStartMs else -1L,
+                                currentPosMs = positionMs,
+                                highlights = highlights
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(14.dp))
@@ -1722,6 +1787,7 @@ fun FullscreenPlayerOverlay(
                                 }
                             }
                             is FullscreenPlaybackTarget.Movie -> Unit
+                            is FullscreenPlaybackTarget.Cast -> Unit
                         }
                         PlayerPillButton(
                             label = if (bufferProfile == BufferProfile.TRAVEL_HIGH) "Buffer: Travel" else "Buffer: Fast",
