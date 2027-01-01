@@ -55,8 +55,8 @@ class FastPathRoutinesPinTest {
         assertEquals("run_routine", LocalVoiceIntentRouter.match("Run game night mode", channels, apps, routines)?.toolName)
         assertEquals("pin_game_score", LocalVoiceIntentRouter.match("Unpin scores", channels, apps, routines)?.toolName)
 
-        // Safety: questions, multi-clause, and unknown channels fall through to LLM
-        assertNull(LocalVoiceIntentRouter.match("What live games are on?", channels, apps, routines))
+        // Safety: multi-clause, conversational, and unknown channels fall through to LLM
+        assertEquals("find_live_sports", LocalVoiceIntentRouter.match("What live games are on?", channels, apps, routines)?.toolName)
         assertNull(LocalVoiceIntentRouter.match("Switch to ESPN and then set a reminder", channels, apps, routines))
         assertNull(LocalVoiceIntentRouter.match("Tell me a joke about ESPN", channels, apps, routines))
         assertNull(LocalVoiceIntentRouter.match("Switch to Mars TV", channels, apps, routines))
@@ -123,9 +123,16 @@ class FastPathRoutinesPinTest {
         assertEquals("call_webhook", hook?.toolName)
         assertEquals("Game Lights", json.parseToJsonElement(hook!!.argumentsJson).jsonObject.getValue("name").jsonPrimitive.content)
 
-        // Still reject ambiguous questions
-        assertNull(LocalVoiceIntentRouter.match("What is the score?", channels, apps, routines, hooks))
-        assertNull(LocalVoiceIntentRouter.match("What live games are on?", channels, apps, routines, hooks))
+        // Direct read-only queries promoted to tier-0
+        assertEquals("get_game_stats", LocalVoiceIntentRouter.match("What is the score?", channels, apps, routines, hooks)?.toolName)
+        assertEquals("find_live_sports", LocalVoiceIntentRouter.match("What live games are on?", channels, apps, routines, hooks)?.toolName)
+        assertEquals("now_playing_status", LocalVoiceIntentRouter.match("What's playing?", channels, apps, routines, hooks)?.toolName)
+        assertEquals("what_did_they_say", LocalVoiceIntentRouter.match("What did they just say?", channels, apps, routines, hooks)?.toolName)
+        assertEquals("catch_me_up", LocalVoiceIntentRouter.match("Catch me up on what I missed", channels, apps, routines, hooks)?.toolName)
+
+        // Still reject truly conversational/open-ended questions
+        assertNull(LocalVoiceIntentRouter.match("Why did the coach punt on fourth down?", channels, apps, routines, hooks))
+        assertNull(LocalVoiceIntentRouter.match("What should I watch after dinner?", channels, apps, routines, hooks))
     }
 
     @Test

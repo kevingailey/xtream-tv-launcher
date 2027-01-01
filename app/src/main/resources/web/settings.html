@@ -2888,7 +2888,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   function refreshTvScreen() {
     const img = el("tvScreenImg");
     const msg = el("tvScreenMsg");
-    const nextUrl = "/api/root/screenshot?t=" + Date.now() + (sessionPin ? "&pin=" + encodeURIComponent(sessionPin) : "");
+    const nextUrl = "/api/root/screenshot?format=jpg&t=" + Date.now() + (sessionPin ? "&pin=" + encodeURIComponent(sessionPin) : "");
     const loader = new Image();
     loader.onload = () => { img.src = nextUrl; img.style.display = "block"; msg.style.display = "none"; };
     loader.onerror = () => { msg.style.display = "block"; msg.textContent = "Screenshot unavailable (requires root)."; };
@@ -4573,8 +4573,10 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     const box = el("diagSteps"); box.innerHTML = "";
     (report.steps || []).forEach(s => {
       const row = document.createElement("div"); row.className = "list-row";
+      const st = String(s.status || "").toUpperCase();
+      const dotCls = (s.ok === true || st === "OK") ? "on" : ((st === "WARN" || st === "INFO") ? "" : "err");
       row.innerHTML = '<div class="list-row-main"><div class="list-row-title">' + esc(s.name || s.label) + '</div><div class="list-row-sub">' + esc(s.detail || s.message || "") + '</div></div>' +
-        '<span class="conn-dot ' + (s.ok ? "on" : "err") + '"></span>';
+        '<span class="conn-dot ' + dotCls + '"></span>';
       box.appendChild(row);
     });
   }

@@ -476,6 +476,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         },
         onRootHealth = { refreshSystemHealthInternal() },
         onRootScreenshot = { rootTools.captureScreenPng() },
+        onRootScreenshotJpeg = { rootTools.captureScreenJpeg(quality = 72) },
         onRootCec = { action -> rootTools.hdmiCecPower(action) },
         onRootMaintenance = { action, value -> handleRootMaintenance(action, value) },
         onRootDns = { hostname -> applyPrivateDnsInternal(hostname) },
@@ -4160,12 +4161,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         val state = _uiState.value
         val soul = soulStore.current()
-        val hydratedChannels = hydrateCuratorPriorityChannels(
-            channels = state.liveChannels,
-            favoriteIds = state.settings.favoriteChannelIds,
-            sportsByChannelId = state.sportsByChannelId,
-            preferredChannels = soul.preferredChannels
-        )
+        val hydratedChannels = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+            hydrateCuratorPriorityChannels(
+                channels = state.liveChannels,
+                favoriteIds = state.settings.favoriteChannelIds,
+                sportsByChannelId = state.sportsByChannelId,
+                preferredChannels = soul.preferredChannels
+            )
+        } ?: state.liveChannels
         val result = aiIntelligenceService.curateTonight(
             channels = hydratedChannels,
             favoriteIds = state.settings.favoriteChannelIds,
@@ -4178,7 +4181,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             settings = state.settings,
             soulProfile = soul,
             epgByStreamId = state.epgByStreamId,
-            localLlmRunner = { msgs, tools -> localLlm.completeWithLocalServer(assistantClient, msgs, tools) }
+            localLlmRunner = { msgs, tools ->
+                localLlm.completeWithLocalServer(
+                    assistantClient,
+                    msgs,
+                    tools,
+                    maxTokens = 128,
+                    readTimeoutSec = 12L,
+                    priority = InferencePriority.MANUAL_AI
+                )
+            }
         )
         curatorCache[cacheKey] = result
         return result

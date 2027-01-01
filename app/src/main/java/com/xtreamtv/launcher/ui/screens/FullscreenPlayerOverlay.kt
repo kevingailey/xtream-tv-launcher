@@ -717,6 +717,7 @@ fun FullscreenPlayerOverlay(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (liveTimeshiftActive) {
+                    android.util.Log.w("XtreamTimeshift", "ExoPlayer error during timeshift (code=${error.errorCodeName}): ${error.message}; falling back to direct stream")
                     liveTimeshiftActive = false
                     timeshiftServer.stop()
                     ccNotice = "Timeshift fallback → direct stream"
@@ -770,11 +771,17 @@ fun FullscreenPlayerOverlay(
 
     LaunchedEffect(target, liveTimeshiftEnabled, shouldStartTimeshift) {
         if (shouldStartTimeshift) {
-            val res = timeshiftServer.start(candidateTsUrl, proxyAddr = tailnetProxyProvider())
+            val proxy = tailnetProxyProvider()
+            val t0 = System.currentTimeMillis()
+            val res = timeshiftServer.start(candidateTsUrl, proxyAddr = proxy)
+            val dt = System.currentTimeMillis() - t0
             if (res.isSuccess) {
+                val url = res.getOrThrow()
+                android.util.Log.i("XtreamTimeshift", "Started timeshift in ${dt}ms -> $url (proxy=${proxy ?: "direct"})")
                 liveTimeshiftActive = true
-                activeUrl = res.getOrThrow()
+                activeUrl = url
             } else {
+                android.util.Log.w("XtreamTimeshift", "Timeshift start failed after ${dt}ms (proxy=${proxy ?: "direct"}): ${res.exceptionOrNull()?.message}; falling back to direct stream")
                 liveTimeshiftActive = false
                 activeUrl = primaryUrl
             }

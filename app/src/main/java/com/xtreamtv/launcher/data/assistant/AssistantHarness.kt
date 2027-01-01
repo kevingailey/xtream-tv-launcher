@@ -207,7 +207,7 @@ class AssistantHarness(
             com.xtreamtv.launcher.data.player.VideoFrameGrabber.isScreenContextSupplementalQuery(cleanInput)
 
         // Tier-0: Deterministic <50 ms direct app API execution (zero LLM overhead)
-        if (enableLocalFastPath && !wantsVision && !wantsVisionSupplement) {
+        if (enableLocalFastPath && !wantsVision) {
             val fastMatch = LocalVoiceIntentRouter.match(
                 rawInput = cleanInput,
                 channels = channelsProvider(),
@@ -1309,6 +1309,29 @@ class AssistantHarness(
                 }
             }
 
+            "now_playing_status" -> {
+                val np = nowPlayingProvider()
+                val summary = if (np.isPlaying) {
+                    val gameNote = if (np.isLive) {
+                        onGetGameStats?.invoke("", "", "")?.let { gs ->
+                            " — ${gs.awayAbbrev.ifBlank { gs.awayTeam }} ${gs.awayScore}, ${gs.homeAbbrev.ifBlank { gs.homeTeam }} ${gs.homeScore} (${gs.statusDetail})"
+                        }.orEmpty()
+                    } else ""
+                    val sub = np.subtitle.takeIf { it.isNotBlank() && !it.equals("Live Channel", ignoreCase = true) }?.let { " ($it)" }.orEmpty()
+                    "You're watching ${np.title}$sub$gameNote"
+                } else {
+                    "Nothing is playing right now — currently on ${np.screen}"
+                }
+                buildJsonObject {
+                    put("ok", true)
+                    put("screen", np.screen)
+                    put("title", np.title)
+                    put("subtitle", np.subtitle)
+                    put("isPlaying", np.isPlaying)
+                    put("isLive", np.isLive)
+                }.toString() to summary
+            }
+
             "find_live_sports" -> {
                 val league = args.str("league").ifBlank { "all" }
                 val team = args.str("team")
@@ -1319,8 +1342,10 @@ class AssistantHarness(
                 } else {
                     val sportsLimit = if (useLocalLlm) 5 else 12
                     val games = handler.invoke(league, team, liveOnly).take(sportsLimit)
+                    val isFastPath = call.id == "local_fast"
                     val summary = when {
                         team.isNotBlank() && games.isEmpty() -> "No live or scheduled games found for $team"
+                        isFastPath && games.isEmpty() -> "No live sports games are on right now"
                         games.isNotEmpty() && (team.isNotBlank() || games.size <= 2) -> {
                             games.take(2).joinToString("; ") { s ->
                                 val g = s.game
@@ -1334,6 +1359,24 @@ class AssistantHarness(
                                     ?: ""
                                 "$sc (${g.statusDetail})$ch"
                             }.let { if (it.length > 155) it.take(154).trimEnd() + "…" else it }
+                        }
+                        isFastPath && games.isNotEmpty() -> {
+                            val top = games.take(3).joinToString("; ") { s ->
+                                val g = s.game
+                                val sc = if (g.awayAbbrev.isNotBlank() && g.homeAbbrev.isNotBlank()) {
+                                    "${g.awayAbbrev} ${g.awayScore}-${g.homeAbbrev} ${g.homeScore}"
+                                } else if (g.awayTeam.isNotBlank() && g.homeTeam.isNotBlank()) {
+                                    "${g.awayTeam} ${g.awayScore}-${g.homeTeam} ${g.homeScore}"
+                                } else {
+                                    g.shortName
+                                }
+                                val ch = s.matchedChannels.firstOrNull()?.second?.let { " ($it)" }
+                                    ?: g.broadcasts.firstOrNull()?.let { " ($it)" }
+                                    ?: ""
+                                "$sc [${g.statusDetail}]$ch"
+                            }
+                            val more = if (games.size > 3) " (+${games.size - 3} more)" else ""
+                            "Live now: $top$more"
                         }
                         else -> null
                     }
@@ -1386,6 +1429,16 @@ class AssistantHarness(
                 } else {
                     rawTranscript
                 }
+                val directSummary = if (call.id == "local_fast") {
+                    when {
+                        transcript.isNotBlank() -> {
+                            val snippet = transcript.takeLast(220).trim()
+                            "Just said: \"$snippet\""
+                        }
+                        !enabled -> "AI captions are currently off"
+                        else -> "No recent speech captured in the last ${seconds}s"
+                    }
+                } else null
                 buildJsonObject {
                     put("ok", true)
                     put("aiCcEnabled", enabled)
@@ -1396,7 +1449,7 @@ class AssistantHarness(
                     } else if (transcript.isBlank()) {
                         put("note", "No recent speech captured in the last ${seconds}s.")
                     }
-                }.toString() to null
+                }.toString() to directSummary
             }
 
             "get_game_stats" -> {
@@ -1412,10 +1465,21 @@ class AssistantHarness(
                 } else {
                     val summary = handler.invoke(query, league, eventId)
                     if (summary == null) {
+                        val fallbackSummary = if (call.id == "local_fast" && query.isBlank()) {
+                            val live = onFindLiveSports?.invoke("all", "", true).orEmpty().take(3)
+                            if (live.isNotEmpty()) {
+                                "Live scores: " + live.joinToString("; ") { s ->
+                                    val g = s.game
+                                    "${g.awayAbbrev.ifBlank { g.awayTeam }} ${g.awayScore}, ${g.homeAbbrev.ifBlank { g.homeTeam }} ${g.homeScore} (${g.statusDetail})"
+                                }
+                            } else {
+                                "No live sports game is active right now"
+                            }
+                        } else null
                         buildJsonObject {
                             put("ok", false)
                             put("error", "No active or matching sports game found.")
-                        }.toString() to null
+                        }.toString() to fallbackSummary
                     } else {
                         val statsSummary = if (useLocalLlm) {
                             val base = "${summary.awayAbbrev.ifBlank { summary.awayTeam }} ${summary.awayScore}, ${summary.homeAbbrev.ifBlank { summary.homeTeam }} ${summary.homeScore} (${summary.statusDetail})"
@@ -1438,6 +1502,7 @@ class AssistantHarness(
                     }.toString() to null
                 } else {
                     val recap = handler.invoke(query, minutes)
+                    val directSummary = if (call.id == "local_fast") recap.summary.ifBlank { recap.headline } else null
                     buildJsonObject {
                         put("ok", true)
                         put("headline", recap.headline)
@@ -1445,7 +1510,7 @@ class AssistantHarness(
                         put("source", recap.source)
                         put("usedLlm", recap.usedLlm)
                         put("bullets", buildJsonArray { recap.bullets.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
-                    }.toString() to null
+                    }.toString() to directSummary
                 }
             }
 

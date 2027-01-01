@@ -407,7 +407,7 @@ class AiTvIntelligenceService(
             userPrompt = prompt,
             settings = settings,
             temperature = 0.3,
-            maxTokens = 320,
+            maxTokens = 160,
             localLlmRunner = localLlmRunner
         )
 

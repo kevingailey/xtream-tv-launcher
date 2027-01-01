@@ -1,6 +1,8 @@
 package com.xtreamtv.launcher.data.root
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -125,6 +127,24 @@ class RootToolsManager(private val context: Context) {
             return@withContext Result.failure(IllegalStateException("Captured output was not a valid PNG (${bytes.size} bytes)"))
         }
         Result.success(bytes)
+    }
+
+    suspend fun captureScreenJpeg(quality: Int = 72): Result<ByteArray> = withContext(Dispatchers.IO) {
+        val png = captureScreenPng().getOrElse { return@withContext Result.failure(it) }
+        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+        val bitmap = BitmapFactory.decodeByteArray(png, 0, png.size, opts)
+            ?: return@withContext Result.failure(IllegalStateException("Failed to decode screenshot PNG"))
+        try {
+            val out = ByteArrayOutputStream(64 * 1024)
+            val ok = bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 92), out)
+            if (!ok || out.size() == 0) {
+                Result.failure(IllegalStateException("Failed to encode screenshot JPEG"))
+            } else {
+                Result.success(out.toByteArray())
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     suspend fun installApkSilently(apkFile: File): Result<String> = withContext(Dispatchers.IO) {

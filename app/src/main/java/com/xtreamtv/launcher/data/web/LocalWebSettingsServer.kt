@@ -194,6 +194,9 @@ class LocalWebSettingsServer(
     private val onRootScreenshot: suspend () -> Result<ByteArray> = {
         Result.failure(UnsupportedOperationException("Screenshot unavailable"))
     },
+    private val onRootScreenshotJpeg: suspend () -> Result<ByteArray> = {
+        Result.failure(UnsupportedOperationException("JPEG screenshot unavailable"))
+    },
     private val onRootCec: suspend (action: String) -> Result<String> = {
         Result.failure(UnsupportedOperationException("HDMI-CEC unavailable"))
     },
@@ -1653,6 +1656,14 @@ class LocalWebSettingsServer(
                     }
 
                     routeMethod == "GET" && path == "/api/root/screenshot" -> {
+                        val wantJpeg = parseQueryParams(request.path)["format"].equals("jpg", ignoreCase = true)
+                        if (wantJpeg) {
+                            val jpeg = onRootScreenshotJpeg().getOrNull()
+                            if (jpeg != null) {
+                                writeResponse(output, 200, "OK", "image/jpeg", jpeg, headOnly = isHead)
+                                return
+                            }
+                        }
                         onRootScreenshot().onSuccess { png ->
                             writeResponse(output, 200, "OK", "image/png", png, headOnly = isHead)
                         }.onFailure { err ->

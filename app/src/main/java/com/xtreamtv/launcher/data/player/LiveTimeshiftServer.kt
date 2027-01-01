@@ -46,9 +46,9 @@ data class TimeshiftSegment(
 class TsSegmenter(
     private val sessionDir: File,
     private val maxDiskBytes: Long = DEFAULT_MAX_DISK_BYTES,
-    private val firstSegmentTargetMs: Long = 1_800L,
-    private val segmentTargetMs: Long = 3_800L,
-    private val segmentMaxMs: Long = 5_500L,
+    private val firstSegmentTargetMs: Long = 1_200L,
+    private val segmentTargetMs: Long = 3_000L,
+    private val segmentMaxMs: Long = 5_000L,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     private val lock = Any()
@@ -56,6 +56,8 @@ class TsSegmenter(
     private var totalDiskBytes = 0L
     private var nextSeq = 0
     private var mediaSequence = 0
+    private val minTargetDurationSec: Int = ((segmentMaxMs + 999L) / 1000L).toInt().coerceAtLeast(6)
+    private var playlistTargetDurationSec: Int = minTargetDurationSec
 
     private var patPacket: ByteArray? = null
     private var pmtPid: Int = -1
@@ -146,8 +148,11 @@ class TsSegmenter(
         val sb = StringBuilder(256)
         sb.appendLine("#EXTM3U")
         sb.appendLine("#EXT-X-VERSION:3")
-        val targetSec = segments.maxOfOrNull { ((it.durationMs + 999L) / 1000L).toInt() }?.coerceAtLeast(2) ?: 6
-        sb.appendLine("#EXT-X-TARGETDURATION:$targetSec")
+        val segMax = segments.maxOfOrNull { ((it.durationMs + 999L) / 1000L).toInt() } ?: 0
+        if (segMax > playlistTargetDurationSec) {
+            playlistTargetDurationSec = segMax
+        }
+        sb.appendLine("#EXT-X-TARGETDURATION:$playlistTargetDurationSec")
         sb.appendLine("#EXT-X-MEDIA-SEQUENCE:$mediaSequence")
         segments.forEach { seg ->
             val durSec = String.format(Locale.US, "%.3f", seg.durationMs / 1000.0)
@@ -161,6 +166,7 @@ class TsSegmenter(
         segments.forEach { runCatching { it.file.delete() } }
         segments.clear()
         totalDiskBytes = 0L
+        playlistTargetDurationSec = minTargetDurationSec
         currentBuffer.reset()
         currentSegHasData = false
         currentSegHasKeyHeader = false
@@ -213,7 +219,7 @@ class TsSegmenter(
         val isFirstSeg = segments.isEmpty() && pendingWrites.isEmpty()
         val shouldCutFirst = isFirstSeg && (
             (currentSegHasKeyHeader && hasKeyHeader && elapsed >= firstSegmentTargetMs) ||
-                (currentSegHasKeyHeader && elapsed >= 4_500L) ||
+                (currentSegHasKeyHeader && elapsed >= 3_000L) ||
                 elapsed >= segmentMaxMs
             )
         val shouldCutNormal = !isFirstSeg && (
@@ -366,7 +372,7 @@ class LiveTimeshiftServer(
     suspend fun start(
         upstreamTsUrl: String,
         proxyAddr: String? = null,
-        startupTimeoutMs: Long = 7_000L
+        startupTimeoutMs: Long = 14_000L
     ): Result<String> = withContext(Dispatchers.IO) {
         stop()
         wipeStaleSessions(cacheRootDir)
@@ -400,31 +406,38 @@ class LiveTimeshiftServer(
                     .header("User-Agent", XtreamApi.USER_AGENT)
                     .get()
                     .build()
-                runCatching {
-                    val call = okClient.newCall(req)
-                    activeCall = call
-                    call.execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            throw IllegalStateException("Upstream HTTP ${resp.code}")
-                        }
-                        val body = resp.body ?: throw IllegalStateException("Empty upstream body")
-                        val buf = ByteArray(32 * 1024)
-                        body.byteStream().use { input ->
-                            while (isActive && running) {
-                                val read = input.read(buf)
-                                if (read == -1) break
-                                seg.feed(buf, read)
-                                val dur = seg.bufferedDurationMs()
-                                if (dur != _bufferedDurationMs.value) {
-                                    _bufferedDurationMs.value = dur
+                val buf = ByteArray(32 * 1024)
+                var attempts = 0
+                while (isActive && running && attempts < 3) {
+                    attempts++
+                    runCatching {
+                        val call = okClient.newCall(req)
+                        activeCall = call
+                        call.execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                throw IllegalStateException("Upstream HTTP ${resp.code}")
+                            }
+                            val body = resp.body ?: throw IllegalStateException("Empty upstream body")
+                            body.byteStream().use { input ->
+                                while (isActive && running) {
+                                    val read = input.read(buf)
+                                    if (read == -1) break
+                                    seg.feed(buf, read)
+                                    val dur = seg.bufferedDurationMs()
+                                    if (dur != _bufferedDurationMs.value) {
+                                        _bufferedDurationMs.value = dur
+                                    }
                                 }
                             }
                         }
                     }
+                    activeCall = null
+                    seg.flushCurrent(force = true)
+                    _bufferedDurationMs.value = seg.bufferedDurationMs()
+                    if (isActive && running && attempts < 3) {
+                        delay(1_000L)
+                    }
                 }
-                activeCall = null
-                seg.flushCurrent(force = true)
-                _bufferedDurationMs.value = seg.bufferedDurationMs()
             }
 
             val deadline = System.currentTimeMillis() + startupTimeoutMs

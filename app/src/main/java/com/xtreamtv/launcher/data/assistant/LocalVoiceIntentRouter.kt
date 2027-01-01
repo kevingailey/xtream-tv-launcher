@@ -25,6 +25,11 @@ object LocalVoiceIntentRouter {
 
     // Safe read-only status/score queries (allowed even when ending with '?')
     private val sleepStatusRegex = Regex("""^(?:(?:check\s+|show\s+)?sleep\s+timer(?:\s+status)?|how\s+much\s+time(?:\s+is)?\s+left\s+on\s+(?:the\s+)?sleep\s+timer)$""")
+    private val nowPlayingRegex = Regex("""^(?:what(?:'s|s|\s+is)\s+(?:currently\s+)?(?:playing|on(?:\s+(?:tv|right\s+now|now))?)|what\s+am\s+i\s+watching|what\s+channel\s+(?:is\s+this|am\s+i\s+(?:on|watching)))$""")
+    private val currentScoreRegex = Regex("""^(?:what(?:'s|s|\s+is)\s+(?:the\s+)?(?:current\s+|live\s+|game\s+)?score|current\s+score|score)$""")
+    private val liveSportsRegex = Regex("""^(?:what\s+(?:live\s+)?(?:sports|games|sports\s+games)\s+are\s+on(?:\s+(?:tv|right\s+now|now|today|tonight))?|(?:show|list)\s+(?:me\s+)?live\s+(?:sports|games)|live\s+sports(?:\s+games)?)$""")
+    private val whatDidTheySayRegex = Regex("""^(?:what\s+did\s+(?:they|he|she|the\s+announcers?)\s+(?:just\s+)?say|repeat\s+(?:what\s+)?(?:they|he|she)\s+(?:just\s+)?said|what\s+was\s+that)$""")
+    private val catchMeUpRegex = Regex("""^(?:catch\s+me\s+up(?:\s+on\s+what\s+i\s+missed)?|what\s+did\s+i\s+miss|(?:give\s+me\s+a\s+)?(?:smart\s+)?recap)$""")
     private val listRemindersRegex = Regex("""^(?:show|list|check|what\s+are)(?:\s+all)?\s+(?:my\s+)?reminders$""")
     private val wifiStatusRegex = Regex("""^(?:(?:check\s+|show\s+)?wi-?fi(?:\s+status)?|am\s+i\s+connected\s+to\s+wi-?fi)$""")
     private val tailscaleStatusRegex = Regex("""^(?:check\s+|show\s+)?tailscale(?:\s+status)?$""")
@@ -134,6 +139,21 @@ object LocalVoiceIntentRouter {
         if (cleaned.isBlank()) return null
 
         // 0. Safe read-only status & score queries (allowed even with '?')
+        if (nowPlayingRegex.matches(cleaned)) {
+            return FastIntentMatch("now_playing_status", "{}")
+        }
+        if (currentScoreRegex.matches(cleaned)) {
+            return FastIntentMatch("get_game_stats", """{"query":""}""")
+        }
+        if (liveSportsRegex.matches(cleaned)) {
+            return FastIntentMatch("find_live_sports", """{"league":"all","live_only":true}""")
+        }
+        if (whatDidTheySayRegex.matches(cleaned)) {
+            return FastIntentMatch("what_did_they_say", """{"seconds":45}""")
+        }
+        if (catchMeUpRegex.matches(cleaned)) {
+            return FastIntentMatch("catch_me_up", """{"minutes":5}""")
+        }
         if (sleepStatusRegex.matches(cleaned)) {
             return FastIntentMatch("sleep_timer", buildJsonObject { put("action", "status") }.toString())
         }

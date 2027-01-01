@@ -156,6 +156,7 @@ class LiveTimeshiftServerTest {
             assertEquals(200, conn.responseCode)
             val m3u8 = conn.inputStream.bufferedReader().use { it.readText() }
             assertTrue(m3u8.contains("#EXTM3U"))
+            assertTrue("Expected monotonic target duration >= 6s, got:\n$m3u8", m3u8.contains("#EXT-X-TARGETDURATION:6"))
             val segName = m3u8.lines().first { it.endsWith(".ts") }
             val segUrl = playlistUrl.substringBeforeLast('/') + "/" + segName
             val segConn = (URL(segUrl).openConnection() as HttpURLConnection).apply {
