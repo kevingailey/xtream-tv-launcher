@@ -281,6 +281,9 @@ class LocalWebSettingsServer(
         Triple(emptyList(), emptyList(), 0 to false)
     },
     private val onJumpToCaptionPosition: (positionMs: Long, label: String?) -> Boolean = { _, _ -> false },
+    private val onSeekPlayback: (positionMs: Long?, deltaMs: Long?, label: String?) -> Boolean = { pos, _, lbl ->
+        if (pos != null) onJumpToCaptionPosition(pos, lbl) else false
+    },
     private val onListWebhooks: (maskSecrets: Boolean) -> List<TvWebhook> = { emptyList() },
     private val onUpsertWebhook: (
         name: String,
@@ -388,6 +391,41 @@ class LocalWebSettingsServer(
         scope = null
     }
 
+    private val webAssetCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    private fun loadWebResourceBytes(resourcePath: String): ByteArray? {
+        webAssetCache[resourcePath]?.let { return it }
+        val bytes = LocalWebSettingsServer::class.java.getResourceAsStream(resourcePath)?.use { it.readBytes() }
+            ?: return null
+        webAssetCache[resourcePath] = bytes
+        return bytes
+    }
+
+    private fun buildManifestJson(appName: String): String = buildJsonObject {
+        put("name", appName)
+        put("short_name", appName.take(16))
+        put("start_url", "/#remote")
+        put("scope", "/")
+        put("display", "standalone")
+        put("background_color", "#0B0C0F")
+        put("theme_color", "#0B0C0F")
+        put("orientation", "any")
+        put("icons", buildJsonArray {
+            add(buildJsonObject {
+                put("src", "/icon-192.png")
+                put("sizes", "192x192")
+                put("type", "image/png")
+                put("purpose", "any maskable")
+            })
+            add(buildJsonObject {
+                put("src", "/icon-512.png")
+                put("sizes", "512x512")
+                put("type", "image/png")
+                put("purpose", "any maskable")
+            })
+        })
+    }.toString()
+
     private fun bindSocket(range: IntRange): ServerSocket? {
         for (candidate in range) {
             val socket = runCatching {
@@ -437,6 +475,48 @@ class LocalWebSettingsServer(
                             put("authenticated", isAuthenticated)
                         }.toString()
                         writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
+                    }
+
+                    routeMethod == "GET" && path == "/manifest.webmanifest" -> {
+                        val appName = settingsStore.readCurrent().sidebarName.trim().ifBlank { "Xtream TV" }
+                        val body = buildManifestJson(appName).toByteArray(StandardCharsets.UTF_8)
+                        writeResponse(
+                            output = output,
+                            code = 200,
+                            reason = "OK",
+                            contentType = "application/manifest+json; charset=utf-8",
+                            body = body,
+                            headOnly = isHead,
+                            extraHeaders = mapOf("Cache-Control" to "public, max-age=3600"),
+                            allowOrigin = allowedOrigin
+                        )
+                    }
+
+                    routeMethod == "GET" && (path == "/apple-touch-icon.png" || path == "/apple-touch-icon-precomposed.png") -> {
+                        val bytes = loadWebResourceBytes("/web/apple-touch-icon.png")
+                        if (bytes != null) {
+                            writeResponse(output, 200, "OK", "image/png", bytes, headOnly = isHead, extraHeaders = mapOf("Cache-Control" to "public, max-age=604800"))
+                        } else {
+                            writeError(output, 404, "Not Found", "Icon missing")
+                        }
+                    }
+
+                    routeMethod == "GET" && (path == "/icon-192.png" || path == "/favicon.ico") -> {
+                        val bytes = loadWebResourceBytes("/web/icon-192.png")
+                        if (bytes != null) {
+                            writeResponse(output, 200, "OK", "image/png", bytes, headOnly = isHead, extraHeaders = mapOf("Cache-Control" to "public, max-age=604800"))
+                        } else {
+                            writeError(output, 404, "Not Found", "Icon missing")
+                        }
+                    }
+
+                    routeMethod == "GET" && path == "/icon-512.png" -> {
+                        val bytes = loadWebResourceBytes("/web/icon-512.png")
+                        if (bytes != null) {
+                            writeResponse(output, 200, "OK", "image/png", bytes, headOnly = isHead, extraHeaders = mapOf("Cache-Control" to "public, max-age=604800"))
+                        } else {
+                            writeError(output, 404, "Not Found", "Icon missing")
+                        }
                     }
 
                     routeMethod == "GET" && (path == "/" || path == "/index.html") -> {
@@ -702,6 +782,28 @@ class LocalWebSettingsServer(
                             put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
                         }.toString()
                         writeJson(output, 200, "OK", body)
+                    }
+
+                    request.method == "POST" && path == "/api/remote/seek" -> {
+                        val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
+                        val posMs = parsedObj?.get("positionMs")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toLongOrNull() }.getOrNull()
+                        }
+                        val deltaMs = parsedObj?.get("deltaMs")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toLongOrNull() }.getOrNull()
+                        }
+                        val label = parsedObj?.stringOrNull("label")
+                        if ((posMs == null || posMs < 0L) && deltaMs == null) {
+                            writeError(output, 400, "Bad Request", "Provide non-negative positionMs or deltaMs")
+                        } else if (onSeekPlayback(posMs, deltaMs, label)) {
+                            val body = buildJsonObject {
+                                put("ok", true)
+                                put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                            }.toString()
+                            writeJson(output, 200, "OK", body)
+                        } else {
+                            writeError(output, 409, "Conflict", "No active seekable player")
+                        }
                     }
 
                     routeMethod == "GET" && path == "/api/channels" -> {
@@ -2656,6 +2758,12 @@ class LocalWebSettingsServer(
         put("commercialSpanCount", np.commercialSpanCount)
         if (np.streamId.isNotBlank()) put("streamId", np.streamId)
         put("logoUrl", if (np.hasLogo && np.streamId.isNotBlank()) "/api/channels/logo?streamId=${np.streamId}" else "")
+        put("mediaKind", np.mediaKind)
+        put("positionMs", np.positionMs)
+        put("durationMs", np.durationMs)
+        put("seekable", np.seekable)
+        put("isPaused", np.isPaused)
+        put("programRemainingMinutes", np.programRemainingMinutes)
     }
 
     private fun servicesToJsonArray(list: List<TailscaleServicePeer>) = buildJsonArray {

@@ -71,7 +71,13 @@ data class RemoteNowPlaying(
     val inCommercial: Boolean = false,
     val commercialSpanCount: Int = 0,
     val streamId: String = "",
-    val hasLogo: Boolean = false
+    val hasLogo: Boolean = false,
+    val mediaKind: String = "idle",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val seekable: Boolean = false,
+    val isPaused: Boolean = false,
+    val programRemainingMinutes: Int = -1
 )
 
 data class WebChannelSummary(

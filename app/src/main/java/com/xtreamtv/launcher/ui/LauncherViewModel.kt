@@ -548,6 +548,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             Triple(hits, highlights, cueCount to seekable)
         },
         onJumpToCaptionPosition = { posMs, label -> requestSeekTo(posMs, label) },
+        onSeekPlayback = { posMs, deltaMs, label ->
+            when {
+                deltaMs != null -> requestRelativeSeek(deltaMs, label)
+                posMs != null -> requestSeekTo(posMs, label)
+                else -> false
+            }
+        },
         onListWebhooks = { mask -> webhookStore.listAll(maskSecrets = mask) },
         onUpsertWebhook = { name, url, method, headers, bodyTemplate, desc, id ->
             webhookStore.upsert(name, url, method, headers, bodyTemplate, desc, id)
@@ -618,6 +625,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var assistantSpeakJob: Job? = null
     @Volatile
     private var activePlaybackPositionMs: Long = 0L
+    @Volatile
+    private var activePlaybackDurationMs: Long = 0L
+    @Volatile
+    private var activePlaybackPaused: Boolean = false
     @Volatile
     private var activePlaybackSeekable: Boolean = false
     @Volatile
@@ -881,21 +892,30 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val playback = state.fullscreenPlayback
         if (playback != null) {
             return when (playback) {
-                is FullscreenPlaybackTarget.Live -> RemoteNowPlaying(
-                    screen = "Live TV Player",
-                    title = playback.channel.name,
-                    subtitle = playback.channel.resolvedCurrentProgram(state.epgByStreamId)?.title ?: "Live Channel",
-                    isPlaying = true,
-                    isLive = true,
-                    canRestart = playback.channel.hasCatchUp,
-                    aiCcEnabled = state.aiCcEnabled,
-                    aiCcListening = isAiCcListening(state),
-                    nativeCcEnabled = state.nativeCcEnabled,
-                    inCommercial = state.inCommercialBreak,
-                    commercialSpanCount = state.commercialSpanCount,
-                    streamId = playback.channel.streamId,
-                    hasLogo = !playback.channel.logoUrl.isNullOrBlank()
-                )
+                is FullscreenPlaybackTarget.Live -> {
+                    val prog = playback.channel.resolvedCurrentProgram(state.epgByStreamId)
+                    RemoteNowPlaying(
+                        screen = "Live TV Player",
+                        title = playback.channel.name,
+                        subtitle = prog?.title ?: "Live Channel",
+                        isPlaying = true,
+                        isLive = true,
+                        canRestart = playback.channel.hasCatchUp,
+                        aiCcEnabled = state.aiCcEnabled,
+                        aiCcListening = isAiCcListening(state),
+                        nativeCcEnabled = state.nativeCcEnabled,
+                        inCommercial = state.inCommercialBreak,
+                        commercialSpanCount = state.commercialSpanCount,
+                        streamId = playback.channel.streamId,
+                        hasLogo = !playback.channel.logoUrl.isNullOrBlank(),
+                        mediaKind = "live",
+                        positionMs = if (activePlaybackSeekable) activePlaybackPositionMs else 0L,
+                        durationMs = if (activePlaybackSeekable) activePlaybackDurationMs else 0L,
+                        seekable = activePlaybackSeekable,
+                        isPaused = activePlaybackPaused,
+                        programRemainingMinutes = prog?.remainingMinutes() ?: -1
+                    )
+                }
                 is FullscreenPlaybackTarget.CatchUp -> RemoteNowPlaying(
                     screen = "Catch-Up Replay",
                     title = playback.program.title,
@@ -909,7 +929,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     inCommercial = state.inCommercialBreak,
                     commercialSpanCount = state.commercialSpanCount,
                     streamId = playback.channel.streamId,
-                    hasLogo = !playback.channel.logoUrl.isNullOrBlank()
+                    hasLogo = !playback.channel.logoUrl.isNullOrBlank(),
+                    mediaKind = "catchup",
+                    positionMs = activePlaybackPositionMs,
+                    durationMs = activePlaybackDurationMs,
+                    seekable = true,
+                    isPaused = activePlaybackPaused
                 )
                 is FullscreenPlaybackTarget.Movie -> RemoteNowPlaying(
                     screen = "Movie Player",
@@ -922,7 +947,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     aiCcListening = isAiCcListening(state),
                     nativeCcEnabled = state.nativeCcEnabled,
                     inCommercial = state.inCommercialBreak,
-                    commercialSpanCount = state.commercialSpanCount
+                    commercialSpanCount = state.commercialSpanCount,
+                    mediaKind = "movie",
+                    positionMs = activePlaybackPositionMs,
+                    durationMs = activePlaybackDurationMs,
+                    seekable = true,
+                    isPaused = activePlaybackPaused
                 )
                 is FullscreenPlaybackTarget.Episode -> RemoteNowPlaying(
                     screen = "Series Player",
@@ -935,7 +965,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     aiCcListening = isAiCcListening(state),
                     nativeCcEnabled = state.nativeCcEnabled,
                     inCommercial = state.inCommercialBreak,
-                    commercialSpanCount = state.commercialSpanCount
+                    commercialSpanCount = state.commercialSpanCount,
+                    mediaKind = "episode",
+                    positionMs = activePlaybackPositionMs,
+                    durationMs = activePlaybackDurationMs,
+                    seekable = true,
+                    isPaused = activePlaybackPaused
                 )
             }
         }
@@ -2467,6 +2502,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         sessionHistory.closeActiveChannelVisit()
         CaptionTranscriptBuffer.clearActiveSource()
         activePlaybackSeekable = false
+        activePlaybackPositionMs = 0L
+        activePlaybackDurationMs = 0L
+        activePlaybackPaused = false
         _uiState.update {
             recomputeSportsHudState(
                 it.copy(
@@ -2765,6 +2803,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (positionMs >= 0L) {
             activePlaybackPositionMs = positionMs
         }
+    }
+
+    fun updateActivePlaybackMeta(positionMs: Long, durationMs: Long, isPaused: Boolean) {
+        if (positionMs >= 0L) activePlaybackPositionMs = positionMs
+        if (durationMs >= 0L) activePlaybackDurationMs = durationMs
+        activePlaybackPaused = isPaused
+    }
+
+    fun requestRelativeSeek(deltaMs: Long, label: String? = null): Boolean {
+        val maxPos = if (activePlaybackDurationMs > 0L) activePlaybackDurationMs else Long.MAX_VALUE
+        val targetPos = (activePlaybackPositionMs + deltaMs).coerceIn(0L, maxPos)
+        val ok = requestSeekTo(targetPos, label)
+        if (ok) activePlaybackPositionMs = targetPos
+        return ok
     }
 
     fun updateActivePlaybackSeekable(seekable: Boolean) {

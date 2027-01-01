@@ -151,6 +151,8 @@ class AiTvFeaturesTest {
     fun `web server exposes X-Ray, Curator, and Caption Search routes behind optional PIN`() {
         val store = InMemorySettingsStore(LauncherSettings(webSettingsPin = "1234"))
         var jumpedTo = -1L
+        var seekDelta = 0L
+        var allowSeek = true
         val server = LocalWebSettingsServer(
             settingsStore = store,
             snapshotProvider = {
@@ -161,7 +163,13 @@ class AiTvFeaturesTest {
                         isPlaying = true,
                         isLive = true,
                         streamId = "101",
-                        hasLogo = true
+                        hasLogo = true,
+                        mediaKind = "live",
+                        positionMs = 45_000L,
+                        durationMs = 120_000L,
+                        seekable = true,
+                        isPaused = false,
+                        programRemainingMinutes = 24
                     ),
                     liveChannels = listOf(
                         com.xtreamtv.launcher.data.web.WebChannelSummary(
@@ -214,6 +222,12 @@ class AiTvFeaturesTest {
             },
             onJumpToCaptionPosition = { pos, _ ->
                 jumpedTo = pos
+                true
+            },
+            onSeekPlayback = { pos, delta, _ ->
+                if (!allowSeek) return@LocalWebSettingsServer false
+                if (pos != null) jumpedTo = pos
+                if (delta != null) seekDelta = delta
                 true
             }
         )
@@ -297,7 +311,65 @@ class AiTvFeaturesTest {
                 val np = json.parseToJsonElement(resp.body!!.string()).jsonObject["nowPlaying"]!!.jsonObject
                 assertEquals("101", np["streamId"]!!.jsonPrimitive.content)
                 assertEquals("/api/channels/logo?streamId=101", np["logoUrl"]!!.jsonPrimitive.content)
+                assertEquals("live", np["mediaKind"]!!.jsonPrimitive.content)
+                assertEquals("45000", np["positionMs"]!!.jsonPrimitive.content)
+                assertEquals("120000", np["durationMs"]!!.jsonPrimitive.content)
+                assertEquals("true", np["seekable"]!!.jsonPrimitive.content)
+                assertEquals("false", np["isPaused"]!!.jsonPrimitive.content)
+                assertEquals("24", np["programRemainingMinutes"]!!.jsonPrimitive.content)
             }
+
+            // /manifest.webmanifest and icon assets accessible WITHOUT PIN for iOS SpringBoard
+            client.newCall(Request.Builder().url("$base/manifest.webmanifest").get().build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertTrue(resp.header("Content-Type")!!.contains("application/manifest+json"))
+                assertEquals("public, max-age=3600", resp.header("Cache-Control"))
+                val obj = json.parseToJsonElement(resp.body!!.string()).jsonObject
+                assertEquals("standalone", obj["display"]!!.jsonPrimitive.content)
+                assertEquals(2, obj["icons"]!!.jsonArray.size)
+            }
+            listOf("/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/favicon.ico").forEach { iconPath ->
+                client.newCall(Request.Builder().url("$base$iconPath").get().build()).execute().use { resp ->
+                    assertEquals("Expected 200 for $iconPath", 200, resp.code)
+                    assertEquals("image/png", resp.header("Content-Type"))
+                    assertEquals("public, max-age=604800", resp.header("Cache-Control"))
+                    assertTrue(resp.body!!.bytes().size > 1_000)
+                }
+            }
+
+            // /api/remote/seek supports positionMs, deltaMs, 400 validation, and 409 non-seekable
+            client.newCall(
+                Request.Builder().url("$base/api/remote/seek")
+                    .header("X-Xtream-Pin", "1234")
+                    .post("""{"positionMs":90000}""".toRequestBody(jsonType)).build()
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertEquals(90_000L, jumpedTo)
+            }
+            client.newCall(
+                Request.Builder().url("$base/api/remote/seek")
+                    .header("X-Xtream-Pin", "1234")
+                    .post("""{"deltaMs":-15000}""".toRequestBody(jsonType)).build()
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertEquals(-15_000L, seekDelta)
+            }
+            client.newCall(
+                Request.Builder().url("$base/api/remote/seek")
+                    .header("X-Xtream-Pin", "1234")
+                    .post("""{}""".toRequestBody(jsonType)).build()
+            ).execute().use { resp ->
+                assertEquals(400, resp.code)
+            }
+            allowSeek = false
+            client.newCall(
+                Request.Builder().url("$base/api/remote/seek")
+                    .header("X-Xtream-Pin", "1234")
+                    .post("""{"deltaMs":30000}""".toRequestBody(jsonType)).build()
+            ).execute().use { resp ->
+                assertEquals(409, resp.code)
+            }
+            allowSeek = true
 
             // /api/channels/logo proxy returns image/png + cache header, 404 unknown, 400 missing
             client.newCall(

@@ -188,6 +188,7 @@ fun FullscreenPlayerOverlay(
     preferredSubtitleLanguage: String = "",
     trackPrefNonce: Int = 0,
     onPlaybackPositionTick: (Long) -> Unit = {},
+    onPlaybackMetaTick: (positionMs: Long, durationMs: Long, isPaused: Boolean) -> Unit = { _, _, _ -> },
     onSeekableChanged: (Boolean) -> Unit = {},
     onJumpToCrunchTimeAlert: (CrunchTimeAlert) -> Unit = {},
     onDismissCrunchTimeAlert: (String) -> Unit = {},
@@ -667,6 +668,12 @@ fun FullscreenPlayerOverlay(
                 }
             }
 
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                val cur = if (isSeekableStream) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
+                val dur = if (isSeekableStream) exoPlayer.duration.coerceAtLeast(0L) else 0L
+                onPlaybackMetaTick(cur, dur, !isPlaying)
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
                 hasNativeCaptions = tracks.groups.any { group ->
                     group.type == C.TRACK_TYPE_TEXT && group.length > 0
@@ -935,6 +942,7 @@ fun FullscreenPlayerOverlay(
         while (true) {
             if (!isSeekableStream) {
                 atomicPlaybackPosMs.set(-1L)
+                onPlaybackMetaTick(0L, 0L, !exoPlayer.isPlaying)
                 if (replayingCachedCc) replayingCachedCc = false
                 if (cachedCaptionLines.isNotEmpty()) cachedCaptionLines = emptyList()
                 audioTap.tapEnabled = aiCcEngineActive && readyModel
@@ -945,6 +953,7 @@ fun FullscreenPlayerOverlay(
             val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
             atomicPlaybackPosMs.set(curPos)
             onPlaybackPositionTick(curPos)
+            onPlaybackMetaTick(curPos, exoPlayer.duration.coerceAtLeast(0L), !exoPlayer.isPlaying)
 
             if (aiCcEngineActive) {
                 val cachedNow = CaptionTimelineCache.isPositionCached(mediaKey, curPos)
