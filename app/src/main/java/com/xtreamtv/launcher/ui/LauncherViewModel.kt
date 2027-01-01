@@ -477,6 +477,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onRootHealth = { refreshSystemHealthInternal() },
         onRootScreenshot = { rootTools.captureScreenPng() },
         onRootScreenshotJpeg = { rootTools.captureScreenJpeg(quality = 72) },
+        onFetchChannelLogo = { streamId -> fetchChannelLogo(streamId) },
         onRootCec = { action -> rootTools.hdmiCecPower(action) },
         onRootMaintenance = { action, value -> handleRootMaintenance(action, value) },
         onRootDns = { hostname -> applyPrivateDnsInternal(hostname) },
@@ -760,6 +761,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val nowPlaying = buildNowPlaying(state)
         val catNames = state.liveCategories.associate { it.id to it.name }
         val webChannels = state.liveChannels.map { ch ->
+            val curProg = ch.resolvedCurrentProgram(state.epgByStreamId)
             WebChannelSummary(
                 streamId = ch.streamId,
                 number = ch.number,
@@ -768,8 +770,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 categoryName = catNames[ch.categoryId].orEmpty(),
                 hasCatchUp = ch.hasCatchUp,
                 isFavorite = ch.streamId in state.settings.favoriteChannelIds,
-                currentProgramTitle = ch.currentProgram?.title.orEmpty(),
-                remainingMinutes = ch.currentProgram?.remainingMinutes()
+                currentProgramTitle = curProg?.title.orEmpty(),
+                remainingMinutes = curProg?.remainingMinutes(),
+                hasLogo = !ch.logoUrl.isNullOrBlank()
             )
         }
         return WebSettingsSnapshot(
@@ -881,7 +884,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 is FullscreenPlaybackTarget.Live -> RemoteNowPlaying(
                     screen = "Live TV Player",
                     title = playback.channel.name,
-                    subtitle = playback.channel.currentProgram?.title ?: "Live Channel",
+                    subtitle = playback.channel.resolvedCurrentProgram(state.epgByStreamId)?.title ?: "Live Channel",
                     isPlaying = true,
                     isLive = true,
                     canRestart = playback.channel.hasCatchUp,
@@ -889,7 +892,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     aiCcListening = isAiCcListening(state),
                     nativeCcEnabled = state.nativeCcEnabled,
                     inCommercial = state.inCommercialBreak,
-                    commercialSpanCount = state.commercialSpanCount
+                    commercialSpanCount = state.commercialSpanCount,
+                    streamId = playback.channel.streamId,
+                    hasLogo = !playback.channel.logoUrl.isNullOrBlank()
                 )
                 is FullscreenPlaybackTarget.CatchUp -> RemoteNowPlaying(
                     screen = "Catch-Up Replay",
@@ -902,7 +907,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     aiCcListening = isAiCcListening(state),
                     nativeCcEnabled = state.nativeCcEnabled,
                     inCommercial = state.inCommercialBreak,
-                    commercialSpanCount = state.commercialSpanCount
+                    commercialSpanCount = state.commercialSpanCount,
+                    streamId = playback.channel.streamId,
+                    hasLogo = !playback.channel.logoUrl.isNullOrBlank()
                 )
                 is FullscreenPlaybackTarget.Movie -> RemoteNowPlaying(
                     screen = "Movie Player",
@@ -4817,8 +4824,110 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private val logoCacheLock = Any()
+    private val logoCacheMaxEntries = 100
+    private val logoCacheMaxBytes = 2 * 1024 * 1024
+    private var logoCacheBytes = 0
+    private val logoCache = object : LinkedHashMap<String, Pair<ByteArray, String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<ByteArray, String>>?): Boolean {
+            if (eldest != null && (size > logoCacheMaxEntries || logoCacheBytes > logoCacheMaxBytes)) {
+                logoCacheBytes -= eldest.value.first.size
+                return true
+            }
+            return false
+        }
+    }
+
+    private fun clearLogoCache() {
+        synchronized(logoCacheLock) {
+            logoCache.clear()
+            logoCacheBytes = 0
+        }
+    }
+
+    private fun detectImageContentType(header: String?, bytes: ByteArray): String? {
+        val clean = header?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (clean.startsWith("image/")) return clean
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        ) return "image/png"
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+        ) return "image/jpeg"
+        if (bytes.size >= 4 &&
+            bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte()
+        ) return "image/gif"
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        ) return "image/webp"
+        val head = bytes.copyOfRange(0, minOf(bytes.size, 64)).toString(Charsets.UTF_8).trimStart()
+        if (head.startsWith("<svg") || head.startsWith("<?xml")) return "image/svg+xml"
+        return null
+    }
+
+    suspend fun fetchChannelLogo(streamId: String): Pair<ByteArray, String>? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val cleanId = streamId.trim()
+        if (cleanId.isBlank()) return@withContext null
+        val rawUrl = _uiState.value.liveChannels.firstOrNull { it.streamId == cleanId }?.logoUrl?.trim().orEmpty()
+        if (!rawUrl.startsWith("http://", ignoreCase = true) && !rawUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext null
+        }
+        synchronized(logoCacheLock) {
+            logoCache[cleanId]?.let { return@withContext it }
+        }
+        val builder = com.xtreamtv.launcher.data.network.AppHttpClient.shared.newBuilder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+        val proxyAddr = currentTailnetProxyAddr()
+        if (!proxyAddr.isNullOrBlank() && !rawUrl.contains("127.0.0.1") && !rawUrl.contains("localhost")) {
+            val host = proxyAddr.substringBefore(':').trim()
+            val port = proxyAddr.substringAfter(':', "").toIntOrNull()
+            if (host.isNotBlank() && port != null && port in 1..65535) {
+                builder.proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress(host, port)))
+            }
+        }
+        val req = okhttp3.Request.Builder()
+            .url(rawUrl)
+            .header("User-Agent", XtreamApi.USER_AGENT)
+            .get()
+            .build()
+        val fetched = runCatching {
+            builder.build().newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body ?: return@use null
+                val maxBytes = 512 * 1024
+                if (body.contentLength() > maxBytes) return@use null
+                val bytes = body.bytes()
+                if (bytes.isEmpty() || bytes.size > maxBytes) return@use null
+                val ct = detectImageContentType(resp.header("Content-Type"), bytes) ?: return@use null
+                bytes to ct
+            }
+        }.getOrNull() ?: return@withContext null
+        synchronized(logoCacheLock) {
+            val prev = logoCache.remove(cleanId)
+            if (prev != null) logoCacheBytes -= prev.first.size
+            logoCache[cleanId] = fetched
+            logoCacheBytes += fetched.first.size
+            while (logoCache.size > logoCacheMaxEntries || logoCacheBytes > logoCacheMaxBytes) {
+                val it = logoCache.entries.iterator()
+                if (!it.hasNext()) break
+                val eldest = it.next()
+                logoCacheBytes -= eldest.value.first.size
+                it.remove()
+            }
+        }
+        fetched
+    }
+
     fun onTrimMemoryPressure(severe: Boolean = true) {
         epgCache.clear()
+        clearLogoCache()
         synchronized(uiEpgLruLock) { uiEpgLru.clear() }
         _uiState.update { it.copy(epgByStreamId = emptyMap()) }
         VideoFrameRingBuffer.clear()

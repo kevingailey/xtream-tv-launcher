@@ -153,7 +153,35 @@ class AiTvFeaturesTest {
         var jumpedTo = -1L
         val server = LocalWebSettingsServer(
             settingsStore = store,
+            snapshotProvider = {
+                com.xtreamtv.launcher.data.web.WebSettingsSnapshot(
+                    nowPlaying = com.xtreamtv.launcher.data.web.RemoteNowPlaying(
+                        screen = "Live TV Player",
+                        title = "ESPN",
+                        isPlaying = true,
+                        isLive = true,
+                        streamId = "101",
+                        hasLogo = true
+                    ),
+                    liveChannels = listOf(
+                        com.xtreamtv.launcher.data.web.WebChannelSummary(
+                            streamId = "101",
+                            number = "206",
+                            name = "ESPN",
+                            categoryId = "1",
+                            categoryName = "Sports",
+                            hasCatchUp = false,
+                            isFavorite = true,
+                            hasLogo = true
+                        )
+                    )
+                )
+            },
             preferredPorts = 0..0,
+            onFetchChannelLogo = { id ->
+                if (id == "101") byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) to "image/png"
+                else null
+            },
             onLoadLiveXRay = { _, _ ->
                 XRayContextResult(title = "Test Show", subtitle = "CH1", summary = "All good", source = "Guide Info")
             },
@@ -247,6 +275,51 @@ class AiTvFeaturesTest {
             ).execute().use { resp ->
                 assertEquals(200, resp.code)
                 assertEquals(12_000L, jumpedTo)
+            }
+
+            // Channel logo URLs exposed in /api/channels and /api/remote/status
+            client.newCall(
+                Request.Builder().url("$base/api/channels?q=ESPN")
+                    .header("X-Xtream-Pin", "1234").get().build()
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
+                val obj = json.parseToJsonElement(resp.body!!.string()).jsonObject
+                assertEquals(
+                    "/api/channels/logo?streamId=101",
+                    obj["channels"]!!.jsonArray[0].jsonObject["logoUrl"]!!.jsonPrimitive.content
+                )
+            }
+            client.newCall(
+                Request.Builder().url("$base/api/remote/status")
+                    .header("X-Xtream-Pin", "1234").get().build()
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
+                val np = json.parseToJsonElement(resp.body!!.string()).jsonObject["nowPlaying"]!!.jsonObject
+                assertEquals("101", np["streamId"]!!.jsonPrimitive.content)
+                assertEquals("/api/channels/logo?streamId=101", np["logoUrl"]!!.jsonPrimitive.content)
+            }
+
+            // /api/channels/logo proxy returns image/png + cache header, 404 unknown, 400 missing
+            client.newCall(
+                Request.Builder().url("$base/api/channels/logo?streamId=101")
+                    .header("X-Xtream-Pin", "1234").get().build()
+            ).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertEquals("image/png", resp.header("Content-Type"))
+                assertEquals("public, max-age=86400", resp.header("Cache-Control"))
+                assertEquals(8, resp.body!!.bytes().size)
+            }
+            client.newCall(
+                Request.Builder().url("$base/api/channels/logo?streamId=999")
+                    .header("X-Xtream-Pin", "1234").get().build()
+            ).execute().use { resp ->
+                assertEquals(404, resp.code)
+            }
+            client.newCall(
+                Request.Builder().url("$base/api/channels/logo")
+                    .header("X-Xtream-Pin", "1234").get().build()
+            ).execute().use { resp ->
+                assertEquals(400, resp.code)
             }
 
             // Abrupt TCP RST / closed socket mid-header must not kill the server

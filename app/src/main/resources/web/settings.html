@@ -593,6 +593,14 @@
     color: var(--accent);
     display: flex; align-items: center; justify-content: center;
     font-weight: 800; font-size: 14px; flex-shrink: 0;
+    overflow: hidden;
+  }
+  .np-badge img, .ch-num img {
+    width: 100%; height: 100%;
+    object-fit: contain;
+    padding: 4px;
+    border-radius: inherit;
+    display: block;
   }
   .np-info { flex: 1; min-width: 0; }
   .np-kicker {
@@ -889,6 +897,7 @@
     font-size: 12px; font-weight: 700;
     display: flex; align-items: center; justify-content: center;
     flex-shrink: 0;
+    overflow: hidden;
   }
   .ch-tune-hit {
     flex: 1; min-width: 0; border: 0; background: transparent;
@@ -2733,6 +2742,11 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   let remoteInFlight = false;
   let suppressClickUntil = 0;
 
+  function logoSrcWithPin(url) {
+    if (!url) return "";
+    if (!sessionPin) return url;
+    return url + (url.indexOf("?") >= 0 ? "&" : "?") + "pin=" + encodeURIComponent(sessionPin);
+  }
   function renderNowPlaying(np) {
     if (!np) return;
     lastNowPlaying = np;
@@ -2743,7 +2757,26 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     el("npSub").textContent = np.subtitle || (isPlaying ? "Use controls below" : "Tap any button to control your TV");
     const badge = el("npBadge");
     const txt = (np.title || np.screen || "TV").trim();
-    badge.textContent = txt.slice(0, 2).toUpperCase();
+    const mono = txt.slice(0, 2).toUpperCase();
+    const logoSrc = logoSrcWithPin(np.logoUrl || "");
+    if (logoSrc) {
+      if (badge.dataset.logoSrc !== logoSrc) {
+        badge.dataset.logoSrc = logoSrc;
+        badge.textContent = "";
+        const img = document.createElement("img");
+        img.alt = "";
+        img.decoding = "async";
+        img.addEventListener("error", () => {
+          badge.dataset.logoSrc = "";
+          badge.textContent = mono;
+        });
+        img.src = logoSrc;
+        badge.appendChild(img);
+      }
+    } else if (badge.dataset.logoSrc || badge.textContent !== mono) {
+      badge.dataset.logoSrc = "";
+      badge.textContent = mono;
+    }
     el("btnRemoteStop").hidden = !isPlaying;
 
     const aiCcBtn = el("btnRemoteAiCc");
@@ -3055,7 +3088,18 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
 
       const num = document.createElement("div");
       num.className = "ch-num";
-      num.textContent = ch.number || (ch.name || "?").slice(0, 2).toUpperCase();
+      const chFallback = ch.number || (ch.name || "?").slice(0, 2).toUpperCase();
+      if (ch.logoUrl) {
+        const img = document.createElement("img");
+        img.alt = "";
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.addEventListener("error", () => { num.textContent = chFallback; });
+        img.src = logoSrcWithPin(ch.logoUrl);
+        num.appendChild(img);
+      } else {
+        num.textContent = chFallback;
+      }
 
       const hit = document.createElement("button");
       hit.type = "button";

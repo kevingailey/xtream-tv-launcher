@@ -69,7 +69,9 @@ data class RemoteNowPlaying(
     val aiCcListening: Boolean = false,
     val nativeCcEnabled: Boolean = false,
     val inCommercial: Boolean = false,
-    val commercialSpanCount: Int = 0
+    val commercialSpanCount: Int = 0,
+    val streamId: String = "",
+    val hasLogo: Boolean = false
 )
 
 data class WebChannelSummary(
@@ -81,5 +83,6 @@ data class WebChannelSummary(
     val hasCatchUp: Boolean,
     val isFavorite: Boolean,
     val currentProgramTitle: String = "",
-    val remainingMinutes: Int? = null
+    val remainingMinutes: Int? = null,
+    val hasLogo: Boolean = false
 )

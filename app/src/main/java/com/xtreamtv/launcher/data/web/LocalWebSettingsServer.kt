@@ -197,6 +197,7 @@ class LocalWebSettingsServer(
     private val onRootScreenshotJpeg: suspend () -> Result<ByteArray> = {
         Result.failure(UnsupportedOperationException("JPEG screenshot unavailable"))
     },
+    private val onFetchChannelLogo: suspend (streamId: String) -> Pair<ByteArray, String>? = { null },
     private val onRootCec: suspend (action: String) -> Result<String> = {
         Result.failure(UnsupportedOperationException("HDMI-CEC unavailable"))
     },
@@ -742,11 +743,34 @@ class LocalWebSettingsServer(
                                         put("isFavorite", ch.isFavorite)
                                         put("currentProgramTitle", ch.currentProgramTitle)
                                         put("remainingMinutes", ch.remainingMinutes ?: -1)
+                                        put("logoUrl", if (ch.hasLogo) "/api/channels/logo?streamId=${ch.streamId}" else "")
                                     })
                                 }
                             })
                         }.toString()
                         writeJson(output, 200, "OK", body, headOnly = isHead)
+                    }
+
+                    routeMethod == "GET" && path == "/api/channels/logo" -> {
+                        val streamId = parseQueryParams(request.path)["streamId"].orEmpty().trim()
+                        if (streamId.isBlank()) {
+                            writeError(output, 400, "Bad Request", "Query parameter 'streamId' is required")
+                            return
+                        }
+                        val logo = onFetchChannelLogo(streamId)
+                        if (logo == null) {
+                            writeError(output, 404, "Not Found", "Logo not available for stream '$streamId'")
+                            return
+                        }
+                        writeResponse(
+                            output = output,
+                            code = 200,
+                            reason = "OK",
+                            contentType = logo.second,
+                            body = logo.first,
+                            headOnly = isHead,
+                            extraHeaders = mapOf("Cache-Control" to "public, max-age=86400")
+                        )
                     }
 
                     request.method == "POST" && path == "/api/channels/tune" -> {
@@ -2630,6 +2654,8 @@ class LocalWebSettingsServer(
         put("nativeCcEnabled", np.nativeCcEnabled)
         put("inCommercial", np.inCommercial)
         put("commercialSpanCount", np.commercialSpanCount)
+        if (np.streamId.isNotBlank()) put("streamId", np.streamId)
+        put("logoUrl", if (np.hasLogo && np.streamId.isNotBlank()) "/api/channels/logo?streamId=${np.streamId}" else "")
     }
 
     private fun servicesToJsonArray(list: List<TailscaleServicePeer>) = buildJsonArray {
@@ -2987,7 +3013,10 @@ class LocalWebSettingsServer(
             append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
-            append("Cache-Control: no-store\r\n")
+            val hasCustomCacheControl = extraHeaders.keys.any { it.equals("Cache-Control", ignoreCase = true) }
+            if (!hasCustomCacheControl) {
+                append("Cache-Control: no-store\r\n")
+            }
             if (allowOrigin != null) {
                 append("Access-Control-Allow-Origin: ").append(allowOrigin).append("\r\n")
                 append("Vary: Origin\r\n")
