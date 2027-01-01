@@ -246,7 +246,7 @@ class AiTvIntelligenceService(
 
         val llmOut = completePrompt(
             systemPrompt = if (preferLocalOnly) {
-                "Concise TV X-Ray assistant. Plain text only, no markdown."
+                "Explain what is currently on in 1-2 complete plain-text sentences using the guide info and captions. Do not invent visual details unless an image is provided."
             } else {
                 "You are a concise TV X-Ray assistant. Give viewers instant context on who and what is on screen without fluff or markdown."
             },
@@ -276,7 +276,7 @@ class AiTvIntelligenceService(
                 }
                 .take(4)
 
-            if (summary.isNotBlank()) {
+            if (summary.isNotBlank() && (!preferLocalOnly || !CatchMeUpService.isLowQualitySummary(summary))) {
                 val sourceLabel = when {
                     usedFrame && cleanCaptions.isNotBlank() -> "Screen + AI CC + $label"
                     usedFrame -> "Screen + $label"

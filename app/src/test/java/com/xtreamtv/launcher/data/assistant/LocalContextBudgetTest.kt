@@ -120,7 +120,7 @@ class LocalContextBudgetTest {
 
             // Sports query: should shortlist <=14 tools AND omit apps/shortcuts/routines/webhooks/peers
             localHarness.handleTextTurn("what's the score?", synthesizeTts = false)
-            assertTrue("Expected <=14 local tools, got $seenLocalToolCount", seenLocalToolCount in 6..14)
+            assertTrue("Expected <=14 local tools, got $seenLocalToolCount", seenLocalToolCount in 1..14)
             assertFalse(seenLocalSys.contains("Installed apps:"))
             assertFalse(seenLocalSys.contains("Saved deep-link shortcuts:"))
             assertFalse(seenLocalSys.contains("Saved routines:"))
@@ -491,5 +491,99 @@ class LocalContextBudgetTest {
         assertEquals("string", params["properties"]!!.jsonObject["query"]!!.jsonObject["type"]!!.jsonPrimitive.content)
         assertEquals("integer", params["properties"]!!.jsonObject["hours_ahead"]!!.jsonObject["type"]!!.jsonPrimitive.content)
         assertEquals("query", params["required"]!!.jsonArray[0].jsonPrimitive.content)
+    }
+
+    @Test
+    fun `LocalVoiceIntentRouter handles explicit guide searches and skips ambiguous requests`() {
+        val m1 = LocalVoiceIntentRouter.match("search the guide for SportsCenter", emptyList(), emptyList(), emptyList())
+        assertEquals("search_guide", m1?.toolName)
+        assertTrue(m1!!.argumentsJson.contains("sportscenter"))
+
+        val m2 = LocalVoiceIntentRouter.match("when is Jeopardy on tonight?", emptyList(), emptyList(), emptyList())
+        assertEquals("search_guide", m2?.toolName)
+        assertTrue(m2!!.argumentsJson.contains("jeopardy"))
+
+        val m3 = LocalVoiceIntentRouter.match("find Monday Night Football on the guide", emptyList(), emptyList(), emptyList())
+        assertEquals("search_guide", m3?.toolName)
+        assertTrue(m3!!.argumentsJson.contains("monday night football"))
+
+        // Ambiguous / recommendation questions stay on LLM
+        assertEquals(null, LocalVoiceIntentRouter.match("what's worth watching after the Broncos game?", emptyList(), emptyList(), emptyList()))
+        assertEquals(null, LocalVoiceIntentRouter.match("is there something good on tonight?", emptyList(), emptyList(), emptyList()))
+    }
+
+    @Test
+    fun `LocalToolShortlister emits compact single families in deterministic order`() {
+        val guideTools = LocalToolShortlister.selectToolNames("when is Jeopardy on")
+        assertTrue("Expected compact guide family (<=5), got $guideTools", guideTools.size <= 5)
+        assertEquals(listOf("search_guide", "set_reminder", "change_channel"), guideTools.toList())
+
+        val fullReversed = JsonArray(
+            listOf("change_channel", "find_live_sports", "set_reminder", "search_guide").map { n ->
+                buildJsonObject {
+                    put("type", "function")
+                    put("function", buildJsonObject { put("name", n) })
+                }
+            }
+        )
+        val filtered = LocalToolShortlister.filterToolsSchema(fullReversed, guideTools)
+        val orderedNames = filtered.map { it.jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content }
+        assertEquals(listOf("search_guide", "set_reminder", "change_channel"), orderedNames)
+    }
+
+    @Test
+    fun `AssistantHarness local-to-cloud failover survives history trimming without index crash`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val base = server.url("/v1").toString().trimEnd('/')
+            var cloudSawUserPrompt = ""
+            val harness = AssistantHarness(
+                client = OpenAiAssistantClient(),
+                reminderStore = ShowReminderStore(null),
+                settingsProvider = {
+                    LauncherSettings(
+                        assistantBaseUrl = base,
+                        assistantApiKey = "sk-test",
+                        assistantChatModel = "gpt-4o-mini",
+                        assistantSmartRouting = true,
+                        assistantTtsModel = ""
+                    )
+                },
+                channelsProvider = { emptyList() },
+                hydrateChannels = { it },
+                nowPlayingProvider = { RemoteNowPlaying(isPlaying = true, title = "ESPN") },
+                onTuneChannel = {},
+                enableLocalFastPath = false,
+                onLocalChatCompletion = { _, _ -> Result.failure(IllegalStateException("timeout")) }
+            )
+            // Seed history so trimming mutates indices
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"Previous answer."}}]}"""))
+            harness.handleTextTurn("Explain the rules of curling in great detail please", synthesizeTts = false)
+
+            // Next call fails locally and fails over to cloud
+            server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"role":"assistant","content":"Cloud fallback worked."}}]}"""))
+            val reply = harness.handleTextTurn("what did they just say about the playoffs", synthesizeTts = false)
+            // Ignore first request
+            server.takeRequest()
+            val req2 = server.takeRequest()
+            cloudSawUserPrompt = req2.body.readUtf8()
+            assertTrue("Expected valid reply from either local or cloud: ${reply.reply}", reply.reply.isNotBlank())
+            assertTrue("Expected user prompt preserved", cloudSawUserPrompt.contains("playoffs"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `CatchMeUpService quality gate rejects fragments and accepts real recaps`() {
+        assertTrue(com.xtreamtv.launcher.data.harness.CatchMeUpService.isLowQualitySummary("MISS 97%, MISS 8-24."))
+        assertTrue(com.xtreamtv.launcher.data.harness.CatchMeUpService.isLowQualitySummary("Short."))
+        assertTrue(com.xtreamtv.launcher.data.harness.CatchMeUpService.isLowQualitySummary("DEN 21, KC 17, 4TH 2:14"))
+        assertFalse(
+            com.xtreamtv.launcher.data.harness.CatchMeUpService.isLowQualitySummary(
+                "Denver leads Kansas City 21 to 17 late in the fourth quarter. The Broncos just intercepted a pass near midfield."
+            )
+        )
     }
 }

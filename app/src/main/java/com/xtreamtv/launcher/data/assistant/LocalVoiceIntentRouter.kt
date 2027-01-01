@@ -29,6 +29,17 @@ object LocalVoiceIntentRouter {
     private val wifiStatusRegex = Regex("""^(?:(?:check\s+|show\s+)?wi-?fi(?:\s+status)?|am\s+i\s+connected\s+to\s+wi-?fi)$""")
     private val tailscaleStatusRegex = Regex("""^(?:check\s+|show\s+)?tailscale(?:\s+status)?$""")
     private val diagnosticsRegex = Regex("""^(?:(?:run\s+|check\s+)?(?:network|connection|system)\s+diagnostics|check\s+(?:my\s+)?(?:network|internet|connection)(?:\s+status)?)$""")
+    private val guideSearchRegexes = listOf(
+        Regex("""^search\s+(?:the\s+)?(?:tv\s+)?guide\s+for\s+(.+)$"""),
+        Regex("""^find\s+(.+?)\s+(?:in|on)\s+(?:the\s+)?(?:tv\s+)?guide$"""),
+        Regex("""^when\s+is\s+(.+?)\s+on(?:\s+(?:tv|tonight|today|next))?$"""),
+        Regex("""^what\s+channel\s+is\s+(.+?)\s+on(?:\s+(?:tv|tonight|today|right\s+now))?$"""),
+        Regex("""^is\s+(.+?)\s+on(?:\s+(?:tv|tonight|today|right\s+now))?$""")
+    )
+    private val ambiguousGuidePhrases = listOf(
+        "something", "anything", "good", "worth watching", "recommend",
+        "after ", "before ", "my favorite", "favorites", "favs", "instead"
+    )
     private val teamScoreRegex = Regex("""^(?:what(?:'s|s|\s+is)\s+(?:the\s+)?)?([a-z0-9 .'-]{2,28})\s+score$""")
     private val ignoredScoreWords = setOf(
         "my", "the", "current", "live", "game", "final", "pinned", "this",
@@ -137,6 +148,29 @@ object LocalVoiceIntentRouter {
         }
         if (diagnosticsRegex.matches(cleaned)) {
             return FastIntentMatch("device_network", buildJsonObject { put("action", "diagnostics") }.toString())
+        }
+        for (re in guideSearchRegexes) {
+            val m = re.matchEntire(cleaned) ?: continue
+            val query = m.groupValues[1]
+                .trim()
+                .removePrefix("the ")
+                .removePrefix("a ")
+                .removeSuffix(" tonight")
+                .removeSuffix(" today")
+                .trim()
+            if (
+                query.length in 2..48 &&
+                ambiguousGuidePhrases.none { query.contains(it) || cleaned.contains(it) } &&
+                !query.contains(" and ")
+            ) {
+                return FastIntentMatch(
+                    "search_guide",
+                    buildJsonObject {
+                        put("query", query)
+                        put("hours_ahead", 24)
+                    }.toString()
+                )
+            }
         }
         teamScoreRegex.matchEntire(cleaned)?.let { m ->
             val team = m.groupValues[1]

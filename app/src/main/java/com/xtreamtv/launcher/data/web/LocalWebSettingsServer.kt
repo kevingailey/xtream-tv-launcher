@@ -162,7 +162,7 @@ class LocalWebSettingsServer(
         Result.failure(UnsupportedOperationException("Local LLM unavailable"))
     },
     private val onLocalLlmDelete: suspend () -> Unit = {},
-    private val onLocalLlmStop: () -> Unit = {},
+    private val onLocalLlmStop: suspend () -> Unit = {},
     private val onLocalLlmTest: suspend () -> Result<LocalLlmTestResult> = {
         Result.failure(UnsupportedOperationException("Local LLM test unavailable"))
     },
@@ -338,6 +338,7 @@ class LocalWebSettingsServer(
 
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val concurrencyGate = Semaphore(4)
+        val pendingGate = Semaphore(12)
         scope = serverScope
         acceptJob = serverScope.launch {
             while (isActive && !socket.isClosed) {
@@ -348,9 +349,17 @@ class LocalWebSettingsServer(
                 } catch (e: IOException) {
                     if (socket.isClosed) break else continue
                 }
+                if (!pendingGate.tryAcquire()) {
+                    runCatching { client.close() }
+                    continue
+                }
                 launch {
-                    concurrencyGate.withPermit {
-                        handleClient(client)
+                    try {
+                        concurrencyGate.withPermit {
+                            handleClient(client)
+                        }
+                    } finally {
+                        pendingGate.release()
                     }
                 }
             }
@@ -1049,6 +1058,7 @@ class LocalWebSettingsServer(
                                 put("reply", res.reply)
                                 put("toolCalls", buildJsonArray { res.toolCalls.forEach { add(JsonPrimitive(it)) } })
                                 put("durationMs", res.durationMs)
+                                if (res.telemetry.isNotBlank()) put("telemetry", res.telemetry)
                             }.toString()
                             writeJson(output, 200, "OK", body)
                         }.onFailure { err ->
@@ -1058,12 +1068,12 @@ class LocalWebSettingsServer(
 
                     request.method == "POST" && path == "/api/ai/xray" -> {
                         val parsedObj = runCatching { json.parseToJsonElement(request.body).jsonObject }.getOrNull()
-                        val forceCloud = parsedObj?.get("force")?.let { elem ->
-                            runCatching { (elem as? JsonPrimitive)?.content?.toBooleanStrictOrNull() }.getOrNull()
-                        } ?: false
                         val localOnly = parsedObj?.get("localOnly")?.let { elem ->
                             runCatching { (elem as? JsonPrimitive)?.content?.toBooleanStrictOrNull() }.getOrNull()
                         } ?: false
+                        val forceCloud = !localOnly && (parsedObj?.get("force")?.let { elem ->
+                            runCatching { (elem as? JsonPrimitive)?.content?.toBooleanStrictOrNull() }.getOrNull()
+                        } ?: false)
                         val res = onLoadLiveXRay(forceCloud, localOnly)
                         if (res == null) {
                             writeError(output, 503, "Service Unavailable", "X-Ray unavailable")
@@ -2155,8 +2165,8 @@ class LocalWebSettingsServer(
                         val params = parseQueryParams(request.path)
                         val query = params["query"].orEmpty().ifBlank { params["team"].orEmpty() }
                         val minutes = (params["minutes"]?.toIntOrNull() ?: 5).coerceIn(1, 10)
-                        val forceCloud = params["force"]?.toBooleanStrictOrNull() ?: false
                         val localOnly = params["localOnly"]?.toBooleanStrictOrNull() ?: false
+                        val forceCloud = !localOnly && (params["force"]?.toBooleanStrictOrNull() ?: false)
                         val recap = onCatchMeUp(query, minutes, forceCloud, localOnly)
                         if (recap == null) {
                             writeError(output, 404, "Not Found", "Catch me up unavailable")

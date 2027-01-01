@@ -2124,7 +2124,11 @@ fun FullscreenPlayerOverlay(
                             PlayerPillButton(
                                 label = if (isLoadingCatchMeUp) "Loading…" else "Refresh (Cloud)",
                                 accent = true
-                            ) { onLoadCatchMeUp(positionMs, true) }
+                            ) {
+                                if (!isLoadingCatchMeUp) {
+                                    onLoadCatchMeUp(positionMs, true)
+                                }
+                            }
                             PlayerPillButton(
                                 label = "Close",
                                 primary = true,
@@ -2267,7 +2271,9 @@ fun FullscreenPlayerOverlay(
                             }
                         }
                         PlayerPillButton(if (isLoadingXRay) "Refreshing…" else "Refresh (Cloud)") {
-                            onLoadXRay(positionMs, true)
+                            if (!isLoadingXRay) {
+                                onLoadXRay(positionMs, true)
+                            }
                         }
                     }
                 }

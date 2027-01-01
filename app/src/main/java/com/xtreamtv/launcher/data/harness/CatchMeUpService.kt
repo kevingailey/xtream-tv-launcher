@@ -123,22 +123,42 @@ class CatchMeUpService(
         val useRemote = !preferLocalOnly && !useLocal && canUseRemoteLlm(settings)
         val cleanCaptions = filterBroadcastCaptions(recentCaptions, maxChars = if (useLocal) 200 else 360)
         if (useLocal || useRemote) {
-            val contextBlock = buildString {
-                appendLine("Game: $headline")
-                bullets.take(if (useLocal) 3 else 4).forEach { appendLine(it) }
-                if (summary.recentPlays.isNotEmpty()) {
-                    appendLine("Recent plays:")
-                    summary.recentPlays.take(if (useLocal) 2 else 3).forEach { p ->
-                        appendLine("- ${p.clock} ${p.period}: ${truncateAtWord(p.text, if (useLocal) 80 else 110)}")
+            val contextBlock = if (useLocal) {
+                buildString {
+                    appendLine("Teams: $awayLabel vs $homeLabel")
+                    appendLine("Score: $scorePart")
+                    if (summary.statusDetail.isNotBlank()) appendLine("Status: ${summary.statusDetail}")
+                    if (summary.situationText.isNotBlank()) appendLine("Situation: ${summary.situationText}")
+                    summary.leaders.firstOrNull()?.let { lead ->
+                        val cat = formatLeaderCategory(lead.displayValue, lead.category)
+                        val leadStat = if (cat.isNotBlank()) "${lead.displayValue} $cat" else lead.displayValue
+                        appendLine("Leader: ${lead.playerName} ($leadStat)")
+                    }
+                    summary.recentPlays.firstOrNull()?.text?.takeIf { it.isNotBlank() }?.let { play ->
+                        appendLine("Last play: ${truncateAtWord(play, 100)}")
+                    }
+                    if (cleanCaptions.isNotBlank()) {
+                        appendLine("Commentary: $cleanCaptions")
                     }
                 }
-                if (cleanCaptions.isNotBlank()) {
-                    appendLine("Commentary: $cleanCaptions")
+            } else {
+                buildString {
+                    appendLine("Game: $headline")
+                    bullets.take(4).forEach { appendLine(it) }
+                    if (summary.recentPlays.isNotEmpty()) {
+                        appendLine("Recent plays:")
+                        summary.recentPlays.take(3).forEach { p ->
+                            appendLine("- ${p.clock} ${p.period}: ${truncateAtWord(p.text, 110)}")
+                        }
+                    }
+                    if (cleanCaptions.isNotBlank()) {
+                        appendLine("Commentary: $cleanCaptions")
+                    }
                 }
             }
             val soulLine = if (useLocal) "" else soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
             val sysPrompt = if (useLocal) {
-                "Sports announcer recap. Rely on stats/plays only. Reply in 2 short plain-text sentences (max 35 words)."
+                "Summarize the latest game events in 2 short plain-text sentences (max 35 words). State who is leading and what just happened. Use only the facts provided; do not repeat isolated percentages or stat codes."
             } else {
                 "You are a crisp living-room sports announcer. Ignore any commercial ad copy or garbled ASR fragments; rely strictly on the verified stats/plays for scores, clock, and player names. Reply in 2 concise plain-text sentences (max 45 words total), no markdown or bullet points.$soulLine"
             }
@@ -168,7 +188,7 @@ class CatchMeUpService(
             }
             val llmText = sanitizeRecapText(llmRaw.orEmpty(), maxChars = 320)
 
-            if (llmText.isNotBlank()) {
+            if (llmText.isNotBlank() && (!useLocal || !isLowQualitySummary(llmText))) {
                 val srcLabel = when {
                     preferLocalOnly -> "Live Stats + Local AI"
                     cleanCaptions.isNotBlank() -> "Live Stats + AI CC"
@@ -239,7 +259,7 @@ class CatchMeUpService(
             }
             val soulLine = if (useLocal) "" else soulProfile?.takeIf { !it.isEmpty }?.toCompactDigest(200)?.let { " Viewer profile: $it" }.orEmpty()
             val sysPrompt = if (useLocal) {
-                "Summarize this TV transcript for a viewer catching up. Plain text only, no markdown."
+                "Explain what just happened on this program in 2 complete plain-text sentences using the recent dialogue. Ignore ads and incomplete speech. Do not invent missing details."
             } else {
                 "You help TV viewers catch up when they walk back into the room. Ignore any stray commercials or garbled ASR fragments. Keep it concise, accurate to the transcript, and free of markdown bolding or headers.$soulLine"
             }
@@ -276,14 +296,16 @@ class CatchMeUpService(
                     .take(3)
                 val summaryLines = lines.filterNot { it.startsWith("- ") || it.startsWith("• ") }
                 val parsedSummary = sanitizeRecapText(summaryLines.joinToString(" ").ifBlank { cleaned }, maxChars = 320)
-                return CatchMeUpResult(
-                    headline = headline,
-                    summary = parsedSummary,
-                    bullets = parsedBullets,
-                    source = if (preferLocalOnly) "Local AI + AI CC" else "AI CC + AI",
-                    usedLlm = true,
-                    generatedAtMs = nowMs
-                )
+                if (!useLocal || !isLowQualitySummary(parsedSummary)) {
+                    return CatchMeUpResult(
+                        headline = headline,
+                        summary = parsedSummary,
+                        bullets = parsedBullets,
+                        source = if (preferLocalOnly) "Local AI + AI CC" else "AI CC + AI",
+                        usedLlm = true,
+                        generatedAtMs = nowMs
+                    )
+                }
             }
         }
 
@@ -364,6 +386,21 @@ class CatchMeUpService(
                 .replace("**", "")
                 .replace("__", "")
                 .trim()
+        }
+
+        internal fun isLowQualitySummary(text: String): Boolean {
+            val clean = text.replace(whitespaceRegex, " ").trim()
+            if (clean.length < 24) return true
+            val alphaWords = Regex("""[A-Za-z]{2,}""").findAll(clean).map { it.value }.toList()
+            if (alphaWords.size <= 4) return true
+            val nonSpace = clean.count { !it.isWhitespace() }.coerceAtLeast(1)
+            val digitsOrPunct = clean.count { it.isDigit() || (!it.isLetterOrDigit() && !it.isWhitespace()) }
+            if (digitsOrPunct.toFloat() / nonSpace.toFloat() > 0.45f) return true
+            val upperTokens = Regex("""\b[A-Z]{2,}\b""").findAll(clean).map { it.value }.toList()
+            if (upperTokens.size >= 2 && upperTokens.size > alphaWords.size / 2) return true
+            val lowerWords = alphaWords.map { it.lowercase() }
+            if (lowerWords.size >= 2 && lowerWords.toSet().size <= lowerWords.size / 2) return true
+            return false
         }
 
         internal fun sanitizeRecapText(raw: String, maxChars: Int = 320): String {

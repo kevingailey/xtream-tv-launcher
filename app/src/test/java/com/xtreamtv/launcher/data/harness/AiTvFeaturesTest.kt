@@ -451,7 +451,7 @@ class AiTvFeaturesTest {
                 localCalls++
                 Result.success(
                     com.xtreamtv.launcher.data.assistant.ChatCompletionChoice(
-                        content = "SUMMARY: Pre-generated local X-Ray.\nENTITY: ESPN | Live sports",
+                        content = "SUMMARY: Pre-generated local X-Ray covering tonight's highlights and live scores.\nENTITY: ESPN | Live sports",
                         rawMessage = kotlinx.serialization.json.buildJsonObject {}
                     )
                 )

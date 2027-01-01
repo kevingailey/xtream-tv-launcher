@@ -1,27 +1,44 @@
 package com.xtreamtv.launcher.data.assistant
 
 import com.xtreamtv.launcher.data.network.AppHttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class LocalLlmTimings(
+    val promptTokens: Int = 0,
+    val cachedPromptTokens: Int = 0,
+    val promptEvalMs: Double = 0.0,
+    val generatedTokens: Int = 0,
+    val generationMs: Double = 0.0
+)
 
 data class ChatToolCall(
     val id: String,
@@ -32,7 +49,8 @@ data class ChatToolCall(
 data class ChatCompletionChoice(
     val content: String?,
     val toolCalls: List<ChatToolCall> = emptyList(),
-    val rawMessage: JsonObject
+    val rawMessage: JsonObject,
+    val timings: LocalLlmTimings? = null
 )
 
 class OpenAiAssistantClient(
@@ -180,7 +198,7 @@ class OpenAiAssistantClient(
         maxTokens: Int? = null,
         readTimeoutSec: Long? = null
     ): Result<ChatCompletionChoice> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val url = "${normalizeBaseUrl(baseUrl)}/chat/completions"
             val isLoopback = isLoopbackHostUrl(url)
             val payload = buildJsonObject {
@@ -209,55 +227,104 @@ class OpenAiAssistantClient(
             } else {
                 baseHttp
             }
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IOException("Chat HTTP ${resp.code}: ${body.take(220)}")
+            val call = httpClient.newCall(req)
+            val bodyAndSuccess: Pair<Int, String> = suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation {
+                    call.cancel()
                 }
-                val root = json.parseToJsonElement(body).jsonObject
-                val choices = root["choices"]?.jsonArray
-                    ?: throw IOException("Chat response missing 'choices'")
-                if (choices.isEmpty()) {
-                    throw IOException("Chat response returned empty 'choices'")
-                }
-                val message = choices[0].jsonObject["message"]?.jsonObject
-                    ?: throw IOException("Chat choice missing 'message'")
-                val rawContent = message["content"]?.let { elem ->
-                    runCatching { elem.jsonPrimitive.contentOrNull }.getOrNull()
-                }
-                val jsonToolCalls = message["tool_calls"]?.let { elem ->
-                    runCatching { elem.jsonArray }.getOrNull()
-                }.orEmpty().mapIndexedNotNull { idx, item ->
-                    val tc = runCatching { item.jsonObject }.getOrNull() ?: return@mapIndexedNotNull null
-                    val fn = tc["function"]?.jsonObject ?: return@mapIndexedNotNull null
-                    val name = fn["name"]?.jsonPrimitive?.contentOrNull ?: return@mapIndexedNotNull null
-                    val args = fn["arguments"]?.jsonPrimitive?.contentOrNull ?: "{}"
-                    val id = tc["id"]?.jsonPrimitive?.contentOrNull ?: "call_$idx"
-                    ChatToolCall(id = id, name = name, argumentsJson = args)
-                }
-                if (jsonToolCalls.isNotEmpty() || rawContent.isNullOrBlank()) {
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(e)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { resp ->
+                            try {
+                                val text = resp.body?.string().orEmpty()
+                                if (cont.isActive) {
+                                    cont.resume(resp.code to text)
+                                }
+                            } catch (e: IOException) {
+                                if (cont.isActive) {
+                                    cont.resumeWithException(e)
+                                }
+                            }
+                        }
+                    }
+                })
+            }
+            val (code, body) = bodyAndSuccess
+            if (code !in 200..299) {
+                throw IOException("Chat HTTP $code: ${body.take(220)}")
+            }
+            val root = json.parseToJsonElement(body).jsonObject
+            val timingsObj = root["timings"]?.let { runCatching { it.jsonObject }.getOrNull() }
+            val usageObj = root["usage"]?.let { runCatching { it.jsonObject }.getOrNull() }
+            val parsedTimings = if (timingsObj != null || usageObj != null) {
+                LocalLlmTimings(
+                    promptTokens = timingsObj?.get("prompt_n")?.jsonPrimitive?.intOrNull
+                        ?: usageObj?.get("prompt_tokens")?.jsonPrimitive?.intOrNull ?: 0,
+                    cachedPromptTokens = timingsObj?.get("cache_n")?.jsonPrimitive?.intOrNull ?: 0,
+                    promptEvalMs = timingsObj?.get("prompt_ms")?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                    generatedTokens = timingsObj?.get("predicted_n")?.jsonPrimitive?.intOrNull
+                        ?: usageObj?.get("completion_tokens")?.jsonPrimitive?.intOrNull ?: 0,
+                    generationMs = timingsObj?.get("predicted_ms")?.jsonPrimitive?.doubleOrNull ?: 0.0
+                )
+            } else {
+                null
+            }
+            val choices = root["choices"]?.jsonArray
+                ?: throw IOException("Chat response missing 'choices'")
+            if (choices.isEmpty()) {
+                throw IOException("Chat response returned empty 'choices'")
+            }
+            val message = choices[0].jsonObject["message"]?.jsonObject
+                ?: throw IOException("Chat choice missing 'message'")
+            val rawContent = message["content"]?.let { elem ->
+                runCatching { elem.jsonPrimitive.contentOrNull }.getOrNull()
+            }
+            val jsonToolCalls = message["tool_calls"]?.let { elem ->
+                runCatching { elem.jsonArray }.getOrNull()
+            }.orEmpty().mapIndexedNotNull { idx, item ->
+                val tc = runCatching { item.jsonObject }.getOrNull() ?: return@mapIndexedNotNull null
+                val fn = tc["function"]?.jsonObject ?: return@mapIndexedNotNull null
+                val name = fn["name"]?.jsonPrimitive?.contentOrNull ?: return@mapIndexedNotNull null
+                val args = fn["arguments"]?.jsonPrimitive?.contentOrNull ?: "{}"
+                val id = tc["id"]?.jsonPrimitive?.contentOrNull ?: "call_$idx"
+                ChatToolCall(id = id, name = name, argumentsJson = args)
+            }
+            val choice = if (jsonToolCalls.isNotEmpty() || rawContent.isNullOrBlank()) {
+                ChatCompletionChoice(
+                    content = rawContent,
+                    toolCalls = jsonToolCalls,
+                    rawMessage = message,
+                    timings = parsedTimings
+                )
+            } else {
+                val parsed = LocalToolCallParser.parse(rawContent)
+                if (parsed.calls.isNotEmpty()) {
                     ChatCompletionChoice(
-                        content = rawContent,
-                        toolCalls = jsonToolCalls,
-                        rawMessage = message
+                        content = parsed.cleanedContent.ifBlank { null },
+                        toolCalls = parsed.calls,
+                        rawMessage = message,
+                        timings = parsedTimings
                     )
                 } else {
-                    val parsed = LocalToolCallParser.parse(rawContent)
-                    if (parsed.calls.isNotEmpty()) {
-                        ChatCompletionChoice(
-                            content = parsed.cleanedContent.ifBlank { null },
-                            toolCalls = parsed.calls,
-                            rawMessage = message
-                        )
-                    } else {
-                        ChatCompletionChoice(
-                            content = rawContent,
-                            toolCalls = emptyList(),
-                            rawMessage = message
-                        )
-                    }
+                    ChatCompletionChoice(
+                        content = rawContent,
+                        toolCalls = emptyList(),
+                        rawMessage = message,
+                        timings = parsedTimings
+                    )
                 }
             }
+            Result.success(choice)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 

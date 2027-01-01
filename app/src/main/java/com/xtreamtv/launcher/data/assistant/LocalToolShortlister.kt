@@ -39,6 +39,30 @@ object LocalToolShortlister {
 
     private val GROUPS: List<ToolGroup> = listOf(
         ToolGroup(
+            id = "guide",
+            regex = Regex(
+                """\b(guide|epg|when\s+is|what\s+channel\s+is|what'?s\s+on|airing|showing|tonight|tv\s+schedule|schedule)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            tools = listOf("search_guide", "set_reminder", "change_channel")
+        ),
+        ToolGroup(
+            id = "playback_tune",
+            regex = Regex(
+                """\b(put\s+on|tune|switch\s+to|change\s+channel|mute|unmute|pause|resume|volume|louder|quieter|rewind|fast\s+forward|skip\s+ahead|skip\s+forward|stop\s+playing|channel\s+up|channel\s+down)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            tools = listOf("change_channel", "playback_control")
+        ),
+        ToolGroup(
+            id = "transcript_history",
+            regex = Regex(
+                """\b(what\s+did\s+they\s+say|just\s+said|did\s+they\s+say|transcript|history|earlier|watching\s+earlier|previously|recall|remember\s+when)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            tools = listOf("what_did_they_say", "recall_history", "catch_me_up")
+        ),
+        ToolGroup(
             id = "channel_ops",
             regex = Regex(
                 """\b(previous|last\s+channel|go\s+back|flip\s+back|jump\s+back|what\s+i\s+was\s+watching|back\s+to\s+(?:the\s+)?last|favorite|favorites|fav|unfavorite|pin\s+channel|restart|start\s+over|from\s+the\s+start|beginning)\b""",
@@ -52,7 +76,7 @@ object LocalToolShortlister {
                 """\b(stat|stats|box\s*score|leader|leaders|passing|rushing|rebound|rebounds|win\s+prob|catch\s+me\s+up|recap|did\s+i\s+miss|what\s+happened|pin|unpin|score\s*bug|corner|scoreboard|game|games|score|scores|nfl|nba|mlb|nhl|ncaa|ncaaf|ncaab|ufc|f1|mls|soccer|football|basketball|baseball|hockey|quarter|inning|period|matchup|standings|close\s+game)\b""",
                 RegexOption.IGNORE_CASE
             ),
-            tools = listOf("get_game_stats", "catch_me_up", "pin_game_score")
+            tools = listOf("find_live_sports", "get_game_stats", "catch_me_up", "pin_game_score")
         ),
         ToolGroup(
             id = "reminders_auto",
@@ -139,46 +163,54 @@ object LocalToolShortlister {
 
     fun selectToolNames(userText: String, maxTools: Int = MAX_LOCAL_TOOLS): Set<String> {
         val text = userText.trim().lowercase()
+        val matchedGroups = GROUPS.filter { it.regex.containsMatchIn(text) }
         val selected = linkedSetOf<String>()
-        selected.addAll(CORE_TOOLS)
 
-        val matchedCandidates = linkedSetOf<String>()
-        for (group in GROUPS) {
-            if (group.regex.containsMatchIn(text)) {
-                matchedCandidates.addAll(group.tools)
+        when (matchedGroups.size) {
+            0 -> {
+                selected.addAll(CORE_TOOLS)
             }
-        }
-        if (matchedCandidates.isEmpty()) {
-            matchedCandidates.addAll(FALLBACK_EXTRA_TOOLS)
-        }
-
-        val budget = (maxTools - selected.size).coerceAtLeast(0)
-        if (matchedCandidates.size <= budget) {
-            selected.addAll(matchedCandidates)
-        } else {
-            val ranked = matchedCandidates.mapIndexed { idx, name ->
-                val keywords = TOOL_BOOST_KEYWORDS[name].orEmpty()
-                var score = 0
-                for (kw in keywords) {
-                    if (text.contains(kw)) {
-                        score += if (kw.contains(' ')) 3 else 2
-                    }
+            1 -> {
+                // Single high-confidence family: emit its exact compact canonical tool list
+                // so every turn in the family yields a byte-identical prefix for KV-cache reuse.
+                matchedGroups[0].tools.take(maxTools).forEach { selected.add(it) }
+            }
+            else -> {
+                val matchedCandidates = linkedSetOf<String>()
+                for (group in matchedGroups) {
+                    matchedCandidates.addAll(group.tools)
                 }
-                Triple(name, score, idx)
-            }.sortedWith(compareByDescending<Triple<String, Int, Int>> { it.second }.thenBy { it.third })
-            ranked.take(budget).forEach { selected.add(it.first) }
+                if (matchedCandidates.size <= maxTools) {
+                    selected.addAll(matchedCandidates)
+                } else {
+                    val ranked = matchedCandidates.mapIndexed { idx, name ->
+                        val keywords = TOOL_BOOST_KEYWORDS[name].orEmpty()
+                        var score = 0
+                        for (kw in keywords) {
+                            if (text.contains(kw)) {
+                                score += if (kw.contains(' ')) 3 else 2
+                            }
+                        }
+                        Triple(name, score, idx)
+                    }.sortedWith(compareByDescending<Triple<String, Int, Int>> { it.second }.thenBy { it.third })
+                    ranked.take(maxTools).forEach { selected.add(it.first) }
+                }
+            }
         }
         return selected
     }
 
     fun filterToolsSchema(fullTools: JsonArray, selectedNames: Set<String>): JsonArray {
-        val filtered = fullTools.filter { el ->
+        val byName = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>(fullTools.size)
+        for (el in fullTools) {
             val name = runCatching {
                 el.jsonObject["function"]?.jsonObject?.get("name")?.jsonPrimitive?.content
             }.getOrNull()
-            name != null && name in selectedNames
+            if (name != null) {
+                byName[name] = el
+            }
         }
-        return JsonArray(filtered)
+        return JsonArray(selectedNames.mapNotNull { byName[it] })
     }
 
     /**

@@ -126,10 +126,14 @@ object SportsEpgEnricher {
     )
     private val networkTokenRegexCache = ConcurrentHashMap<String, Regex>()
 
-    private fun networkBoundaryRegex(netUpper: String): Regex =
-        networkTokenRegexCache.getOrPut(netUpper) {
-            Regex("""(?<![A-Z0-9])${Regex.escape(netUpper)}(?![A-Z0-9])""")
+    private fun networkBoundaryRegex(netUpper: String): Regex {
+        networkTokenRegexCache[netUpper]?.let { return it }
+        val compiled = Regex("""(?<![A-Z0-9])${Regex.escape(netUpper)}(?![A-Z0-9])""")
+        if (networkTokenRegexCache.size < 128) {
+            networkTokenRegexCache[netUpper] = compiled
         }
+        return compiled
+    }
 
     internal fun isStreamingOnlyBroadcast(partUpper: String): Boolean {
         val trimmed = partUpper.trim()

@@ -403,7 +403,8 @@ class AssistantHarness(
         } else {
             cachedToolsSchema
         }
-        val maxRounds = if (useLocalLlm) MAX_LOCAL_TOOL_ROUNDS else MAX_TOOL_ROUNDS
+        val maxRoundsInit = if (useLocalLlm) MAX_LOCAL_TOOL_ROUNDS else MAX_TOOL_ROUNDS
+        var maxRounds = maxRoundsInit
         val actions = mutableListOf<AssistantActionResult>()
         val recordedCalls = mutableListOf<RecordedToolCall>()
         var finalReply: String? = null
@@ -413,12 +414,13 @@ class AssistantHarness(
         var triedLocalToCloudFailover = false
         var activeTools = tools
 
-        for (round in 0 until maxRounds) {
+        var round = 0
+        while (round < maxRounds) {
             var result = if (useLocalLlm) {
                 val localHandler = onLocalChatCompletion
                 if (localHandler == null) {
                     Result.failure(
-                        IllegalStateException("On-device LLM is not configured. Download LFM2-350M in Settings → Voice Assistant.")
+                        IllegalStateException("On-device LLM is not configured. Download LFM2.5-VL-450M in Settings → Voice Assistant.")
                     )
                 } else {
                     enforceLocalContextBudget(
@@ -442,7 +444,10 @@ class AssistantHarness(
                 OpenAiAssistantClient.isUnsupportedVisionError(result.exceptionOrNull())
             ) {
                 triedVisionFallback = true
-                conversation[userMessageIdx] = OpenAiAssistantClient.buildUserMessage(cleanInput)
+                val curUserIdx = conversation.indexOfLast { it["role"]?.jsonPrimitive?.contentOrNull == "user" }
+                if (curUserIdx >= 0) {
+                    conversation[curUserIdx] = OpenAiAssistantClient.buildUserMessage(cleanInput)
+                }
                 activeModel = chatModel
                 if (!activeModel.equals(LocalLlmManager.LOCAL_MODEL_ID, ignoreCase = true)) {
                     result = client.chatCompletion(
@@ -462,6 +467,7 @@ class AssistantHarness(
                 if (localHandler != null) {
                     triedCloudToLocalFailover = true
                     useLocalLlm = true
+                    maxRounds = MAX_LOCAL_TOOL_ROUNDS
                     val fallbackNames = preliminaryShortlist ?: LocalToolShortlister.selectToolNames(cleanInput)
                     activeTools = LocalToolShortlister.compactToolsSchema(
                         LocalToolShortlister.filterToolsSchema(cachedToolsSchema, fallbackNames)
@@ -493,6 +499,7 @@ class AssistantHarness(
             ) {
                 triedLocalToCloudFailover = true
                 useLocalLlm = false
+                maxRounds = MAX_TOOL_ROUNDS
                 activeTools = cachedToolsSchema
                 conversation[0] = buildJsonObject {
                     put("role", "system")
@@ -506,11 +513,17 @@ class AssistantHarness(
                         )
                     )
                 }
-                conversation[userMessageIdx] = OpenAiAssistantClient.buildUserMessage(
+                val curUserIdx = conversation.indexOfLast { it["role"]?.jsonPrimitive?.contentOrNull == "user" }
+                val restoredUser = OpenAiAssistantClient.buildUserMessage(
                     rawPromptText,
                     rawAttachedFrameUrls,
                     detail = "low"
                 )
+                if (curUserIdx >= 0) {
+                    conversation[curUserIdx] = restoredUser
+                } else {
+                    conversation.add(restoredUser)
+                }
                 result = client.chatCompletion(
                     baseUrl = baseUrl,
                     apiKey = apiKey,
@@ -588,6 +601,7 @@ class AssistantHarness(
                     break
                 }
             }
+            round++
         }
 
         val replyText = finalReply ?: actions.lastOrNull()?.summary ?: "Done."
@@ -756,12 +770,26 @@ class AssistantHarness(
                 val sorted = hits
                     .sortedBy { it["minutesUntilStart"]?.jsonPrimitive?.longOrNull ?: Long.MAX_VALUE }
                     .take(guideLimit)
+                val summary = if (sorted.isEmpty()) {
+                    "No guide matches for '$query' in the next ${hoursAhead} hours"
+                } else if (useLocalLlm) {
+                    val formatted = sorted.take(2).joinToString("; ") { h ->
+                        val chName = h["channelName"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val title = h["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val isLive = h["isLiveNow"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true
+                        val whenStr = if (isLive) "live now" else "at ${h["startTimeLocal"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+                        "$title on $chName $whenStr"
+                    }
+                    formatted.take(155)
+                } else {
+                    "Found ${sorted.size} guide results for '$query'"
+                }
                 buildJsonObject {
                     put("ok", true)
                     put("query", query)
                     put("count", sorted.size)
                     put("results", JsonArray(sorted))
-                }.toString() to if (sorted.isNotEmpty()) "Found ${sorted.size} guide results for '$query'" else null
+                }.toString() to summary
             }
 
             "set_reminder" -> {
@@ -938,6 +966,8 @@ class AssistantHarness(
                 val apps = onListApps?.invoke().orEmpty()
                 val shortcuts = onListShortcuts?.invoke().orEmpty()
                 if (useLocalLlm) {
+                    val topNames = apps.take(6).joinToString(", ") { it.label }
+                    val summary = if (apps.isEmpty()) "No TV apps installed" else "${apps.size} apps installed: $topNames"
                     buildJsonObject {
                         put("ok", true)
                         put("appNames", buildJsonArray {
@@ -946,7 +976,7 @@ class AssistantHarness(
                         put("shortcutNames", buildJsonArray {
                             shortcuts.take(10).forEach { add(kotlinx.serialization.json.JsonPrimitive(it.name)) }
                         })
-                    }.toString() to null
+                    }.toString() to summary.take(155)
                 } else {
                     buildJsonObject {
                         put("ok", true)
@@ -1162,11 +1192,18 @@ class AssistantHarness(
                             put("nextProgram", resolved.nextProgram?.title ?: "")
                         }
                     }
+                    val favSummary = if (useLocalLlm) {
+                        items.take(3).joinToString("; ") { obj ->
+                            val nm = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val prog = obj["currentProgram"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (prog.isNotBlank()) "$nm: $prog" else nm
+                        }.take(155)
+                    } else null
                     buildJsonObject {
                         put("ok", true)
                         put("count", items.size)
                         put("favorites", JsonArray(items))
-                    }.toString() to null
+                    }.toString() to favSummary
                 }
             }
 
@@ -1380,7 +1417,12 @@ class AssistantHarness(
                             put("error", "No active or matching sports game found.")
                         }.toString() to null
                     } else {
-                        gameStatsSummaryToJsonObject(summary, compact = useLocalLlm).toString() to null
+                        val statsSummary = if (useLocalLlm) {
+                            val base = "${summary.awayAbbrev.ifBlank { summary.awayTeam }} ${summary.awayScore}, ${summary.homeAbbrev.ifBlank { summary.homeTeam }} ${summary.homeScore} (${summary.statusDetail})"
+                            val lead = summary.leaders.firstOrNull()?.let { " · ${it.playerName} ${it.displayValue}" }.orEmpty()
+                            (base + lead).take(155)
+                        } else null
+                        gameStatsSummaryToJsonObject(summary, compact = useLocalLlm).toString() to statsSummary
                     }
                 }
             }

@@ -4,10 +4,12 @@ import android.content.Context
 import android.util.Log
 import com.xtreamtv.launcher.data.captions.CaptionEnginePool
 import com.xtreamtv.launcher.data.network.AppHttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,10 +81,18 @@ enum class LocalLlmPreset(
     )
 }
 
+enum class InferencePriority {
+    INTERACTIVE,
+    MANUAL_AI,
+    BACKGROUND_RECAP,
+    BACKGROUND_XRAY
+}
+
 data class LocalLlmTestResult(
     val reply: String,
     val toolCalls: List<String>,
-    val durationMs: Long
+    val durationMs: Long,
+    val telemetry: String = ""
 )
 
 class LocalLlmManager private constructor(
@@ -119,9 +129,15 @@ class LocalLlmManager private constructor(
     @Volatile
     private var lastInferenceMs: Long = 0L
     @Volatile
+    private var lastTelemetry: String = ""
+    @Volatile
     private var inferenceInFlight: Boolean = false
     @Volatile
     private var keepWarmInForeground: Boolean = true
+    @Volatile
+    private var activeBackgroundJob: Job? = null
+    @Volatile
+    private var pendingSevereMemoryRelease: Boolean = false
     @Volatile
     private var onServerStartedCallback: (() -> Unit)? = null
 
@@ -130,6 +146,8 @@ class LocalLlmManager private constructor(
     private val stderrTail = ArrayDeque<String>()
 
     fun lastInferenceDurationMs(): Long = lastInferenceMs
+
+    fun lastTelemetrySummary(): String = lastTelemetry
 
     fun isInferenceInFlight(): Boolean = inferenceInFlight
 
@@ -505,15 +523,36 @@ class LocalLlmManager private constructor(
         messages: JsonArray,
         tools: JsonArray,
         maxTokens: Int = 256,
-        readTimeoutSec: Long? = null
+        readTimeoutSec: Long? = null,
+        priority: InferencePriority = InferencePriority.INTERACTIVE
     ): Result<ChatCompletionChoice> {
+        val isBackground = priority == InferencePriority.BACKGROUND_RECAP || priority == InferencePriority.BACKGROUND_XRAY
+        if (isBackground && (serverMutex.isLocked || inferenceInFlight)) {
+            return Result.failure(CancellationException("Skipped $priority: llama-server busy"))
+        }
+        if (!isBackground) {
+            activeBackgroundJob?.cancel(CancellationException("Preempted by $priority"))
+        }
         idleReleaseJob?.cancel()
+        val queueStartMs = System.currentTimeMillis()
+        val callerJob = currentCoroutineContext()[Job]
         return serverMutex.withLock {
+            val queueWaitMs = (System.currentTimeMillis() - queueStartMs).coerceAtLeast(0L)
             idleReleaseJob?.cancel()
             inferenceInFlight = true
+            if (isBackground) {
+                activeBackgroundJob = callerJob
+            }
             try {
-                val baseUrl = runCatching { ensureServerRunningLocked() }
-                    .getOrElse { return@withLock Result.failure(it) }
+                val bootStartMs = System.currentTimeMillis()
+                val baseUrl = try {
+                    ensureServerRunningLocked()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    return@withLock Result.failure(t)
+                }
+                val bootMs = (System.currentTimeMillis() - bootStartMs).coerceAtLeast(0L)
                 val t0 = System.currentTimeMillis()
                 var result = client.chatCompletion(
                     baseUrl = baseUrl,
@@ -543,48 +582,86 @@ class LocalLlmManager private constructor(
                 }
                 val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 lastInferenceMs = elapsed
-                Log.i(
-                    TAG,
-                    String.format(
-                        Locale.US,
-                        "Local LLM round completed in %dms (ok=%s, toolCalls=%d)",
-                        elapsed,
-                        result.isSuccess,
-                        result.getOrNull()?.toolCalls?.size ?: 0
-                    )
+                val choice = result.getOrNull()
+                val tm = choice?.timings
+                val summary = String.format(
+                    Locale.US,
+                    "priority=%s queue=%dms boot=%dms ok=%s p=%d cached=%d pMs=%.0f gen=%d genMs=%.0f elapsed=%dms toolCalls=%d",
+                    priority.name,
+                    queueWaitMs,
+                    bootMs,
+                    result.isSuccess,
+                    tm?.promptTokens ?: 0,
+                    tm?.cachedPromptTokens ?: 0,
+                    tm?.promptEvalMs ?: 0.0,
+                    tm?.generatedTokens ?: 0,
+                    tm?.generationMs ?: 0.0,
+                    elapsed,
+                    choice?.toolCalls?.size ?: 0
                 )
+                lastTelemetry = summary
+                Log.i(TAG, "Local LLM $summary")
                 result
+            } catch (ce: CancellationException) {
+                throw ce
             } finally {
+                if (activeBackgroundJob === callerJob) {
+                    activeBackgroundJob = null
+                }
                 inferenceInFlight = false
-                scheduleIdleRelease()
+                if (pendingSevereMemoryRelease) {
+                    pendingSevereMemoryRelease = false
+                    Log.i(TAG, "Executing deferred severe memory-pressure llama-server release")
+                    withContext(Dispatchers.IO) {
+                        destroyProcessLocked()
+                    }
+                    publishStoppedState()
+                } else {
+                    scheduleIdleRelease()
+                }
             }
+        }
+    }
+
+    fun requestDeferredMemoryRelease() {
+        if (!inferenceInFlight && !serverMutex.isLocked) {
+            stopServer()
+        } else {
+            pendingSevereMemoryRelease = true
+        }
+    }
+
+    private fun publishStoppedState() {
+        val file = locateGgufFile()
+        if (file != null && _state.value !is LocalLlmState.Downloading) {
+            val mm = locateMmprojFile()
+            _state.value = LocalLlmState.Ready(
+                totalBytes = file.length(),
+                fileName = file.name,
+                serverRunning = false,
+                hasMmproj = mm != null,
+                mmprojFileName = mm?.name.orEmpty()
+            )
         }
     }
 
     suspend fun stopServerAwait() {
         idleReleaseJob?.cancel()
         idleReleaseJob = null
+        activeBackgroundJob?.cancel(CancellationException("Server stop requested"))
         serverMutex.withLock {
             withContext(Dispatchers.IO) {
                 destroyProcessLocked()
             }
-            val file = locateGgufFile()
-            if (file != null && _state.value !is LocalLlmState.Downloading) {
-                val mm = locateMmprojFile()
-                _state.value = LocalLlmState.Ready(
-                    totalBytes = file.length(),
-                    fileName = file.name,
-                    serverRunning = false,
-                    hasMmproj = mm != null,
-                    mmprojFileName = mm?.name.orEmpty()
-                )
-            }
+            pendingSevereMemoryRelease = false
+            publishStoppedState()
         }
     }
 
     fun stopServer() {
         idleReleaseJob?.cancel()
         idleReleaseJob = null
+        activeBackgroundJob?.cancel(CancellationException("Server stop requested"))
         runtimeScope.launch {
             stopServerAwait()
         }
@@ -633,6 +710,7 @@ class LocalLlmManager private constructor(
             val exited = runCatching { proc.waitFor(2, TimeUnit.SECONDS) }.getOrDefault(false)
             if (!exited) {
                 runCatching { proc.destroyForcibly() }
+                runCatching { proc.waitFor(2, TimeUnit.SECONDS) }
             }
             Log.i(TAG, "llama-server stopped")
         }
@@ -734,10 +812,10 @@ class LocalLlmManager private constructor(
         private const val STARTUP_TIMEOUT_MS = 60_000L
         private const val IDLE_RELEASE_MS = 90_000L
         internal const val CONTEXT_SIZE = 6144
-        private const val INFERENCE_THREADS = 4
-        private const val BATCH_THREADS = 4
-        private const val BATCH_SIZE = 512
-        private const val UBATCH_SIZE = 256
+        private const val INFERENCE_THREADS = 3
+        private const val BATCH_THREADS = 3
+        private const val BATCH_SIZE = 128
+        private const val UBATCH_SIZE = 64
         private const val MAX_STDERR_LINES = 40
 
         fun deriveGgufFileName(url: String): String {
