@@ -8,6 +8,8 @@ import com.xtreamtv.launcher.data.assistant.LocalLlmTestResult
 import com.xtreamtv.launcher.data.assistant.LocalTtsState
 import com.xtreamtv.launcher.data.assistant.ShowReminder
 import com.xtreamtv.launcher.data.assistant.VoiceFeedbackEntry
+import com.xtreamtv.launcher.data.audio.RemoteAudioFraming
+import com.xtreamtv.launcher.data.audio.RemoteAudioStreamHub
 import com.xtreamtv.launcher.data.cast.CachedCastMedia
 import com.xtreamtv.launcher.data.cast.CastMediaCache
 import com.xtreamtv.launcher.data.cast.DlnaSoapHandler
@@ -64,7 +66,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -400,12 +404,16 @@ class LocalWebSettingsServer(
     private val onSetSpeedDial: (streamIds: List<String>) -> List<WebChannelSummary> = { emptyList() },
     private val onTuneChannelNumber: (number: String) -> Pair<Boolean, String> = {
         false to "Channel tuning unavailable"
+    },
+    private val onRemoteAudioControl: (action: String) -> Pair<Boolean, String> = {
+        false to "Remote audio unavailable"
     }
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
     private var acceptJob: Job? = null
     private var serverSocket: ServerSocket? = null
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
 
     @Volatile
     var port: Int = -1
@@ -422,6 +430,7 @@ class LocalWebSettingsServer(
 
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val concurrencyGate = Semaphore(4)
+        val audioStreamGate = Semaphore(2)
         val pendingGate = Semaphore(12)
         scope = serverScope
         acceptJob = serverScope.launch {
@@ -438,10 +447,9 @@ class LocalWebSettingsServer(
                     continue
                 }
                 launch {
+                    activeSockets.add(client)
                     try {
-                        concurrencyGate.withPermit {
-                            handleClient(client)
-                        }
+                        handleClient(client, concurrencyGate, audioStreamGate)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: IOException) {
@@ -449,6 +457,7 @@ class LocalWebSettingsServer(
                     } catch (_: Exception) {
                         // Keep the server process alive on malformed/aborted connections
                     } finally {
+                        activeSockets.remove(client)
                         runCatching { client.close() }
                         pendingGate.release()
                     }
@@ -462,6 +471,8 @@ class LocalWebSettingsServer(
         port = -1
         runCatching { serverSocket?.close() }
         serverSocket = null
+        activeSockets.forEach { runCatching { it.close() } }
+        activeSockets.clear()
         acceptJob?.cancel()
         acceptJob = null
         scope?.cancel()
@@ -513,7 +524,14 @@ class LocalWebSettingsServer(
         return null
     }
 
-    private suspend fun handleClient(socket: Socket) {
+    private suspend fun handleClient(
+        socket: Socket,
+        concurrencyGate: Semaphore,
+        audioStreamGate: Semaphore
+    ) {
+        concurrencyGate.acquire()
+        var holdingConcurrency = true
+        try {
         socket.use { client ->
             runCatching { client.soTimeout = 10_000 }
             val input = BufferedInputStream(client.getInputStream())
@@ -540,6 +558,62 @@ class LocalWebSettingsServer(
                 return
             }
 
+            if (path.startsWith("/api/") && routeMethod != "OPTIONS" && !originHeader.isNullOrBlank() && allowedOrigin == null) {
+                writeError(output, 403, "Forbidden", "Cross-origin API request rejected")
+                return
+            }
+
+            // Long-lived raw ADTS AAC stream (Chrome / Firefox / Android fallback).
+            // Release concurrencyGate immediately so Remote UI polling is never starved!
+            if (routeMethod == "GET" && path == "/api/audio/live.aac") {
+                if (isHead) {
+                    writeResponse(
+                        output = output,
+                        code = 200,
+                        reason = "OK",
+                        contentType = "audio/aac",
+                        body = ByteArray(0),
+                        headOnly = true,
+                        extraHeaders = mapOf("Cache-Control" to "no-store, no-cache"),
+                        allowOrigin = allowedOrigin
+                    )
+                    return
+                }
+                if (!audioStreamGate.tryAcquire()) {
+                    writeError(output, 503, "Service Unavailable", "Maximum audio stream listeners reached")
+                    return
+                }
+                holdingConcurrency = false
+                concurrencyGate.release()
+                val queue = RemoteAudioStreamHub.subscribeRawAdts()
+                try {
+                    runCatching { client.soTimeout = 0 }
+                    val hdr = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: audio/aac\r\n")
+                        append("Cache-Control: no-store, no-cache\r\n")
+                        append("Connection: close\r\n")
+                        if (allowedOrigin != null) {
+                            append("Access-Control-Allow-Origin: ").append(allowedOrigin).append("\r\n")
+                        }
+                        append("\r\n")
+                    }
+                    output.write(hdr.toByteArray(StandardCharsets.US_ASCII))
+                    output.flush()
+                    while (RemoteAudioStreamHub.isActive && RemoteAudioStreamHub.isRawSubscribed(queue)) {
+                        val packet = queue.poll(500L, TimeUnit.MILLISECONDS) ?: continue
+                        output.write(packet)
+                        output.flush()
+                    }
+                } catch (_: Exception) {
+                    // Client disconnected
+                } finally {
+                    RemoteAudioStreamHub.unsubscribeRawAdts(queue)
+                    audioStreamGate.release()
+                }
+                return
+            }
+
             // Streaming upload endpoint for phone videos (zero full-file RAM buffering)
             if (head.method == "POST" && path == "/api/cast/upload") {
                 val contentLength = head.headers["content-length"]?.toLongOrNull() ?: 0L
@@ -553,6 +627,10 @@ class LocalWebSettingsServer(
                     return
                 }
                 runCatching { client.soTimeout = 60_000 }
+                if (head.headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                    output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+                    output.flush()
+                }
                 val rawName = head.headers["x-cast-filename"]
                     ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
                     ?.ifBlank { "Cast Video.mp4" }
@@ -583,6 +661,15 @@ class LocalWebSettingsServer(
             }
 
             val request = readHttpBody(head, input, output) ?: return
+
+            if (path.startsWith("/api/") &&
+                (head.method == "POST" || head.method == "PATCH") &&
+                request.body.isNotBlank() &&
+                head.headers["content-type"]?.contains("application/json", ignoreCase = true) != true
+            ) {
+                writeError(output, 415, "Unsupported Media Type", "Expected Content-Type: application/json")
+                return
+            }
 
             try {
                 when {
@@ -871,7 +958,7 @@ class LocalWebSettingsServer(
                     }
 
                     routeMethod == "GET" && path == "/api/remote/status" -> {
-                        val np = nowPlayingProvider?.invoke() ?: snapshotProvider().nowPlaying
+                        val np = currentNowPlaying()
                         val body = buildJsonObject {
                             put("nowPlaying", nowPlayingToJson(np))
                         }.toString()
@@ -900,7 +987,7 @@ class LocalWebSettingsServer(
                         val body = buildJsonObject {
                             put("ok", true)
                             put("action", action.apiName)
-                            put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                            put("nowPlaying", nowPlayingToJson(currentNowPlaying()))
                         }.toString()
                         writeJson(output, 200, "OK", body)
                     }
@@ -919,7 +1006,7 @@ class LocalWebSettingsServer(
                         } else if (onSeekPlayback(posMs, deltaMs, label)) {
                             val body = buildJsonObject {
                                 put("ok", true)
-                                put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                                put("nowPlaying", nowPlayingToJson(currentNowPlaying()))
                             }.toString()
                             writeJson(output, 200, "OK", body)
                         } else {
@@ -929,7 +1016,7 @@ class LocalWebSettingsServer(
 
                     routeMethod == "GET" && path == "/api/channels" -> {
                         val params = parseQueryParams(request.path)
-                        val query = params["q"].orEmpty().trim().lowercase()
+                        val query = params["q"].orEmpty().trim()
                         val categoryFilter = params["category"].orEmpty().trim()
                         val favOnly = params["favorites"] == "1" || params["favorites"].equals("true", ignoreCase = true)
                         val catchUpOnly = params["catchup"] == "1" || params["catchup"].equals("true", ignoreCase = true)
@@ -939,9 +1026,9 @@ class LocalWebSettingsServer(
                             val matchesFav = !favOnly || ch.isFavorite
                             val matchesCu = !catchUpOnly || ch.hasCatchUp
                             val matchesQ = query.isBlank() ||
-                                ch.name.lowercase().contains(query) ||
-                                ch.number.lowercase().contains(query) ||
-                                ch.currentProgramTitle.lowercase().contains(query)
+                                ch.name.contains(query, ignoreCase = true) ||
+                                ch.number.contains(query, ignoreCase = true) ||
+                                ch.currentProgramTitle.contains(query, ignoreCase = true)
                             matchesCat && matchesFav && matchesCu && matchesQ
                         }
                         val body = buildJsonObject {
@@ -1022,7 +1109,7 @@ class LocalWebSettingsServer(
                             put("ok", true)
                             put("streamId", streamId)
                             put("action", action)
-                            put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                            put("nowPlaying", nowPlayingToJson(currentNowPlaying()))
                         }.toString()
                         writeJson(output, 200, "OK", body)
                     }
@@ -1949,7 +2036,7 @@ class LocalWebSettingsServer(
                             return
                         }
                         val action = parsedObj.stringOrNull("action").orEmpty().trim().lowercase()
-                        if (action !in setOf("kill_background", "apply_swappiness", "resize_zram", "aot_compile", "animation_scale", "kernel_vm_tune", "turbo_optimize", "reboot")) {
+                        if (action !in setOf("kill_background", "restart_audio", "apply_swappiness", "resize_zram", "aot_compile", "animation_scale", "kernel_vm_tune", "turbo_optimize", "reboot")) {
                             writeError(output, 400, "Bad Request", "Invalid maintenance action '$action'")
                             return
                         }
@@ -2756,7 +2843,7 @@ class LocalWebSettingsServer(
                             put("dlnaEnabled", st.dlnaEnabled)
                             put("dlnaRunning", st.dlnaRunning)
                             put("deviceName", st.deviceName)
-                            put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                            put("nowPlaying", nowPlayingToJson(currentNowPlaying()))
                         }.toString()
                         writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
                     }
@@ -2838,7 +2925,7 @@ class LocalWebSettingsServer(
                             buildJsonObject {
                                 put("ok", ok)
                                 put("message", msg)
-                                put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
+                                put("nowPlaying", nowPlayingToJson(currentNowPlaying()))
                             }.toString(),
                             allowOrigin = allowedOrigin
                         )
@@ -2871,188 +2958,16 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
                     }
 
-                    routeMethod == "GET" && path == "/api/remote/bounce" -> {
-                        val st = onBounceStatus()
-                        val body = buildJsonObject {
-                            put("ok", true)
-                            put("channelAId", st.channelAId)
-                            put("channelAName", st.channelAName)
-                            put("channelBId", st.channelBId)
-                            put("channelBName", st.channelBName)
-                            put("autoFlipEnabled", st.autoFlipEnabled)
-                            put("activeChannelId", st.activeChannelId)
-                            put("inCommercial", st.inCommercial)
-                        }.toString()
-                        writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
-                    }
-
-                    request.method == "POST" && path == "/api/remote/bounce" -> {
-                        val obj = try {
-                            json.parseToJsonElement(request.body).jsonObject
-                        } catch (_: Exception) {
-                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
-                            return
-                        }
-                        val action = obj.stringOrNull("action").orEmpty().trim().lowercase()
-                        val chA = obj.stringOrNull("channelAId")
-                        val chB = obj.stringOrNull("channelBId")
-                        val slot = obj.stringOrNull("slot")
-                        val autoFlip = (obj["autoFlip"] as? JsonPrimitive)?.content?.let {
-                            when {
-                                it.equals("true", ignoreCase = true) -> true
-                                it.equals("false", ignoreCase = true) -> false
-                                else -> null
-                            }
-                        }
-                        val (ok, msg) = onBounceAction(action, chA, chB, slot, autoFlip)
-                        val st = onBounceStatus()
-                        writeJson(
-                            output,
-                            if (ok) 200 else 400,
-                            if (ok) "OK" else "Bad Request",
-                            buildJsonObject {
-                                put("ok", ok)
-                                put("message", msg)
-                                put("channelAId", st.channelAId)
-                                put("channelAName", st.channelAName)
-                                put("channelBId", st.channelBId)
-                                put("channelBName", st.channelBName)
-                                put("autoFlipEnabled", st.autoFlipEnabled)
-                                put("activeChannelId", st.activeChannelId)
-                                put("inCommercial", st.inCommercial)
-                            }.toString(),
-                            allowOrigin = allowedOrigin
-                        )
-                    }
-
-                    routeMethod == "GET" && path == "/api/channels/speed-dial" -> {
-                        val list = onGetSpeedDial()
-                        val body = buildJsonObject {
-                            put("ok", true)
-                            put("channels", buildJsonArray {
-                                list.forEach { ch ->
-                                    add(buildJsonObject {
-                                        put("streamId", ch.streamId)
-                                        put("number", ch.number)
-                                        put("name", ch.name)
-                                        put("categoryId", ch.categoryId)
-                                        put("categoryName", ch.categoryName)
-                                        put("hasCatchUp", ch.hasCatchUp)
-                                        put("isFavorite", ch.isFavorite)
-                                        put("currentProgramTitle", ch.currentProgramTitle)
-                                        put("logoUrl", if (ch.hasLogo) "/api/channels/logo?streamId=${ch.streamId}" else "")
-                                    })
-                                }
-                            })
-                        }.toString()
-                        writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
-                    }
-
-                    request.method == "POST" && path == "/api/channels/speed-dial" -> {
-                        val obj = try {
-                            json.parseToJsonElement(request.body).jsonObject
-                        } catch (_: Exception) {
-                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
-                            return
-                        }
-                        val ids = (obj["streamIds"] as? JsonArray).orEmpty().mapNotNull {
-                            (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotEmpty() }
-                        }
-                        val updated = onSetSpeedDial(ids)
-                        val body = buildJsonObject {
-                            put("ok", true)
-                            put("channels", buildJsonArray {
-                                updated.forEach { ch ->
-                                    add(buildJsonObject {
-                                        put("streamId", ch.streamId)
-                                        put("number", ch.number)
-                                        put("name", ch.name)
-                                        put("currentProgramTitle", ch.currentProgramTitle)
-                                        put("isFavorite", ch.isFavorite)
-                                        put("logoUrl", if (ch.hasLogo) "/api/channels/logo?streamId=${ch.streamId}" else "")
-                                    })
-                                }
-                            })
-                        }.toString()
-                        writeJson(output, 200, "OK", body, allowOrigin = allowedOrigin)
-                    }
-
-                    request.method == "POST" && path == "/api/channels/tune-number" -> {
-                        val obj = try {
-                            json.parseToJsonElement(request.body).jsonObject
-                        } catch (_: Exception) {
-                            writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
-                            return
-                        }
-                        val num = obj.stringOrNull("number").orEmpty().trim()
-                        if (num.isBlank()) {
-                            writeError(output, 400, "Bad Request", "Missing channel number")
-                            return
-                        }
-                        val (ok, msg) = onTuneChannelNumber(num)
-                        writeJson(
-                            output,
-                            if (ok) 200 else 404,
-                            if (ok) "OK" else "Not Found",
-                            buildJsonObject {
-                                put("ok", ok)
-                                put("message", msg)
-                                put("nowPlaying", nowPlayingToJson(snapshotProvider().nowPlaying))
-                            }.toString(),
-                            allowOrigin = allowedOrigin
-                        )
-                    }
-
-                    routeMethod == "GET" && path == "/dlna/description.xml" -> {
-                        val h = dlnaHandlerProvider()
-                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
-                        else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.deviceDescriptionXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
-                    }
-
-                    routeMethod == "GET" && path == "/dlna/avtransport.xml" -> {
-                        val h = dlnaHandlerProvider()
-                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
-                        else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.avTransportScpdXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
-                    }
-
-                    routeMethod == "GET" && path == "/dlna/rendering.xml" -> {
-                        val h = dlnaHandlerProvider()
-                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
-                        else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.renderingControlScpdXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
-                    }
-
-                    routeMethod == "GET" && path == "/dlna/connection.xml" -> {
-                        val h = dlnaHandlerProvider()
-                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
-                        else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.connectionManagerScpdXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
-                    }
-
-                    request.method == "POST" && path == "/dlna/avtransport/control" -> {
-                        val h = dlnaHandlerProvider()
-                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
-                        else {
-                            val (code, xml) = h.handleAvTransportAction(request.headers["soapaction"].orEmpty(), request.body)
-                            writeResponse(output, code, if (code == 200) "OK" else "Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(StandardCharsets.UTF_8))
-                        }
-                    }
-
-                    request.method == "POST" && path == "/dlna/rendering/control" -> {
-                        val h = dlnaHandlerProvider()
-                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
-                        else {
-                            val (code, xml) = h.handleRenderingControlAction(request.headers["soapaction"].orEmpty(), request.body)
-                            writeResponse(output, code, if (code == 200) "OK" else "Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(StandardCharsets.UTF_8))
-                        }
-                    }
-
-                    request.method == "POST" && path == "/dlna/connection/control" -> {
-                        val h = dlnaHandlerProvider()
-                        if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
-                        else {
-                            val (code, xml) = h.handleConnectionManagerAction(request.headers["soapaction"].orEmpty(), request.body)
-                            writeResponse(output, code, if (code == 200) "OK" else "Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(StandardCharsets.UTF_8))
-                        }
-                    }
+                    tryHandleMediaAndDlnaRoute(
+                        routeMethod = routeMethod,
+                        request = request,
+                        path = path,
+                        isHead = isHead,
+                        output = output,
+                        allowedOrigin = allowedOrigin,
+                        configuredPin = configuredPin,
+                        providedPin = providedPin
+                    ) -> Unit
 
                     else -> {
                         writeError(output, 404, "Not Found", "Unknown endpoint: ${request.method} $path")
@@ -3065,6 +2980,309 @@ class LocalWebSettingsServer(
                     writeError(output, 500, "Internal Server Error", e.message ?: "Server error")
                 }
             }
+        }
+        } finally {
+            if (holdingConcurrency) {
+                concurrencyGate.release()
+            }
+        }
+    }
+
+    private suspend fun tryHandleMediaAndDlnaRoute(
+        routeMethod: String,
+        request: HttpRequest,
+        path: String,
+        isHead: Boolean,
+        output: OutputStream,
+        allowedOrigin: String?,
+        configuredPin: String,
+        providedPin: String
+    ): Boolean {
+        when {
+            routeMethod == "GET" && path == "/api/audio/status" -> {
+                val np = currentNowPlaying()
+                val body = buildJsonObject {
+                    put("ok", true)
+                    put("active", RemoteAudioStreamHub.isActive)
+                    put("listenerCount", RemoteAudioStreamHub.listenerCount())
+                    put("tvMuted", np.tvMutedForListen)
+                    put("isPlaying", np.isPlaying)
+                    put("title", np.title)
+                    put("subtitle", np.subtitle)
+                    put("codec", "aac-lc")
+                    put("sampleRate", RemoteAudioFraming.SAMPLE_RATE_HZ)
+                    put("bitrateKbps", RemoteAudioStreamHub.BITRATE_BPS / 1000)
+                    put("hlsUrl", "/api/audio/live.m3u8")
+                    put("streamUrl", "/api/audio/live.aac")
+                }.toString()
+                writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
+                return true
+            }
+
+            request.method == "POST" && path == "/api/audio/control" -> {
+                val obj = try {
+                    json.parseToJsonElement(request.body).jsonObject
+                } catch (_: Exception) {
+                    writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                    return true
+                }
+                val action = obj.stringOrNull("action").orEmpty().trim().lowercase()
+                val (ok, msg) = onRemoteAudioControl(action)
+                val np = currentNowPlaying()
+                writeJson(
+                    output,
+                    if (ok) 200 else 400,
+                    if (ok) "OK" else "Bad Request",
+                    buildJsonObject {
+                        put("ok", ok)
+                        put("message", msg)
+                        put("active", RemoteAudioStreamHub.isActive)
+                        put("tvMuted", np.tvMutedForListen)
+                        put("nowPlaying", nowPlayingToJson(np))
+                    }.toString(),
+                    allowOrigin = allowedOrigin
+                )
+                return true
+            }
+
+            routeMethod == "GET" && path == "/api/audio/live.m3u8" -> {
+                val querySuffix = if (configuredPin.isNotEmpty() && providedPin.isNotEmpty()) {
+                    "?pin=${URLEncoder.encode(providedPin, "UTF-8")}"
+                } else ""
+                val playlist = RemoteAudioStreamHub.awaitPlaylist(querySuffix = querySuffix, waitUpToMs = 3_500L)
+                if (playlist == null) {
+                    writeError(output, 503, "Service Unavailable", "Audio stream starting, try again")
+                    return true
+                }
+                writeResponse(
+                    output = output,
+                    code = 200,
+                    reason = "OK",
+                    contentType = "application/vnd.apple.mpegurl; charset=utf-8",
+                    body = playlist.toByteArray(StandardCharsets.UTF_8),
+                    headOnly = isHead,
+                    extraHeaders = mapOf("Cache-Control" to "no-store, no-cache, must-revalidate"),
+                    allowOrigin = allowedOrigin
+                )
+                return true
+            }
+
+            routeMethod == "GET" && path.startsWith("/api/audio/seg/") && path.endsWith(".aac") -> {
+                val seq = path.removePrefix("/api/audio/seg/").removeSuffix(".aac").toLongOrNull()
+                val bytes = seq?.let { RemoteAudioStreamHub.getSegment(it) }
+                if (bytes == null) {
+                    writeError(output, 404, "Not Found", "Audio segment not found")
+                    return true
+                }
+                writeResponse(
+                    output = output,
+                    code = 200,
+                    reason = "OK",
+                    contentType = "audio/aac",
+                    body = bytes,
+                    headOnly = isHead,
+                    extraHeaders = mapOf("Cache-Control" to "public, max-age=15"),
+                    allowOrigin = allowedOrigin
+                )
+                return true
+            }
+
+            routeMethod == "GET" && path == "/api/remote/bounce" -> {
+                val st = onBounceStatus()
+                val body = buildJsonObject {
+                    put("ok", true)
+                    put("channelAId", st.channelAId)
+                    put("channelAName", st.channelAName)
+                    put("channelBId", st.channelBId)
+                    put("channelBName", st.channelBName)
+                    put("autoFlipEnabled", st.autoFlipEnabled)
+                    put("activeChannelId", st.activeChannelId)
+                    put("inCommercial", st.inCommercial)
+                }.toString()
+                writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
+                return true
+            }
+
+            request.method == "POST" && path == "/api/remote/bounce" -> {
+                val obj = try {
+                    json.parseToJsonElement(request.body).jsonObject
+                } catch (_: Exception) {
+                    writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                    return true
+                }
+                val action = obj.stringOrNull("action").orEmpty().trim().lowercase()
+                val chA = obj.stringOrNull("channelAId")
+                val chB = obj.stringOrNull("channelBId")
+                val slot = obj.stringOrNull("slot")
+                val autoFlip = (obj["autoFlip"] as? JsonPrimitive)?.content?.let {
+                    when {
+                        it.equals("true", ignoreCase = true) -> true
+                        it.equals("false", ignoreCase = true) -> false
+                        else -> null
+                    }
+                }
+                val (ok, msg) = onBounceAction(action, chA, chB, slot, autoFlip)
+                val st = onBounceStatus()
+                writeJson(
+                    output,
+                    if (ok) 200 else 400,
+                    if (ok) "OK" else "Bad Request",
+                    buildJsonObject {
+                        put("ok", ok)
+                        put("message", msg)
+                        put("channelAId", st.channelAId)
+                        put("channelAName", st.channelAName)
+                        put("channelBId", st.channelBId)
+                        put("channelBName", st.channelBName)
+                        put("autoFlipEnabled", st.autoFlipEnabled)
+                        put("activeChannelId", st.activeChannelId)
+                        put("inCommercial", st.inCommercial)
+                    }.toString(),
+                    allowOrigin = allowedOrigin
+                )
+                return true
+            }
+
+            routeMethod == "GET" && path == "/api/channels/speed-dial" -> {
+                val list = onGetSpeedDial()
+                val body = buildJsonObject {
+                    put("ok", true)
+                    put("channels", buildJsonArray {
+                        list.forEach { ch ->
+                            add(buildJsonObject {
+                                put("streamId", ch.streamId)
+                                put("number", ch.number)
+                                put("name", ch.name)
+                                put("categoryId", ch.categoryId)
+                                put("categoryName", ch.categoryName)
+                                put("hasCatchUp", ch.hasCatchUp)
+                                put("isFavorite", ch.isFavorite)
+                                put("currentProgramTitle", ch.currentProgramTitle)
+                                put("logoUrl", if (ch.hasLogo) "/api/channels/logo?streamId=${ch.streamId}" else "")
+                            })
+                        }
+                    })
+                }.toString()
+                writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
+                return true
+            }
+
+            request.method == "POST" && path == "/api/channels/speed-dial" -> {
+                val obj = try {
+                    json.parseToJsonElement(request.body).jsonObject
+                } catch (_: Exception) {
+                    writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                    return true
+                }
+                val ids = (obj["streamIds"] as? JsonArray).orEmpty().mapNotNull {
+                    (it as? JsonPrimitive)?.content?.trim()?.takeIf { s -> s.isNotEmpty() }
+                }
+                val updated = onSetSpeedDial(ids)
+                val body = buildJsonObject {
+                    put("ok", true)
+                    put("channels", buildJsonArray {
+                        updated.forEach { ch ->
+                            add(buildJsonObject {
+                                put("streamId", ch.streamId)
+                                put("number", ch.number)
+                                put("name", ch.name)
+                                put("currentProgramTitle", ch.currentProgramTitle)
+                                put("isFavorite", ch.isFavorite)
+                                put("logoUrl", if (ch.hasLogo) "/api/channels/logo?streamId=${ch.streamId}" else "")
+                            })
+                        }
+                    })
+                }.toString()
+                writeJson(output, 200, "OK", body, allowOrigin = allowedOrigin)
+                return true
+            }
+
+            request.method == "POST" && path == "/api/channels/tune-number" -> {
+                val obj = try {
+                    json.parseToJsonElement(request.body).jsonObject
+                } catch (_: Exception) {
+                    writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                    return true
+                }
+                val num = obj.stringOrNull("number").orEmpty().trim()
+                if (num.isBlank()) {
+                    writeError(output, 400, "Bad Request", "Missing channel number")
+                    return true
+                }
+                val (ok, msg) = onTuneChannelNumber(num)
+                writeJson(
+                    output,
+                    if (ok) 200 else 404,
+                    if (ok) "OK" else "Not Found",
+                    buildJsonObject {
+                        put("ok", ok)
+                        put("message", msg)
+                        put("nowPlaying", nowPlayingToJson(currentNowPlaying()))
+                    }.toString(),
+                    allowOrigin = allowedOrigin
+                )
+                return true
+            }
+
+            routeMethod == "GET" && path == "/dlna/description.xml" -> {
+                val h = dlnaHandlerProvider()
+                if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.deviceDescriptionXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
+                return true
+            }
+
+            routeMethod == "GET" && path == "/dlna/avtransport.xml" -> {
+                val h = dlnaHandlerProvider()
+                if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.avTransportScpdXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
+                return true
+            }
+
+            routeMethod == "GET" && path == "/dlna/rendering.xml" -> {
+                val h = dlnaHandlerProvider()
+                if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.renderingControlScpdXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
+                return true
+            }
+
+            routeMethod == "GET" && path == "/dlna/connection.xml" -> {
+                val h = dlnaHandlerProvider()
+                if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                else writeResponse(output, 200, "OK", "text/xml; charset=\"utf-8\"", h.connectionManagerScpdXml().toByteArray(StandardCharsets.UTF_8), headOnly = isHead)
+                return true
+            }
+
+            request.method == "POST" && path == "/dlna/avtransport/control" -> {
+                val h = dlnaHandlerProvider()
+                if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                else {
+                    val (code, xml) = h.handleAvTransportAction(request.headers["soapaction"].orEmpty(), request.body)
+                    writeResponse(output, code, if (code == 200) "OK" else "Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(StandardCharsets.UTF_8))
+                }
+                return true
+            }
+
+            request.method == "POST" && path == "/dlna/rendering/control" -> {
+                val h = dlnaHandlerProvider()
+                if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                else {
+                    val (code, xml) = h.handleRenderingControlAction(request.headers["soapaction"].orEmpty(), request.body)
+                    writeResponse(output, code, if (code == 200) "OK" else "Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(StandardCharsets.UTF_8))
+                }
+                return true
+            }
+
+            request.method == "POST" && path == "/dlna/connection/control" -> {
+                val h = dlnaHandlerProvider()
+                if (h == null) writeError(output, 404, "Not Found", "DLNA disabled")
+                else {
+                    val (code, xml) = h.handleConnectionManagerAction(request.headers["soapaction"].orEmpty(), request.body)
+                    writeResponse(output, code, if (code == 200) "OK" else "Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(StandardCharsets.UTF_8))
+                }
+                return true
+            }
+
+            else -> return false
         }
     }
 
@@ -3173,6 +3391,9 @@ class LocalWebSettingsServer(
         return out
     }
 
+    private fun currentNowPlaying(): RemoteNowPlaying =
+        nowPlayingProvider?.invoke() ?: snapshotProvider().nowPlaying
+
     private fun nowPlayingToJson(np: RemoteNowPlaying): JsonObject = buildJsonObject {
         put("screen", np.screen)
         put("title", np.title)
@@ -3193,6 +3414,8 @@ class LocalWebSettingsServer(
         put("seekable", np.seekable)
         put("isPaused", np.isPaused)
         put("programRemainingMinutes", np.programRemainingMinutes)
+        put("tvMutedForListen", np.tvMutedForListen)
+        put("remoteAudioActive", np.remoteAudioActive)
     }
 
     private fun servicesToJsonArray(list: List<TailscaleServicePeer>) = buildJsonArray {
@@ -3466,6 +3689,10 @@ class LocalWebSettingsServer(
             }
             if (matched == 4) break
         }
+        if (matched != 4) {
+            runCatching { writeError(output, 431, "Request Header Fields Too Large", "Header exceeds limit") }
+            return null
+        }
         val headerText = headerBytes.toString(StandardCharsets.ISO_8859_1.name())
         val lines = headerText.split("\r\n").filter { it.isNotEmpty() }
         if (lines.isEmpty()) return null
@@ -3485,19 +3712,19 @@ class LocalWebSettingsServer(
             }
         }
 
-        if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
-            output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
-            output.flush()
-        }
-
         return HttpRequestHead(method = method, path = path, headers = headers)
     }
 
     private fun readHttpBody(head: HttpRequestHead, input: BufferedInputStream, output: OutputStream): HttpRequest? {
-        val contentLength = head.headers["content-length"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
-        if (contentLength > MAX_BODY_BYTES) {
+        val rawLen = head.headers["content-length"]?.toLongOrNull() ?: 0L
+        if (rawLen < 0L || rawLen > MAX_BODY_BYTES.toLong()) {
             writeError(output, 413, "Payload Too Large", "Request body exceeds maximum size")
             return null
+        }
+        val contentLength = rawLen.toInt()
+        if (head.headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+            output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
+            output.flush()
         }
 
         val bodyBytes = ByteArray(contentLength)
@@ -3506,6 +3733,10 @@ class LocalWebSettingsServer(
             val read = input.read(bodyBytes, readTotal, contentLength - readTotal)
             if (read == -1) break
             readTotal += read
+        }
+        if (readTotal < contentLength) {
+            writeError(output, 400, "Bad Request", "Incomplete request body")
+            return null
         }
 
         return HttpRequest(
@@ -3544,8 +3775,18 @@ class LocalWebSettingsServer(
                     start = (total - suffix).coerceAtLeast(0L)
                     end = total - 1L
                 }
-                start = start.coerceIn(0L, total - 1L)
-                end = end.coerceIn(start, total - 1L)
+                if (start < 0L || start >= total || start > end) {
+                    val hdr416 = (
+                        "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                            "Content-Range: bytes */$total\r\n" +
+                            "Content-Length: 0\r\n" +
+                            "Connection: close\r\n\r\n"
+                        ).toByteArray(StandardCharsets.ISO_8859_1)
+                    output.write(hdr416)
+                    output.flush()
+                    return
+                }
+                end = end.coerceAtMost(total - 1L)
                 isPartial = true
             }
         }

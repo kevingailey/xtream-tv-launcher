@@ -9,6 +9,8 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +19,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
@@ -159,6 +162,8 @@ class AssistantAudioPlayer(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var focusRequest: AudioFocusRequest? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var watchdogRunnable: Runnable? = null
 
     fun playMp3(bytes: ByteArray, onComplete: () -> Unit = {}) {
         playAudio(bytes, extension = "mp3", onComplete = onComplete)
@@ -166,8 +171,14 @@ class AssistantAudioPlayer(private val context: Context) {
 
     fun playAudio(bytes: ByteArray, extension: String = "mp3", onComplete: () -> Unit = {}) {
         stop()
+        val finished = AtomicBoolean(false)
+        val finishOnce: () -> Unit = {
+            if (finished.compareAndSet(false, true)) {
+                onComplete()
+            }
+        }
         if (bytes.isEmpty()) {
-            onComplete()
+            finishOnce()
             return
         }
         runCatching {
@@ -189,24 +200,36 @@ class AssistantAudioPlayer(private val context: Context) {
                 setDataSource(outFile.absolutePath)
                 setOnCompletionListener {
                     stop()
-                    onComplete()
+                    finishOnce()
                 }
                 setOnErrorListener { _, _, _ ->
                     stop()
-                    onComplete()
+                    finishOnce()
                     true
                 }
                 prepare()
                 start()
             }
             mediaPlayer = mp
+            val timeoutMs = (runCatching { mp.duration }.getOrDefault(0).takeIf { it > 0 }?.toLong()?.plus(5_000L) ?: 20_000L)
+                .coerceIn(10_000L, 45_000L)
+            val watchdog = Runnable {
+                if (mediaPlayer === mp) {
+                    stop()
+                    finishOnce()
+                }
+            }
+            watchdogRunnable = watchdog
+            mainHandler.postDelayed(watchdog, timeoutMs)
         }.onFailure {
             stop()
-            onComplete()
+            finishOnce()
         }
     }
 
     fun stop() {
+        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        watchdogRunnable = null
         runCatching { mediaPlayer?.stop() }
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null

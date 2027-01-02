@@ -6,6 +6,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class CachedCastMedia(
     val token: String,
@@ -19,6 +20,7 @@ class CastMediaCache(cacheRootDir: File) {
 
     private val mediaDir = File(cacheRootDir, "cast_media")
     private val lock = Any()
+    private val clearGeneration = AtomicLong(0L)
 
     @Volatile
     private var activeMedia: CachedCastMedia? = null
@@ -28,7 +30,7 @@ class CastMediaCache(cacheRootDir: File) {
         contentLength: Long,
         rawFileName: String,
         rawMimeType: String
-    ): Result<CachedCastMedia> = synchronized(lock) {
+    ): Result<CachedCastMedia> {
         if (contentLength <= 0L) {
             return Result.failure(IllegalArgumentException("Upload is empty"))
         }
@@ -37,7 +39,7 @@ class CastMediaCache(cacheRootDir: File) {
                 IllegalArgumentException("File exceeds ${MAX_UPLOAD_BYTES / (1024L * 1024L)} MB limit")
             )
         }
-        clearLocked()
+        val gen = clearGeneration.get()
         if (!mediaDir.exists() && !mediaDir.mkdirs()) {
             return Result.failure(IOException("Could not create cast media cache directory"))
         }
@@ -51,6 +53,7 @@ class CastMediaCache(cacheRootDir: File) {
             ?: CastUrlRouter.guessMimeType(cleanName)
             ?: "video/mp4"
 
+        // Stream outside lock so Main-thread clear()/stopCasting() never ANRs during a large upload.
         return runCatching {
             var total = 0L
             val buf = ByteArray(BUFFER_BYTES)
@@ -65,16 +68,29 @@ class CastMediaCache(cacheRootDir: File) {
                 fos.flush()
             }
             if (total <= 0L) {
-                runCatching { targetFile.delete() }
                 throw IOException("Uploaded file contained no data")
             }
-            CachedCastMedia(
+            if (total < contentLength) {
+                throw IOException("Incomplete upload ($total / $contentLength bytes)")
+            }
+            val created = CachedCastMedia(
                 token = token,
                 file = targetFile,
                 fileName = cleanName,
                 mimeType = mime,
                 sizeBytes = total
-            ).also { activeMedia = it }
+            )
+            synchronized(lock) {
+                if (clearGeneration.get() != gen) {
+                    throw IOException("Upload cancelled")
+                }
+                val prev = activeMedia
+                activeMedia = created
+                if (prev != null && prev.file.canonicalPath != targetFile.canonicalPath) {
+                    runCatching { prev.file.delete() }
+                }
+            }
+            created
         }.onFailure {
             runCatching { targetFile.delete() }
         }
@@ -86,8 +102,11 @@ class CastMediaCache(cacheRootDir: File) {
         return if (cur.token == token && cur.file.isFile) cur else null
     }
 
-    fun clear() = synchronized(lock) {
-        clearLocked()
+    fun clear() {
+        clearGeneration.incrementAndGet()
+        synchronized(lock) {
+            clearLocked()
+        }
     }
 
     private fun clearLocked() {

@@ -77,7 +77,9 @@ data class RemoteNowPlaying(
     val durationMs: Long = 0L,
     val seekable: Boolean = false,
     val isPaused: Boolean = false,
-    val programRemainingMinutes: Int = -1
+    val programRemainingMinutes: Int = -1,
+    val tvMutedForListen: Boolean = false,
+    val remoteAudioActive: Boolean = false
 )
 
 data class WebChannelSummary(

@@ -146,7 +146,7 @@ object HighlightDetector {
                 return HighlightKind.TOPIC_SHIFT to shortSnippet(clean)
             }
         }
-        if (!nowInCommercial && !wasInCommercial && clean.split(' ').count { it.isNotBlank() } >= 5) {
+        if (!nowInCommercial && !wasInCommercial && countWords(clean) >= 5) {
             val pred = MultimodalBroadcastClassifier.classify(clean)
             if (pred != null && pred.pHighlight >= 0.85f) {
                 return HighlightKind.SPORTS_PLAY to shortSnippet(clean)
@@ -163,6 +163,21 @@ object HighlightDetector {
         val away = game.awayAbbrev.ifBlank { game.awayTeam.ifBlank { "AWY" } }
         val home = game.homeAbbrev.ifBlank { game.homeTeam.ifBlank { "HME" } }
         return "$away ${game.awayScore}–${game.homeScore} $home"
+    }
+
+    private fun countWords(s: String): Int {
+        var count = 0
+        var inWord = false
+        for (i in s.indices) {
+            val isWs = s[i].isWhitespace()
+            if (!isWs && !inWord) {
+                count++
+                inWord = true
+            } else if (isWs) {
+                inWord = false
+            }
+        }
+        return count
     }
 
     private fun shortSnippet(text: String): String {

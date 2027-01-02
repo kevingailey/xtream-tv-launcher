@@ -21,6 +21,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -151,6 +153,8 @@ class LocalLlmManager private constructor(
     private var activePort: Int = 0
     @Volatile
     private var activeModelPath: String = ""
+    @Volatile
+    private var activeWithMmproj: Boolean = false
     @Volatile
     private var lastInferenceMs: Long = 0L
     @Volatile
@@ -442,7 +446,7 @@ class LocalLlmManager private constructor(
         runCatching { ensureServerRunningLocked() }
     }
 
-    private suspend fun ensureServerRunningLocked(): String = withContext(Dispatchers.IO) {
+    private suspend fun ensureServerRunningLocked(requireVision: Boolean = false): String = withContext(Dispatchers.IO) {
         val bin = serverBinaryFile()
         if (!bin.exists()) {
             throw IllegalStateException("libllama_server.so missing from native library dir")
@@ -453,8 +457,17 @@ class LocalLlmManager private constructor(
         val modelFile = locateGgufFile()
             ?: throw IllegalStateException("No local GGUF model downloaded. Open Settings → Voice Assistant to download LFM2-350M.")
 
+        val mmprojFile = locateMmprojFile()
+        val attachMmproj = requireVision && mmprojFile != null
+
         val existing = serverProcess
-        if (existing != null && existing.isAlive && serverReady && activePort > 0 && activeModelPath == modelFile.absolutePath) {
+        if (existing != null &&
+            existing.isAlive &&
+            serverReady &&
+            activePort > 0 &&
+            activeModelPath == modelFile.absolutePath &&
+            (!attachMmproj || activeWithMmproj)
+        ) {
             scheduleIdleRelease()
             return@withContext "http://127.0.0.1:$activePort/v1"
         }
@@ -463,7 +476,6 @@ class LocalLlmManager private constructor(
         serverReady = false
 
         val port = findFreeLocalPort()
-        val mmprojFile = locateMmprojFile()
         runCatching { slotCacheDir.mkdirs() }
         val serverCmd = mutableListOf(
             bin.absolutePath,
@@ -471,9 +483,9 @@ class LocalLlmManager private constructor(
             "--port", port.toString(),
             "-m", modelFile.absolutePath
         ).apply {
-            if (mmprojFile != null) {
+            if (attachMmproj) {
                 add("--mmproj")
-                add(mmprojFile.absolutePath)
+                add(mmprojFile!!.absolutePath)
             }
             addAll(
                 listOf(
@@ -487,8 +499,8 @@ class LocalLlmManager private constructor(
                     "--no-webui",
                     "--no-warmup",
                     "--flash-attn", "off",
-                    "--cache-type-k", "f16",
-                    "--cache-type-v", "f16",
+                    "--cache-type-k", KV_CACHE_TYPE_K,
+                    "--cache-type-v", KV_CACHE_TYPE_V,
                     "--cache-reuse", "64",
                     "--slot-save-path", slotCacheDir.absolutePath,
                     "--cache-ram", PROMPT_CACHE_RAM_MIB.toString(),
@@ -520,6 +532,7 @@ class LocalLlmManager private constructor(
         serverProcess = proc
         activePort = port
         activeModelPath = modelFile.absolutePath
+        activeWithMmproj = attachMmproj
         startLogDrainThread(proc)
 
         val healthUrl = "http://127.0.0.1:$port/health"
@@ -552,10 +565,10 @@ class LocalLlmManager private constructor(
         serverReady = true
         runCatching { onServerStartedCallback?.invoke() }
         val bootMs = System.currentTimeMillis() - startMs
-        Log.i(TAG, "llama-server ready in ${bootMs}ms on port $port (mmproj=${mmprojFile?.name ?: "none"})")
+        Log.i(TAG, "llama-server ready in ${bootMs}ms on port $port (ctx=$CONTEXT_SIZE, ctk=$KV_CACHE_TYPE_K, mmproj=${if (attachMmproj) mmprojFile?.name else "on-demand"})")
         val spec = runCatching { warmupSpecProvider?.invoke() }.getOrNull()
         if (spec != null && spec.systemPrompt.isNotBlank()) {
-            val slotName = buildSlotFileName(modelFile, spec.cacheKey)
+            val slotName = buildSlotFileName(modelFile, spec.cacheKey, withMmproj = activeWithMmproj)
             val slotFile = File(slotCacheDir, slotName)
             if (slotFile.isFile && slotFile.length() > 0L) {
                 val restoreStartMs = System.currentTimeMillis()
@@ -619,8 +632,9 @@ class LocalLlmManager private constructor(
             }
             try {
                 val bootStartMs = System.currentTimeMillis()
+                val requireVision = messagesContainImage(messages)
                 val baseUrl = try {
-                    ensureServerRunningLocked()
+                    ensureServerRunningLocked(requireVision = requireVision)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
@@ -741,7 +755,7 @@ class LocalLlmManager private constructor(
                     pendingPromptPrecache = false
                     return@launch
                 }
-                val slotName = buildSlotFileName(modelFile, spec.cacheKey)
+                val slotName = buildSlotFileName(modelFile, spec.cacheKey, withMmproj = activeWithMmproj)
                 val slotFile = File(slotCacheDir, slotName)
                 if (slotFile.isFile && slotFile.length() > 0L) {
                     pendingPromptPrecache = false
@@ -925,6 +939,7 @@ class LocalLlmManager private constructor(
         serverReady = false
         activePort = 0
         activeModelPath = ""
+        activeWithMmproj = false
         if (proc != null) {
             runCatching { proc.destroy() }
             val exited = runCatching { proc.waitFor(2, TimeUnit.SECONDS) }.getOrDefault(false)
@@ -1032,7 +1047,9 @@ class LocalLlmManager private constructor(
         private const val APPROX_FALLBACK_BYTES = 240L * 1024L * 1024L
         private const val STARTUP_TIMEOUT_MS = 60_000L
         private const val IDLE_RELEASE_MS = 90_000L
-        internal const val CONTEXT_SIZE = 6144
+        internal const val CONTEXT_SIZE = 4096
+        internal const val KV_CACHE_TYPE_K = "q8_0"
+        internal const val KV_CACHE_TYPE_V = "f16"
         internal const val PROMPT_CACHE_RAM_MIB = 24
         internal const val CTX_CHECKPOINTS = 8
         internal const val CHECKPOINT_MIN_STEP = 128
@@ -1052,8 +1069,24 @@ class LocalLlmManager private constructor(
             return sb.toString()
         }
 
-        internal fun buildSlotFileName(modelFile: File, cacheKey: String): String {
-            val identity = "${modelFile.name}|${modelFile.length()}|${modelFile.lastModified()}|$cacheKey"
+        internal fun messagesContainImage(messages: JsonArray): Boolean {
+            for (elem in messages) {
+                val obj = elem as? JsonObject ?: continue
+                val content = obj["content"] as? JsonArray ?: continue
+                for (part in content) {
+                    val pObj = part as? JsonObject ?: continue
+                    val type = (pObj["type"] as? JsonPrimitive)?.content?.lowercase(Locale.US)
+                    if (type == "image_url" || type == "image" || pObj.containsKey("image_url")) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        internal fun buildSlotFileName(modelFile: File, cacheKey: String, withMmproj: Boolean = false): String {
+            val mode = if (withMmproj) "vision" else "text"
+            val identity = "${modelFile.name}|${modelFile.length()}|${modelFile.lastModified()}|c=$CONTEXT_SIZE|ctk=$KV_CACHE_TYPE_K|m=$mode|$cacheKey"
             return "sys_${sha256Hex16(identity)}.slot"
         }
 

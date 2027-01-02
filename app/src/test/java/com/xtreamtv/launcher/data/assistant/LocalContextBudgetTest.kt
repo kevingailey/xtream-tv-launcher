@@ -285,7 +285,7 @@ class LocalContextBudgetTest {
         assertFalse("Live captions tail should be stripped under tight budget", conv[0]["content"]!!.jsonPrimitive.content.contains("Live captions (last 25s):"))
         val trimmedTool = conv.first { it["role"]?.jsonPrimitive?.content == "tool" }["content"]!!.jsonPrimitive.content
         assertTrue("Tool content should be tightened <= 550 chars under tight budget (got ${trimmedTool.length})", trimmedTool.length <= 550)
-        assertEquals(6144, LocalLlmManager.CONTEXT_SIZE)
+        assertEquals(4096, LocalLlmManager.CONTEXT_SIZE)
     }
 
     @Test

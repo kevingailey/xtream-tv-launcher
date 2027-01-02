@@ -90,6 +90,7 @@ data class LauncherUiState(
     val inCommercialBreak: Boolean = false,
     val commercialSpanCount: Int = 0,
     val skipCommercialNonce: Int = 0,
+    val tvMutedForRemoteListen: Boolean = false,
     val bounceChannelAId: String = "",
     val bounceChannelAName: String = "",
     val bounceChannelBId: String = "",

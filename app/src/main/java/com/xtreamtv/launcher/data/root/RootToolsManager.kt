@@ -222,6 +222,19 @@ class RootToolsManager(private val context: Context) {
         }
     }
 
+    suspend fun restartAudioServer(): Result<String> = withContext(Dispatchers.IO) {
+        // Match exact comm names (audioserver, audio.service) so su -c never kills itself via pkill -f.
+        val res = runSu(
+            "killall -9 audioserver audio.service 2>/dev/null || (pkill -9 -x audioserver 2>/dev/null; pkill -9 -x audio.service 2>/dev/null); sleep 1; pgrep -x audioserver >/dev/null && echo OK || echo RESTARTING",
+            timeoutSec = 8L
+        )
+        if (res != null && (res.exitCode == 0 || res.output.contains("OK") || res.output.contains("RESTARTING"))) {
+            Result.success("Restarted FireOS audio service — retune channel if playback paused")
+        } else {
+            Result.failure(IllegalStateException(res?.output?.ifBlank { "Failed to restart audio service" } ?: "Root unavailable"))
+        }
+    }
+
     suspend fun resizeZram(sizeMb: Int): Result<String> = withContext(Dispatchers.IO) {
         if (sizeMb !in ALLOWED_ZRAM_SIZES_MB) {
             return@withContext Result.failure(

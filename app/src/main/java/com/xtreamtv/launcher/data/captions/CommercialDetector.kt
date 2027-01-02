@@ -210,7 +210,7 @@ class CommercialDetector(
                 }
                 return@synchronized
             } else {
-                val wordCount = clean.split(' ').count { it.isNotBlank() }
+                val wordCount = countWords(clean)
                 val mlPred = if (!showKeywordHit && wordCount >= 4) {
                     MultimodalBroadcastClassifier.classify(clean)
                 } else {
@@ -504,6 +504,20 @@ class CommercialDetector(
     )
 
     companion object {
+        private fun countWords(s: String): Int {
+            var count = 0
+            var inWord = false
+            for (i in s.indices) {
+                val isWs = s[i].isWhitespace()
+                if (!isWs && !inWord) {
+                    count++
+                    inWord = true
+                } else if (isWs) {
+                    inWord = false
+                }
+            }
+            return count
+        }
         const val ENTRY_SCORE_THRESHOLD = 0.75f
         const val ML_COMMERCIAL_THRESHOLD = 0.78f
         const val ML_BANTER_THRESHOLD = 0.85f

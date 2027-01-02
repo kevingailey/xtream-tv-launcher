@@ -61,16 +61,33 @@ object CaptionTimelineCache {
         val displayEnd = safeEnd + 350L
         synchronized(lock) {
             val tl = streams.getOrPut(mediaKey) { StreamTimeline() }
-            val duplicate = tl.cues.any { existing ->
-                existing.text.equals(clean, ignoreCase = true) && abs(existing.startMs - startMs) <= 1_500L
+            val cues = tl.cues
+            val insertIdx = cues.binarySearchBy(startMs) { it.startMs }.let {
+                if (it >= 0) it + 1 else -it - 1
+            }
+            var duplicate = false
+            var i = insertIdx - 1
+            while (i >= 0 && (startMs - cues[i].startMs) <= 1_500L) {
+                if (cues[i].text.equals(clean, ignoreCase = true)) {
+                    duplicate = true
+                    break
+                }
+                i--
             }
             if (!duplicate) {
-                val insertIdx = tl.cues.binarySearchBy(startMs) { it.startMs }.let {
-                    if (it >= 0) it + 1 else -it - 1
+                i = insertIdx
+                while (i < cues.size && (cues[i].startMs - startMs) <= 1_500L) {
+                    if (cues[i].text.equals(clean, ignoreCase = true)) {
+                        duplicate = true
+                        break
+                    }
+                    i++
                 }
-                tl.cues.add(insertIdx, TimedCaptionCue(startMs = startMs, endMs = displayEnd, text = clean))
-                while (tl.cues.size > MAX_CUES_PER_STREAM) {
-                    tl.cues.removeAt(0)
+            }
+            if (!duplicate) {
+                cues.add(insertIdx, TimedCaptionCue(startMs = startMs, endMs = displayEnd, text = clean))
+                while (cues.size > MAX_CUES_PER_STREAM) {
+                    cues.removeAt(0)
                 }
             }
             mergeSpanLocked(tl.coveredSpans, startMs, safeEnd)
@@ -208,7 +225,7 @@ object CaptionTimelineCache {
                 val endBound = positionMs + 1_000L
                 tl.cues.filter { it.startMs in startBound..endBound }
             }
-            selected.sortedBy { it.startMs }.joinToString(" ") { it.text }.trim()
+            selected.joinToString(" ") { it.text }.trim()
         }
     }
 

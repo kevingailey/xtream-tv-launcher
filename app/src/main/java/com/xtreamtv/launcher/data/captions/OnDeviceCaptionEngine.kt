@@ -260,7 +260,9 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         var spanLastFlushPosMs = -1L
 
         for (rawChunk in audioChannel) {
+            val chunkMediaPosMs: Long
             val chunkLen = try {
+                chunkMediaPosMs = rawChunk.mediaPosMs
                 if (rawChunk.isFloat) {
                     PcmResampler.pcmFloatToMono16kInto(
                         rawChunk.bytes, rawChunk.length, rawChunk.sampleRate, rawChunk.channelCount, resampleScratch
@@ -275,7 +277,6 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
             }
             if (chunkLen <= 0) continue
             val chunk = resampleScratch.out
-            val chunkMediaPosMs = rawChunk.mediaPosMs
             if (released) break
             if (resetRequested) {
                 resetRequested = false

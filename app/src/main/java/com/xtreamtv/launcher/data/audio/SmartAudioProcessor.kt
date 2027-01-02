@@ -38,9 +38,6 @@ class SmartAudioProcessor : BaseAudioProcessor() {
     private var shortOut = ShortArray(0)
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
-        if (profile == SmartAudioProfile.OFF) {
-            return AudioFormat.NOT_SET
-        }
         val encoding = inputAudioFormat.encoding
         if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) {
             return AudioFormat.NOT_SET
@@ -120,6 +117,10 @@ class SmartAudioProcessor : BaseAudioProcessor() {
             out.position(outBytes)
         }
         out.flip()
+    }
+
+    override fun onFlush() {
+        dsp.reset()
     }
 
     override fun onReset() {

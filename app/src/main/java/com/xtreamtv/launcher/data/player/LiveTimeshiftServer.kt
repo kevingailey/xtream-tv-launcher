@@ -2,6 +2,7 @@ package com.xtreamtv.launcher.data.player
 
 import com.xtreamtv.launcher.data.network.AppHttpClient
 import com.xtreamtv.launcher.data.xtream.XtreamApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,7 +19,6 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -62,8 +62,15 @@ class TsSegmenter(
     private var patPacket: ByteArray? = null
     private var pmtPid: Int = -1
     private var pmtPacket: ByteArray? = null
+    private var videoPid: Int = -1
+    private var videoStreamType: Int = 0
 
-    private val currentBuffer = ByteArrayOutputStream(256 * 1024)
+    // Streaming file-backed active segment (avoids 10-15 MB heap spikes + unshrinking ByteArrayOutputStream)
+    private var activeSeq: Int = -1
+    private var activeFile: File? = null
+    private var activeOut: BufferedOutputStream? = null
+    private var activeBytesWritten: Long = 0L
+    private var closed: Boolean = false
     private var currentSegStartMs = 0L
     private var currentSegHasData = false
     private var currentSegHasKeyHeader = false
@@ -78,21 +85,21 @@ class TsSegmenter(
 
     fun feed(bytes: ByteArray, length: Int = bytes.size) {
         if (length <= 0) return
-        val needed = residualLen + length
-        if (scratchBuf.size < needed) {
-            val grown = ByteArray(needed + TS_PACKET_SIZE * 2)
-            if (residualLen > 0) System.arraycopy(scratchBuf, 0, grown, 0, residualLen)
-            scratchBuf = grown
-        }
-        System.arraycopy(bytes, 0, scratchBuf, residualLen, length)
-        val totalLen = residualLen + length
-        val combined = scratchBuf
-
         val nowMs = nowMsProvider()
-        val pendingWrites = mutableListOf<PendingSegment>()
-        var offset = 0
-        // Single lock acquisition per feed() batch instead of ~170x per 32 KB chunk
+        // Guard scratchBuf + residualLen + file writes under lock so clearAll() never races with feed()
         synchronized(lock) {
+            if (closed) return
+            val needed = residualLen + length
+            if (scratchBuf.size < needed) {
+                val grown = ByteArray(needed + TS_PACKET_SIZE * 2)
+                if (residualLen > 0) System.arraycopy(scratchBuf, 0, grown, 0, residualLen)
+                scratchBuf = grown
+            }
+            System.arraycopy(bytes, 0, scratchBuf, residualLen, length)
+            val totalLen = residualLen + length
+            val combined = scratchBuf
+
+            var offset = 0
             while (offset + TS_PACKET_SIZE <= totalLen) {
                 if (combined[offset] != TS_SYNC_BYTE) {
                     offset++
@@ -102,34 +109,24 @@ class TsSegmenter(
                     offset++
                     continue
                 }
-                handlePacketLocked(combined, offset, nowMs, pendingWrites)
+                handlePacketLocked(combined, offset, nowMs)
                 offset += TS_PACKET_SIZE
             }
+            residualLen = totalLen - offset
+            if (residualLen > 0 && offset > 0) {
+                System.arraycopy(combined, offset, scratchBuf, 0, residualLen)
+            }
         }
-        residualLen = totalLen - offset
-        if (residualLen > 0 && offset > 0) {
-            System.arraycopy(combined, offset, scratchBuf, 0, residualLen)
-        }
-        // Write flushed segments to eMMC OUTSIDE lock so loopback HTTP fetches never stall
-        pendingWrites.forEach { finalizeSegmentWrite(it) }
     }
 
-    private class PendingSegment(
-        val seq: Int,
-        val file: File,
-        val bytes: ByteArray,
-        val durationMs: Long
-    )
-
     fun flushCurrent(force: Boolean = false): TimeshiftSegment? {
-        val pending = synchronized(lock) {
-            if (!currentSegHasData || currentBuffer.size() == 0) return null
+        return synchronized(lock) {
+            if (closed || !currentSegHasData || activeBytesWritten == 0L) return@synchronized null
             val nowMs = nowMsProvider()
             val durMs = (nowMs - currentSegStartMs).coerceAtLeast(1_000L)
-            if (!force && durMs < 500L) return null
-            detachSegmentLocked(durMs)
+            if (!force && durMs < 500L) return@synchronized null
+            commitActiveSegmentLocked(durMs)
         }
-        return finalizeSegmentWrite(pending)
     }
 
     fun segmentCount(): Int = synchronized(lock) { segments.size }
@@ -163,11 +160,19 @@ class TsSegmenter(
     }
 
     fun clearAll() = synchronized(lock) {
+        closed = true
+        runCatching { activeOut?.close() }
+        activeOut = null
+        activeFile?.let { runCatching { it.delete() } }
+        activeFile = null
+        activeSeq = -1
+        activeBytesWritten = 0L
         segments.forEach { runCatching { it.file.delete() } }
         segments.clear()
         totalDiskBytes = 0L
         playlistTargetDurationSec = minTargetDurationSec
-        currentBuffer.reset()
+        videoPid = -1
+        videoStreamType = 0
         currentSegHasData = false
         currentSegHasKeyHeader = false
         streamSeenKeyHeader = false
@@ -179,8 +184,7 @@ class TsSegmenter(
     private fun handlePacketLocked(
         data: ByteArray,
         offset: Int,
-        nowMs: Long,
-        pendingWrites: MutableList<PendingSegment>
+        nowMs: Long
     ) {
         val b1 = data[offset + 1].toInt() and 0xFF
         val b2 = data[offset + 2].toInt() and 0xFF
@@ -192,10 +196,14 @@ class TsSegmenter(
             return
         } else if (pmtPid >= 0 && pid == pmtPid) {
             pmtPacket = data.copyOfRange(offset, offset + TS_PACKET_SIZE)
+            parseVideoTrackFromPmt(data, offset)?.let { (vPid, sType) ->
+                videoPid = vPid
+                videoStreamType = sType
+            }
             return
         }
 
-        val hasKeyHeader = packetHasVideoKeyHeader(data, offset)
+        val hasKeyHeader = packetHasVideoKeyHeader(data, offset, pid)
         if (!streamSeenKeyHeader) {
             if (streamFirstPacketMs == 0L) streamFirstPacketMs = nowMs
             if (hasKeyHeader) {
@@ -207,16 +215,11 @@ class TsSegmenter(
         }
 
         if (!currentSegHasData) {
-            currentSegStartMs = nowMs
-            currentSegHasData = true
-            currentSegHasKeyHeader = false
-            // Prepend latest PAT/PMT so every segment is independently decodable on seek/rewind
-            patPacket?.let { currentBuffer.write(it) }
-            pmtPacket?.let { currentBuffer.write(it) }
+            openActiveSegmentLocked(nowMs)
         }
 
         val elapsed = nowMs - currentSegStartMs
-        val isFirstSeg = segments.isEmpty() && pendingWrites.isEmpty()
+        val isFirstSeg = segments.isEmpty()
         val shouldCutFirst = isFirstSeg && (
             (currentSegHasKeyHeader && hasKeyHeader && elapsed >= firstSegmentTargetMs) ||
                 (currentSegHasKeyHeader && elapsed >= 3_000L) ||
@@ -227,22 +230,41 @@ class TsSegmenter(
                 elapsed >= segmentMaxMs
             )
 
-        if (currentBuffer.size() > 0 && (shouldCutFirst || shouldCutNormal)) {
-            pendingWrites.add(detachSegmentLocked(elapsed.coerceAtLeast(1_000L)))
-            currentSegStartMs = nowMs
-            currentSegHasData = true
-            currentSegHasKeyHeader = false
-            patPacket?.let { currentBuffer.write(it) }
-            pmtPacket?.let { currentBuffer.write(it) }
+        if (activeBytesWritten > 0L && (shouldCutFirst || shouldCutNormal)) {
+            commitActiveSegmentLocked(elapsed.coerceAtLeast(1_000L))
+            openActiveSegmentLocked(nowMs)
         }
 
-        currentBuffer.write(data, offset, TS_PACKET_SIZE)
+        writeActiveLocked(data, offset, TS_PACKET_SIZE)
         if (hasKeyHeader) {
             currentSegHasKeyHeader = true
         }
     }
 
-    private fun packetHasVideoKeyHeader(data: ByteArray, offset: Int): Boolean {
+    private fun openActiveSegmentLocked(nowMs: Long) {
+        if (!sessionDir.exists()) sessionDir.mkdirs()
+        val seq = nextSeq++
+        val segFile = File(sessionDir, "seg_$seq.ts")
+        activeSeq = seq
+        activeFile = segFile
+        activeOut = BufferedOutputStream(FileOutputStream(segFile), 64 * 1024)
+        activeBytesWritten = 0L
+        currentSegStartMs = nowMs
+        currentSegHasData = true
+        currentSegHasKeyHeader = false
+        // Prepend latest PAT/PMT so every segment is independently decodable on seek/rewind
+        patPacket?.let { writeActiveLocked(it, 0, it.size) }
+        pmtPacket?.let { writeActiveLocked(it, 0, it.size) }
+    }
+
+    private fun writeActiveLocked(bytes: ByteArray, offset: Int, length: Int) {
+        val out = activeOut ?: return
+        out.write(bytes, offset, length)
+        activeBytesWritten += length.toLong()
+    }
+
+    private fun packetHasVideoKeyHeader(data: ByteArray, offset: Int, pid: Int): Boolean {
+        if (videoPid >= 0 && pid != videoPid) return false
         val afc = (data[offset + 3].toInt() ushr 4) and 0x03
         if (afc != 1 && afc != 3) return false
         var pos = offset + 4
@@ -250,14 +272,33 @@ class TsSegmenter(
             val adaptLen = data[pos].toInt() and 0xFF
             pos += 1 + adaptLen
         }
-        val end = offset + TS_PACKET_SIZE - 4
+        val pktEnd = offset + TS_PACKET_SIZE
+        val end = pktEnd - 4
         while (pos <= end) {
             if (data[pos].toInt() == 0 && data[pos + 1].toInt() == 0 && data[pos + 2].toInt() == 1) {
                 val nal = data[pos + 3].toInt() and 0xFF
-                val h264Type = nal and 0x1F
-                if (h264Type == 7 || h264Type == 5) return true // H.264 SPS or IDR
-                val hevcType = (nal ushr 1) and 0x3F
-                if (hevcType == 32 || hevcType == 33) return true // HEVC VPS or SPS
+                // H.264/HEVC forbidden_zero_bit is always 0; rejects PES stream IDs (0xC0..0xFF).
+                if ((nal and 0x80) == 0) {
+                    when (videoStreamType) {
+                        STREAM_TYPE_H264 -> {
+                            val h264Type = nal and 0x1F
+                            if (h264Type == 7 || h264Type == 5) return true // H.264 SPS or IDR
+                        }
+                        STREAM_TYPE_HEVC -> {
+                            val hevcType = (nal ushr 1) and 0x3F
+                            if (hevcType == 32 || hevcType == 33 || hevcType == 19 || hevcType == 20) return true
+                        }
+                        else -> {
+                            val h264Type = nal and 0x1F
+                            if (h264Type == 7 || h264Type == 5) return true
+                            // Only treat 0x40 (VPS) / 0x42 (SPS) with nuh_temporal_id_plus1=1 (next byte 0x01) as HEVC
+                            // so H.264 non-IDR P-frame NAL 0x41 never triggers a false keyframe.
+                            if ((nal == 0x40 || nal == 0x42) && pos + 4 < pktEnd && data[pos + 4].toInt() == 0x01) {
+                                return true
+                            }
+                        }
+                    }
+                }
                 pos += 3
             } else {
                 pos++
@@ -266,39 +307,67 @@ class TsSegmenter(
         return false
     }
 
-    private fun detachSegmentLocked(durationMs: Long): PendingSegment {
-        val seq = nextSeq++
-        val segFile = File(sessionDir, "seg_$seq.ts")
-        val bytes = currentBuffer.toByteArray()
-        currentBuffer.reset()
-        currentSegHasData = false
-        return PendingSegment(
-            seq = seq,
-            file = segFile,
-            bytes = bytes,
-            durationMs = durationMs.coerceAtLeast(1_000L)
-        )
+    private fun parseVideoTrackFromPmt(data: ByteArray, offset: Int): Pair<Int, Int>? {
+        val afc = (data[offset + 3].toInt() ushr 4) and 0x03
+        if (afc == 0 || afc == 2) return null
+        var pos = offset + 4
+        if (afc == 3) {
+            val adaptLen = data[pos].toInt() and 0xFF
+            pos += 1 + adaptLen
+        }
+        val pktEnd = offset + TS_PACKET_SIZE
+        if (pos >= pktEnd) return null
+        val pointer = data[pos].toInt() and 0xFF
+        pos += 1 + pointer
+        if (pos + 12 >= pktEnd) return null
+        val tableId = data[pos].toInt() and 0xFF
+        if (tableId != 0x02) return null
+        val sectionLen = ((data[pos + 1].toInt() and 0x0F) shl 8) or (data[pos + 2].toInt() and 0xFF)
+        val programInfoLen = ((data[pos + 10].toInt() and 0x0F) shl 8) or (data[pos + 11].toInt() and 0xFF)
+        var esPos = pos + 12 + programInfoLen
+        val sectionEnd = minOf(pktEnd - 4, pos + 3 + sectionLen - 4)
+        while (esPos + 5 <= sectionEnd) {
+            val streamType = data[esPos].toInt() and 0xFF
+            val esPid = ((data[esPos + 1].toInt() and 0x1F) shl 8) or (data[esPos + 2].toInt() and 0xFF)
+            val esInfoLen = ((data[esPos + 3].toInt() and 0x0F) shl 8) or (data[esPos + 4].toInt() and 0xFF)
+            if ((streamType == STREAM_TYPE_H264 || streamType == STREAM_TYPE_HEVC) && esPid in 1..0x1FFE) {
+                return esPid to streamType
+            }
+            esPos += 5 + esInfoLen
+        }
+        return null
     }
 
-    private fun finalizeSegmentWrite(pending: PendingSegment): TimeshiftSegment {
-        FileOutputStream(pending.file).use { it.write(pending.bytes) }
-        val seg = TimeshiftSegment(
-            seq = pending.seq,
-            file = pending.file,
-            durationMs = pending.durationMs,
-            sizeBytes = pending.bytes.size.toLong()
-        )
-        synchronized(lock) {
-            segments.addLast(seg)
-            totalDiskBytes += seg.sizeBytes
+    private fun commitActiveSegmentLocked(durationMs: Long): TimeshiftSegment? {
+        val segFile = activeFile ?: return null
+        val seq = activeSeq
+        val sizeBytes = activeBytesWritten
+        runCatching {
+            activeOut?.flush()
+            activeOut?.close()
+        }
+        activeOut = null
+        activeFile = null
+        activeSeq = -1
+        activeBytesWritten = 0L
+        currentSegHasData = false
+        currentSegHasKeyHeader = false
 
-            // Enforce bounded ring buffer disk cap
-            while (totalDiskBytes > maxDiskBytes && segments.size > 2) {
-                val evicted = segments.removeFirst()
-                totalDiskBytes = (totalDiskBytes - evicted.sizeBytes).coerceAtLeast(0L)
-                mediaSequence = evicted.seq + 1
-                runCatching { evicted.file.delete() }
-            }
+        val seg = TimeshiftSegment(
+            seq = seq,
+            file = segFile,
+            durationMs = durationMs.coerceAtLeast(1_000L),
+            sizeBytes = sizeBytes
+        )
+        segments.addLast(seg)
+        totalDiskBytes += seg.sizeBytes
+
+        // Enforce bounded ring buffer disk cap
+        while (totalDiskBytes > maxDiskBytes && segments.size > 2) {
+            val evicted = segments.removeFirst()
+            totalDiskBytes = (totalDiskBytes - evicted.sizeBytes).coerceAtLeast(0L)
+            mediaSequence = evicted.seq + 1
+            runCatching { evicted.file.delete() }
         }
         return seg
     }
@@ -336,6 +405,8 @@ class TsSegmenter(
         const val TS_SYNC_BYTE: Byte = 0x47
         const val DEFAULT_MAX_DISK_BYTES = 256L * 1024L * 1024L
         const val KEY_HEADER_WAIT_FALLBACK_MS = 5_000L
+        const val STREAM_TYPE_H264 = 0x1B
+        const val STREAM_TYPE_HEVC = 0x24
     }
 }
 
@@ -458,8 +529,9 @@ class LiveTimeshiftServer(
 
             stop()
             throw IllegalStateException("Timed out waiting for live timeshift buffer")
-        }.onFailure {
+        }.onFailure { err ->
             stop()
+            if (err is CancellationException) throw err
         }
     }
 

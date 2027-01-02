@@ -122,6 +122,8 @@ class DlnaSoapHandler(
             }
 
             "Stop" -> {
+                pendingUri = ""
+                pendingTitle = ""
                 onStop()
                 200 to soapOk("urn:schemas-upnp-org:service:AVTransport:1", action, "")
             }
@@ -271,12 +273,25 @@ class DlnaSoapHandler(
             .replace("\"", "&quot;")
             .replace("'", "&apos;")
 
-        private fun xmlUnescape(raw: String): String = raw
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&")
+        private fun xmlUnescape(raw: String): String {
+            var s = raw.trim()
+            if (s.startsWith("<![CDATA[") && s.endsWith("]]>")) {
+                return s.substring(9, s.length - 3)
+            }
+            s = NUMERIC_ENTITY_REGEX.replace(s) { m ->
+                val isHex = m.groupValues[1].isNotEmpty()
+                val code = if (isHex) m.groupValues[1].toIntOrNull(16) else m.groupValues[2].toIntOrNull(10)
+                if (code != null && code in 1..0xFFFF) code.toChar().toString() else m.value
+            }
+            return s
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&")
+        }
+
+        private val NUMERIC_ENTITY_REGEX = Regex("""&#(?:x([0-9a-fA-F]+)|([0-9]+));""")
 
         private val AVTRANSPORT_SCPD_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <scpd xmlns="urn:schemas-upnp-org:service-1-0">
@@ -346,32 +361,56 @@ class DlnaSsdpResponder(
 
     fun start() {
         if (isRunning) return
-        val mLock = runCatching {
-            wifiManager?.createMulticastLock("XtreamDlnaSsdp")?.apply {
-                setReferenceCounted(false)
-                acquire()
-            }
-        }.getOrNull()
-        multicastLock = mLock
-
-        val group = runCatching { InetAddress.getByName(SSDP_ADDR) }.getOrNull() ?: return
-        val sock = runCatching {
-            MulticastSocket(null).apply {
-                reuseAddress = true
-                soTimeout = 0
-                bind(InetSocketAddress(SSDP_PORT))
-                joinGroup(group)
-            }
-        }.getOrNull() ?: run {
-            releaseLock()
-            return
-        }
-        socket = sock
         isRunning = true
-
         val srvScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = srvScope
+        // Run ALL socket/multicast setup on Dispatchers.IO so calling start() from Main never throws NetworkOnMainThreadException.
         listenJob = srvScope.launch {
+            val mLock = runCatching {
+                wifiManager?.createMulticastLock("XtreamDlnaSsdp")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.getOrNull()
+            multicastLock = mLock
+
+            val group = runCatching { InetAddress.getByName(SSDP_ADDR) }.getOrNull() ?: run {
+                isRunning = false
+                releaseLock()
+                return@launch
+            }
+            val lanIface = resolveLanNetworkInterface()
+            val sock = runCatching {
+                MulticastSocket(null).apply {
+                    reuseAddress = true
+                    soTimeout = 0
+                    bind(InetSocketAddress(SSDP_PORT))
+                    if (lanIface != null) {
+                        runCatching { joinGroup(InetSocketAddress(group, SSDP_PORT), lanIface) }
+                            .onFailure { joinGroup(group) }
+                    } else {
+                        joinGroup(group)
+                    }
+                }
+            }.getOrNull() ?: run {
+                isRunning = false
+                releaseLock()
+                return@launch
+            }
+            if (!isActive || !isRunning) {
+                runCatching { sock.close() }
+                releaseLock()
+                return@launch
+            }
+            socket = sock
+
+            notifyJob = srvScope.launch {
+                while (isActive && !sock.isClosed) {
+                    sendNotify(sock, group, alive = true)
+                    delay(NOTIFY_INTERVAL_MS)
+                }
+            }
+
             val buf = ByteArray(2048)
             while (isActive && !sock.isClosed) {
                 val pkt = DatagramPacket(buf, buf.size)
@@ -414,32 +453,36 @@ class DlnaSsdpResponder(
                 }
             }
         }
-        notifyJob = srvScope.launch {
-            while (isActive && !sock.isClosed) {
-                sendNotify(sock, group, alive = true)
-                delay(NOTIFY_INTERVAL_MS)
-            }
-        }
     }
 
     fun stop() {
         isRunning = false
         val sock = socket
         socket = null
-        if (sock != null && !sock.isClosed) {
-            runCatching {
-                val group = InetAddress.getByName(SSDP_ADDR)
-                sendNotify(sock, group, alive = false)
-            }
-            runCatching { sock.close() }
-        }
-        notifyJob?.cancel()
+        val prevNotify = notifyJob
+        val prevListen = listenJob
+        val prevScope = scope
         notifyJob = null
-        listenJob?.cancel()
         listenJob = null
-        scope?.cancel()
         scope = null
-        releaseLock()
+        prevNotify?.cancel()
+        prevListen?.cancel()
+        prevScope?.cancel()
+        if (sock != null && !sock.isClosed) {
+            Thread({
+                runCatching {
+                    val group = InetAddress.getByName(SSDP_ADDR)
+                    sendNotify(sock, group, alive = false)
+                }
+                runCatching { sock.close() }
+                releaseLock()
+            }, "XtreamDlnaStop").apply {
+                isDaemon = true
+                start()
+            }
+        } else {
+            releaseLock()
+        }
     }
 
     private fun sendNotify(sock: MulticastSocket, group: InetAddress, alive: Boolean) {
@@ -489,6 +532,25 @@ class DlnaSsdpResponder(
             val idx = line.indexOf(':')
             if (idx > 0 && line.substring(0, idx).trim().equals(name, ignoreCase = true)) {
                 return line.substring(idx + 1).trim()
+            }
+        }
+        return null
+    }
+
+    private fun resolveLanNetworkInterface(): NetworkInterface? {
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                val name = iface.name.orEmpty().lowercase(Locale.US)
+                if (!iface.isUp || iface.isLoopback || name.startsWith("tun") || name.startsWith("tailscale")) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        return iface
+                    }
+                }
             }
         }
         return null

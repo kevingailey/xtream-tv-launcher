@@ -22,6 +22,7 @@ import java.net.SocketException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 data class AirPlayPlaybackState(
     val isPlaying: Boolean = false,
@@ -46,6 +47,9 @@ class AirPlayReceiver(
     private var acceptJob: Job? = null
     private var serverSocket: ServerSocket? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val reverseSocketsLock = Any()
+    private val reverseSockets = ArrayDeque<Socket>()
 
     @Volatile
     var port: Int = -1
@@ -82,15 +86,16 @@ class AirPlayReceiver(
                     continue
                 }
                 launch {
+                    activeSockets.add(client)
                     try {
-                        handleConnection(client)
+                        handleConnection(client, clientGate)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
                         // Client reset or closed connection
                     } finally {
+                        activeSockets.remove(client)
                         runCatching { client.close() }
-                        clientGate.release()
                     }
                 }
             }
@@ -105,6 +110,12 @@ class AirPlayReceiver(
         unregisterMdns()
         runCatching { serverSocket?.close() }
         serverSocket = null
+        activeSockets.forEach { runCatching { it.close() } }
+        activeSockets.clear()
+        synchronized(reverseSocketsLock) {
+            reverseSockets.forEach { runCatching { it.close() } }
+            reverseSockets.clear()
+        }
         acceptJob?.cancel()
         acceptJob = null
         scope?.cancel()
@@ -137,7 +148,11 @@ class AirPlayReceiver(
         val listener = object : NsdManager.RegistrationListener {
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) = Unit
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) = Unit
-            override fun onServiceRegistered(serviceInfo: NsdServiceInfo?) = Unit
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo?) {
+                if (!isRunning) {
+                    runCatching { mgr.unregisterService(this) }
+                }
+            }
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo?) = Unit
         }
         registrationListener = listener
@@ -152,31 +167,51 @@ class AirPlayReceiver(
         runCatching { nsdManager?.unregisterService(listener) }
     }
 
-    private fun handleConnection(socket: Socket) {
+    private fun handleConnection(socket: Socket, clientGate: Semaphore) {
+        var holdingGate = true
+        try {
         socket.use { client ->
             runCatching { client.soTimeout = 30_000 }
             val input = BufferedInputStream(client.getInputStream())
             val output = client.getOutputStream()
 
             while (true) {
-                val req = readRequest(input) ?: return
+                val req = readRequest(input, output) ?: return
                 val path = req.target.substringBefore('?')
                 val query = parseQuery(req.target)
 
                 when {
                     req.method == "POST" && path == "/reverse" -> {
-                        val resp = (
-                            "HTTP/1.1 101 Switching Protocols\r\n" +
-                                "Upgrade: PTTH/1.0\r\n" +
-                                "Connection: Upgrade\r\n" +
-                                "\r\n"
-                            ).toByteArray(StandardCharsets.ISO_8859_1)
-                        output.write(resp)
-                        output.flush()
-                        runCatching { client.soTimeout = 0 }
-                        val discard = ByteArray(256)
-                        while (input.read(discard) != -1) {
-                            // Keep event socket open until sender disconnects
+                        // Release clientGate immediately so idle event sockets never starve AirPlay playback requests.
+                        if (holdingGate) {
+                            holdingGate = false
+                            clientGate.release()
+                        }
+                        synchronized(reverseSocketsLock) {
+                            while (reverseSockets.size >= MAX_REVERSE_SOCKETS) {
+                                runCatching { reverseSockets.removeFirst().close() }
+                            }
+                            reverseSockets.addLast(client)
+                        }
+                        try {
+                            val resp = (
+                                "HTTP/1.1 101 Switching Protocols\r\n" +
+                                    "Upgrade: PTTH/1.0\r\n" +
+                                    "Connection: Upgrade\r\n" +
+                                    "\r\n"
+                                ).toByteArray(StandardCharsets.ISO_8859_1)
+                            output.write(resp)
+                            output.flush()
+                            runCatching {
+                                client.keepAlive = true
+                                client.soTimeout = REVERSE_TIMEOUT_MS
+                            }
+                            val discard = ByteArray(256)
+                            while (isRunning && input.read(discard) != -1) {
+                                // Keep event socket open until sender disconnects or timeout
+                            }
+                        } finally {
+                            synchronized(reverseSocketsLock) { reverseSockets.remove(client) }
                         }
                         return
                     }
@@ -250,9 +285,14 @@ class AirPlayReceiver(
                 }
             }
         }
+        } finally {
+            if (holdingGate) {
+                clientGate.release()
+            }
+        }
     }
 
-    private fun readRequest(input: BufferedInputStream): RawHttpRequest? {
+    private fun readRequest(input: BufferedInputStream, output: OutputStream): RawHttpRequest? {
         val headerOut = ByteArrayOutputStream()
         var matched = 0
         while (headerOut.size() < MAX_HEADER_BYTES) {
@@ -267,6 +307,7 @@ class AirPlayReceiver(
             }
             if (matched == 4) break
         }
+        if (matched != 4) return null
         val text = headerOut.toString(StandardCharsets.ISO_8859_1.name())
         val lines = text.split("\r\n").filter { it.isNotEmpty() }
         if (lines.isEmpty()) return null
@@ -282,7 +323,12 @@ class AirPlayReceiver(
                     lines[i].substring(idx + 1).trim()
             }
         }
-        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+        val rawLen = headers["content-length"]?.toLongOrNull() ?: 0L
+        if (rawLen < 0L || rawLen > MAX_BODY_BYTES.toLong()) {
+            runCatching { writeResponse(output, 413, "Payload Too Large", "text/plain", ByteArray(0)) }
+            return null
+        }
+        val contentLength = rawLen.toInt()
         val body = ByteArray(contentLength)
         var readTotal = 0
         while (readTotal < contentLength) {
@@ -290,8 +336,8 @@ class AirPlayReceiver(
             if (n == -1) break
             readTotal += n
         }
-        val finalBody = if (readTotal == contentLength) body else body.copyOf(readTotal)
-        return RawHttpRequest(method, target, headers, finalBody)
+        if (readTotal < contentLength) return null
+        return RawHttpRequest(method, target, headers, body)
     }
 
     private fun writeResponse(
@@ -324,6 +370,8 @@ class AirPlayReceiver(
         const val SERVICE_TYPE = "_airplay._tcp."
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 1024 * 1024
+        private const val MAX_REVERSE_SOCKETS = 2
+        private const val REVERSE_TIMEOUT_MS = 120_000
         private const val EMPTY_PLIST_XML =
             """<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict/></plist>"""
 

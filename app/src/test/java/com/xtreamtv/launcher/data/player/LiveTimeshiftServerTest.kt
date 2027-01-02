@@ -225,6 +225,83 @@ class LiveTimeshiftServerTest {
         return p
     }
 
+    @Test
+    fun `TsSegmenter ignores H264 P-frames and audio PES when PMT declares H264 video PID`() {
+        val dir = Files.createTempDirectory("ts_pmt_h264_test").toFile()
+        try {
+            var fakeNow = 0L
+            val seg = TsSegmenter(
+                sessionDir = dir,
+                maxDiskBytes = 10_000_000L,
+                firstSegmentTargetMs = 1_000L,
+                segmentTargetMs = 1_500L,
+                segmentMaxMs = 8_000L,
+                nowMsProvider = { fakeNow }
+            )
+            val pat = makePatPacket(1, 0x100)
+            val pmt = makePmtWithH264Video(pmtPid = 0x100, videoPid = 0x101, audioPid = 0x102)
+            val pFrame = makeNalPacket(pid = 0x101, nalByte = 0x41) // H.264 non-IDR P-frame (looks like HEVC VPS 32 if unchecked)
+            val audioPes = makeNalPacket(pid = 0x102, nalByte = 0xC5.toByte()) // Audio PES stream_id (looks like H.264 IDR 5 if unchecked)
+            val spsKey = makeH264KeyPacket(pid = 0x101)
+
+            seg.feed(pat)
+            seg.feed(pmt)
+            fakeNow = 500L
+            repeat(50) { seg.feed(pFrame) }
+            repeat(50) { seg.feed(audioPes) }
+            fakeNow = 2_500L
+            repeat(50) { seg.feed(pFrame) }
+            assertEquals("Must NOT treat P-frames (0x41) or audio PES (0xC5) as keyframes", 0, seg.segmentCount())
+
+            // Real H.264 SPS keyframe arrives, then next GOP SPS
+            seg.feed(spsKey)
+            fakeNow = 4_000L
+            seg.feed(spsKey)
+            assertEquals(1, seg.segmentCount())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun makePmtWithH264Video(pmtPid: Int, videoPid: Int, audioPid: Int): ByteArray {
+        val p = ByteArray(188) { 0xFF.toByte() }
+        p[0] = 0x47
+        p[1] = (0x40 or ((pmtPid shr 8) and 0x1F)).toByte()
+        p[2] = (pmtPid and 0xFF).toByte()
+        p[3] = 0x10
+        p[4] = 0x00 // pointer field
+        p[5] = 0x02 // table_id PMT
+        // section_length = 9 (header after length) + 5 (video) + 5 (audio) + 4 (CRC) = 23 (0x17)
+        p[6] = 0xB0.toByte()
+        p[7] = 0x17
+        p[8] = 0x00; p[9] = 0x01 // program_number
+        p[10] = 0xC1.toByte()
+        p[11] = 0x00; p[12] = 0x00
+        p[13] = 0xE1.toByte(); p[14] = 0x01 // PCR_PID
+        p[15] = 0xF0.toByte(); p[16] = 0x00 // program_info_length = 0
+        // ES 1: H.264 video (0x1B) on videoPid
+        p[17] = 0x1B
+        p[18] = (0xE0 or ((videoPid shr 8) and 0x1F)).toByte()
+        p[19] = (videoPid and 0xFF).toByte()
+        p[20] = 0xF0.toByte(); p[21] = 0x00
+        // ES 2: AAC audio (0x0F) on audioPid
+        p[22] = 0x0F
+        p[23] = (0xE0 or ((audioPid shr 8) and 0x1F)).toByte()
+        p[24] = (audioPid and 0xFF).toByte()
+        p[25] = 0xF0.toByte(); p[26] = 0x00
+        return p
+    }
+
+    private fun makeNalPacket(pid: Int, nalByte: Byte): ByteArray {
+        val p = ByteArray(188) { 0x01 }
+        p[0] = 0x47
+        p[1] = (0x40 or ((pid shr 8) and 0x1F)).toByte()
+        p[2] = (pid and 0xFF).toByte()
+        p[3] = 0x10
+        p[10] = 0x00; p[11] = 0x00; p[12] = 0x01; p[13] = nalByte
+        return p
+    }
+
     private fun makeH264KeyPacket(pid: Int): ByteArray {
         val p = ByteArray(188) { 0x01 }
         p[0] = 0x47

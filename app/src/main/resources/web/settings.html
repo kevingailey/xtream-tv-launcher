@@ -758,6 +758,66 @@
     flex-shrink: 0;
   }
   .np-stop[hidden] { display: none; }
+  .np-listen {
+    width: 40px; height: 40px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+    transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+  }
+  .np-listen:active { transform: scale(0.94); }
+  .np-listen.is-on {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .np-listen[hidden] { display: none; }
+
+  .listen-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    border: 1px solid var(--accent);
+    flex-shrink: 0;
+  }
+  .listen-bar[hidden] { display: none; }
+  .listen-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+  .listen-bar-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .listen-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+  @keyframes listenPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+  .listen-bar.is-live .listen-dot { animation: listenPulse 1.6s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) {
+    .listen-bar.is-live .listen-dot { animation: none; }
+  }
+  .listen-bar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
   .remote-actions-row {
     display: grid;
@@ -1354,6 +1414,10 @@
   @media (min-width: 620px) {
     dialog.sheet { margin: auto; border-radius: 20px; border: 1px solid var(--border-strong); }
   }
+  html.kb-open dialog.sheet[open] {
+    margin-bottom: var(--kb-offset, 0px);
+    max-height: calc(var(--vv-h, 86dvh) - 16px);
+  }
   dialog.sheet[open] { display: flex; flex-direction: column; }
   dialog.sheet:modal { overscroll-behavior: contain; }
   dialog.sheet::backdrop {
@@ -1452,9 +1516,24 @@
           <div class="np-title" id="npTitle">Nothing playing</div>
           <div class="np-sub" id="npSub">Tap any button to control your TV</div>
         </div>
+        <button type="button" class="np-listen" id="btnRemoteListen" aria-label="Listen on this phone" aria-pressed="false" title="Listen on phone" hidden>
+          <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+        </button>
         <button type="button" class="np-stop" id="btnRemoteStop" data-remote-action="stop" aria-label="Stop playback" hidden>
           <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>
         </button>
+      </div>
+
+      <!-- Private Phone Listening Bar -->
+      <div class="listen-bar" id="remoteListenBar" hidden>
+        <div class="listen-bar-left">
+          <span class="listen-dot" aria-hidden="true"></span>
+          <span class="listen-bar-text" id="listenBarText">Listening on phone</span>
+        </div>
+        <div class="listen-bar-actions">
+          <button type="button" class="btn btn-sm" id="btnListenMuteTv" aria-pressed="false">Mute TV</button>
+          <button type="button" class="btn btn-sm" id="btnListenStop">Stop</button>
+        </div>
       </div>
 
       <!-- VOD Playback Position Scrubber (shown for Movies / Series / Catch-Up) -->
@@ -2126,9 +2205,9 @@
           <div class="row2" style="margin-bottom:8px">
             <select id="autoAction">
               <option value="notify">Notify</option>
-              <option value="tune">Tune channel</option>
-              <option value="routine">Run routine</option>
-              <option value="webhook">Call webhook</option>
+              <option value="tune_channel">Tune channel</option>
+              <option value="run_routine">Run routine</option>
+              <option value="call_webhook">Call webhook</option>
             </select>
             <input type="text" id="autoActionArg" placeholder="Action target">
           </div>
@@ -2371,6 +2450,7 @@
             <button type="button" class="btn btn-sm" id="btnRootRefresh">Refresh</button>
             <button type="button" class="btn btn-sm" id="btnRootKillBg">Free RAM</button>
             <button type="button" class="btn btn-sm" id="btnRootZram1g">ZRAM 1 GB</button>
+            <button type="button" class="btn btn-sm" id="btnRootRestartAudio">Restart Audio</button>
             <button type="button" class="btn btn-sm btn-danger" id="btnRootReboot">Reboot TV</button>
           </div>
           <div id="rootHealthMsg"></div>
@@ -2485,6 +2565,7 @@
       <button type="button" class="btn" id="btnOpenKeypad">123 Keypad</button>
     </div>
     <div class="btn-row">
+      <button type="button" class="btn" id="btnMoreListen">Listen on Phone</button>
       <button type="button" class="btn" data-remote-action="restart_show">Restart Show</button>
       <button type="button" class="btn" data-remote-action="skip_commercial">Skip Ad</button>
       <button type="button" class="btn" data-remote-action="toggle_cc" id="btnRemoteCc">Native CC</button>
@@ -2916,19 +2997,24 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     stopAutoScreen();
   });
 
-  // Keyboard / VisualViewport handling (keeps composers & inputs clear of iOS keyboard)
+  // Keyboard / VisualViewport handling (keeps composers & dialog sheets clear of iOS keyboard)
   if (window.visualViewport) {
     const vv = window.visualViewport;
     const onVvResize = () => {
       const focusedInput = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
       const shrunk = (window.innerHeight - vv.height) > 130;
-      document.documentElement.classList.toggle("kb-open", Boolean(focusedInput && shrunk));
+      const kbOpen = Boolean(focusedInput && shrunk);
+      document.documentElement.classList.toggle("kb-open", kbOpen);
+      const kbOffset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      document.documentElement.style.setProperty("--kb-offset", kbOpen ? (kbOffset + "px") : "0px");
+      document.documentElement.style.setProperty("--vv-h", Math.round(vv.height) + "px");
       if (shrunk && activeTab === "ask") {
         const sc = el("askScroll");
         if (sc) sc.scrollTop = sc.scrollHeight;
       }
     };
     vv.addEventListener("resize", onVvResize);
+    vv.addEventListener("scroll", onVvResize);
     document.addEventListener("focusin", () => setTimeout(onVvResize, 120));
     document.addEventListener("focusout", () => setTimeout(onVvResize, 120));
   }
@@ -3211,9 +3297,15 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     if (document.hidden) {
       stopAllRepeats();
       stopAutoScreen();
+      if (typeof stopTranscriptPoll === "function") stopTranscriptPoll();
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     } else {
       restartPolling();
+      if (el("sheetTranscript")?.open && typeof refreshTranscript === "function") {
+        refreshTranscript();
+        if (typeof stopTranscriptPoll === "function") stopTranscriptPoll();
+        transcriptTimer = setInterval(refreshTranscript, 3000);
+      }
     }
   });
   window.addEventListener("blur", () => stopAllRepeats());
@@ -3399,9 +3491,193 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       natCcBtn.textContent = natOn ? "Native CC: On" : "Native CC: Off";
       natCcBtn.classList.toggle("btn-primary", natOn);
     }
+    syncListenUi(np);
   }
 
+  // =========================================================
+  // REMOTE AUDIO LISTENING (iOS Safari HLS + ADTS AAC fallback)
+  // =========================================================
+  let phoneListenActive = false;
+  let phoneListenMode = "idle";
+  let lastListenMediaTitle = "";
+
+  function supportsNativeHls(audioEl) {
+    if (!audioEl || typeof audioEl.canPlayType !== "function") return false;
+    return Boolean(
+      audioEl.canPlayType("application/vnd.apple.mpegurl") ||
+      audioEl.canPlayType("application/x-mpegURL")
+    );
+  }
+
+  function updateListenMediaSession(np) {
+    if (!phoneListenActive || !("mediaSession" in navigator)) return;
+    const title = (np && np.title) || "Xtream TV Live Audio";
+    const artist = (np && np.subtitle) || "Streaming from TV";
+    if (title === lastListenMediaTitle) return;
+    lastListenMediaTitle = title;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: title,
+        artist: artist,
+        album: "Xtream TV"
+      });
+      navigator.mediaSession.setActionHandler("pause", () => stopPhoneListen());
+      navigator.mediaSession.setActionHandler("stop", () => stopPhoneListen());
+    } catch (_) {}
+  }
+
+  function syncListenUi(np) {
+    const isPlaying = Boolean(np && np.isPlaying);
+    const listenBtn = el("btnRemoteListen");
+    if (listenBtn) {
+      listenBtn.hidden = !isPlaying && !phoneListenActive;
+      listenBtn.classList.toggle("is-on", phoneListenActive);
+      listenBtn.setAttribute("aria-pressed", phoneListenActive ? "true" : "false");
+    }
+    const moreBtn = el("btnMoreListen");
+    if (moreBtn) {
+      moreBtn.textContent = phoneListenActive ? "Stop Listening" : "Listen on Phone";
+      moreBtn.classList.toggle("btn-primary", phoneListenActive);
+    }
+    const bar = el("remoteListenBar");
+    if (bar) {
+      bar.hidden = !phoneListenActive;
+      bar.classList.toggle("is-live", phoneListenActive && phoneListenMode === "playing");
+    }
+    const muteBtn = el("btnListenMuteTv");
+    if (muteBtn) {
+      const tvMuted = Boolean(np && np.tvMutedForListen);
+      muteBtn.classList.toggle("btn-primary", tvMuted);
+      muteBtn.setAttribute("aria-pressed", tvMuted ? "true" : "false");
+      muteBtn.textContent = tvMuted ? "TV Muted" : "Mute TV";
+    }
+    const barText = el("listenBarText");
+    if (barText && phoneListenActive) {
+      if (phoneListenMode === "playing") {
+        barText.textContent = "Listening · " + ((np && np.title) || "TV Audio");
+      } else if (phoneListenMode === "buffering") {
+        barText.textContent = "Buffering TV audio…";
+      } else {
+        barText.textContent = "Connecting audio…";
+      }
+    }
+    updateListenMediaSession(np);
+  }
+
+  function startPhoneListen() {
+    const audioEl = el("remoteAudioEl");
+    if (!audioEl) return;
+    phoneListenActive = true;
+    phoneListenMode = "connecting";
+    lastListenMediaTitle = "";
+
+    const useHls = supportsNativeHls(audioEl);
+    const baseUrl = useHls ? "/api/audio/live.m3u8" : "/api/audio/live.aac";
+    const srcWithPin = logoSrcWithPin(baseUrl);
+    const sep = srcWithPin.indexOf("?") >= 0 ? "&" : "?";
+    const finalUrl = srcWithPin + sep + "t=" + Date.now();
+
+    // CRITICAL for iOS Safari: call play() synchronously inside the user tap gesture.
+    audioEl.src = finalUrl;
+    audioEl.load();
+    const playPromise = audioEl.play();
+    syncListenUi(lastNowPlaying);
+
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch((err) => {
+        if (!phoneListenActive) return;
+        showToast("Tap again to start audio: " + (err && err.message ? err.message : "blocked"), "err");
+        stopPhoneListen(false);
+      });
+    }
+    // Kick encoder warmup in parallel (never awaited before play())
+    fetch("/api/audio/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "start" })
+    }).catch(() => {});
+  }
+
+  function stopPhoneListen(notifyServer = true) {
+    const audioEl = el("remoteAudioEl");
+    phoneListenActive = false;
+    phoneListenMode = "idle";
+    lastListenMediaTitle = "";
+    if (audioEl) {
+      try { audioEl.pause(); } catch (_) {}
+      audioEl.removeAttribute("src");
+      try { audioEl.load(); } catch (_) {}
+    }
+    syncListenUi(lastNowPlaying);
+    if (notifyServer) {
+      fetch("/api/audio/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "stop" })
+      })
+        .then(r => r.json().catch(() => ({})))
+        .then(d => { if (d && d.nowPlaying) renderNowPlaying(d.nowPlaying); })
+        .catch(() => {});
+    }
+  }
+
+  function togglePhoneListen() {
+    if (phoneListenActive) stopPhoneListen(true);
+    else startPhoneListen();
+  }
+
+  async function toggleListenMuteTv() {
+    try {
+      const res = await fetch("/api/audio/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "toggle_mute_tv" })
+      });
+      const d = await res.json().catch(() => ({}));
+      if (d && d.nowPlaying) renderNowPlaying(d.nowPlaying);
+      if (d && d.message) showToast(d.message, "ok");
+    } catch (err) {
+      showToast(err.message || "Mute toggle failed", "err");
+    }
+  }
+
+  (function wirePhoneListen() {
+    const audioEl = el("remoteAudioEl");
+    if (audioEl) {
+      audioEl.addEventListener("playing", () => {
+        if (!phoneListenActive) return;
+        phoneListenMode = "playing";
+        syncListenUi(lastNowPlaying);
+      });
+      audioEl.addEventListener("waiting", () => {
+        if (!phoneListenActive) return;
+        phoneListenMode = "buffering";
+        syncListenUi(lastNowPlaying);
+      });
+      audioEl.addEventListener("error", () => {
+        if (!phoneListenActive) return;
+        showToast("Live audio interrupted", "err");
+        stopPhoneListen(false);
+      });
+    }
+    const btnListen = el("btnRemoteListen");
+    if (btnListen) btnListen.addEventListener("click", togglePhoneListen);
+    const btnMoreListen = el("btnMoreListen");
+    if (btnMoreListen) btnMoreListen.addEventListener("click", () => {
+      const sm = el("sheetMore");
+      if (sm && sm.open) sm.close();
+      togglePhoneListen();
+    });
+    const btnStop = el("btnListenStop");
+    if (btnStop) btnStop.addEventListener("click", () => stopPhoneListen(true));
+    const btnMuteTv = el("btnListenMuteTv");
+    if (btnMuteTv) btnMuteTv.addEventListener("click", toggleListenMuteTv);
+  })();
+
+  let remotePollInFlight = false;
   async function pollRemoteStatus() {
+    if (remotePollInFlight) return;
+    remotePollInFlight = true;
     try {
       const res = await fetch("/api/remote/status");
       if (!res.ok) { remoteOnline = false; setOnlineState(false); return; }
@@ -3412,6 +3688,8 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     } catch (_) {
       remoteOnline = false;
       setOnlineState(false);
+    } finally {
+      remotePollInFlight = false;
     }
   }
 
@@ -3461,15 +3739,16 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     const canRepeat = btn.dataset.repeat === "true";
     if (!canRepeat) {
       btn.addEventListener("click", () => {
-        if (Date.now() < suppressClickUntil) return;
         sendRemote(action, null, false);
       });
       return;
     }
+    // Per-button synthetic click suppression so rapid Down -> OK taps are never dropped.
+    let btnSuppressClickUntil = 0;
     btn.addEventListener("pointerdown", e => {
       if (e.button !== 0 && e.pointerType === "mouse") return;
       stopAllRepeats();
-      suppressClickUntil = Date.now() + 500;
+      btnSuppressClickUntil = Date.now() + 500;
       btn.classList.add("is-pressed");
       if (btn.setPointerCapture) {
         try { btn.setPointerCapture(e.pointerId); } catch (_) {}
@@ -3490,7 +3769,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       });
     });
     btn.addEventListener("click", e => {
-      if (Date.now() < suppressClickUntil) { e.preventDefault(); return; }
+      if (Date.now() < btnSuppressClickUntil) { e.preventDefault(); return; }
       sendRemote(action, null, false);
     });
   });
@@ -3528,15 +3807,31 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     el("sheetKeyboard").close();
   });
 
-  // Live TV Screenshot Preview (only inside More sheet)
-  function refreshTvScreen() {
+  // Live TV Screenshot Preview (single root screencap fetch via Blob ObjectURL)
+  let tvScreenInFlight = false;
+  let tvScreenBlobUrl = null;
+  async function refreshTvScreen() {
+    if (tvScreenInFlight) return;
+    tvScreenInFlight = true;
     const img = el("tvScreenImg");
     const msg = el("tvScreenMsg");
     const nextUrl = "/api/root/screenshot?format=jpg&t=" + Date.now() + (sessionPin ? "&pin=" + encodeURIComponent(sessionPin) : "");
-    const loader = new Image();
-    loader.onload = () => { img.src = nextUrl; img.style.display = "block"; msg.style.display = "none"; };
-    loader.onerror = () => { msg.style.display = "block"; msg.textContent = "Screenshot unavailable (requires root)."; };
-    loader.src = nextUrl;
+    try {
+      const res = await fetch(nextUrl, { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      img.src = objUrl;
+      img.style.display = "block";
+      msg.style.display = "none";
+      if (tvScreenBlobUrl) URL.revokeObjectURL(tvScreenBlobUrl);
+      tvScreenBlobUrl = objUrl;
+    } catch (_) {
+      msg.style.display = "block";
+      msg.textContent = "Screenshot unavailable (requires root).";
+    } finally {
+      tvScreenInFlight = false;
+    }
   }
   function stopAutoScreen() {
     if (autoScreenTimer) { clearInterval(autoScreenTimer); autoScreenTimer = null; }
@@ -3679,13 +3974,17 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     chSearchTimer = setTimeout(loadChannels, 240);
   });
   el("btnChLoadMore").addEventListener("click", () => {
+    const prev = chRenderLimit;
     chRenderLimit += 40;
-    renderChannelRows();
+    renderChannelRows(prev);
   });
 
-  function renderChannelRows() {
+  let lastCategoriesSig = "";
+  function renderChannelRows(appendFrom) {
     const list = el("chList");
-    list.innerHTML = "";
+    const isAppend = typeof appendFrom === "number" && appendFrom > 0 && list.children.length > 0;
+    if (!isAppend) list.innerHTML = "";
+    const startIdx = isAppend ? appendFrom : 0;
     const slice = chCache.slice(0, chRenderLimit);
     const liveTitle = (lastNowPlaying && lastNowPlaying.title || "").toLowerCase();
     el("chCountText").textContent = slice.length + " of " + chTotal + " channel" + (chTotal === 1 ? "" : "s");
@@ -3694,7 +3993,8 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       el("btnChLoadMore").hidden = true;
       return;
     }
-    slice.forEach(ch => {
+    const frag = document.createDocumentFragment();
+    slice.slice(startIdx).forEach(ch => {
       const isTuned = Boolean(lastNowPlaying.isLive && liveTitle && liveTitle === (ch.name || "").toLowerCase());
       const row = document.createElement("div");
       row.className = "ch-row" + (isTuned ? " is-live" : "");
@@ -3748,8 +4048,9 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       acts.appendChild(fav);
 
       row.appendChild(num); row.appendChild(hit); row.appendChild(acts);
-      list.appendChild(row);
+      frag.appendChild(row);
     });
+    list.appendChild(frag);
     el("btnChLoadMore").hidden = chCache.length <= chRenderLimit;
   }
 
@@ -3771,11 +4072,19 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       const data = await res.json();
       setOnlineState(true);
       const sel = el("chCategorySelect");
-      if (sel.options.length <= 1 && Array.isArray(data.categories)) {
-        data.categories.forEach(c => {
-          const opt = document.createElement("option");
-          opt.value = c.id; opt.textContent = c.name; sel.appendChild(opt);
-        });
+      if (Array.isArray(data.categories)) {
+        const sig = data.categories.length + "|" + (data.categories[0]?.id || "") + "|" + (data.categories[data.categories.length - 1]?.id || "");
+        if (sig !== lastCategoriesSig) {
+          lastCategoriesSig = sig;
+          const prevVal = sel.value || "all";
+          sel.innerHTML = '<option value="all">All Categories</option>';
+          data.categories.forEach(c => {
+            const opt = document.createElement("option");
+            opt.value = c.id; opt.textContent = c.name; sel.appendChild(opt);
+          });
+          sel.value = prevVal;
+          if (sel.value !== prevVal) sel.value = "all";
+        }
       }
       chCache = Array.isArray(data.channels) ? data.channels : [];
       chTotal = data.total || chCache.length;
@@ -4132,10 +4441,20 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     try { return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); } catch (_) { return ""; }
   }
 
+  let lastRenderedChatSig = "";
+  let asstPollInFlight = false;
+
   function renderAssistantHistory(history) {
     cachedChatHistory = Array.isArray(history) ? history : [];
     const box = el("asstChatLog");
     if (!box) return;
+    const last = cachedChatHistory.length ? cachedChatHistory[cachedChatHistory.length - 1] : null;
+    const sig = cachedChatHistory.length + "|" +
+      (last ? (last.timestampMs || 0) + ":" + (last.text || "").length + ":" + (last.error || "") : "") + "|" +
+      (pendingUserBubble ? (pendingUserBubble.timestampMs || 0) + ":" + (pendingUserBubble.text || "") : "") + "|" +
+      Object.keys(lastAudioByIndex).length;
+    if (sig === lastRenderedChatSig) return;
+    lastRenderedChatSig = sig;
     box.innerHTML = "";
     const items = cachedChatHistory.slice();
     if (pendingUserBubble) {
@@ -4195,6 +4514,8 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   }
 
   async function refreshAssistantPanel() {
+    if (asstPollInFlight) return;
+    asstPollInFlight = true;
     try {
       const res = await fetch("/api/assistant/status");
       if (!res.ok) return;
@@ -4210,7 +4531,10 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
         if (data.assistant.localLlm) renderLocalLlmStatus(data.assistant.localLlm);
       }
       if (data.reminders) renderRemindersList(data.reminders);
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      asstPollInFlight = false;
+    }
   }
 
   async function askAssistant(payload) {
@@ -4232,7 +4556,12 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       pendingUserBubble = null;
       if (statusEl) statusEl.textContent = "Ready";
       if (data.audioBase64) {
-        lastAudioByIndex[cachedChatHistory.length + 1] = { b64: data.audioBase64, mime: data.audioMimeType || "audio/mpeg" };
+        const nextIdx = cachedChatHistory.length + 1;
+        lastAudioByIndex[nextIdx] = { b64: data.audioBase64, mime: data.audioMimeType || "audio/mpeg" };
+        const audioKeys = Object.keys(lastAudioByIndex).sort((a, b) => Number(a) - Number(b));
+        while (audioKeys.length > 6) {
+          delete lastAudioByIndex[audioKeys.shift()];
+        }
         if (returnAudio) {
           new Audio("data:" + (data.audioMimeType || "audio/mpeg") + ";base64," + data.audioBase64).play().catch(() => {});
         }
@@ -4916,7 +5245,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       const box = el("feedbackList"); box.innerHTML = "";
       (data.entries || []).slice(0, 20).forEach(e => {
         const row = document.createElement("div"); row.className = "list-row"; row.style.padding = "8px 0";
-        row.innerHTML = '<div class="list-row-main"><div class="list-row-title">' + esc(e.userText) + '</div><div class="list-row-sub">' + esc(e.reply || "") + '</div></div>';
+        row.innerHTML = '<div class="list-row-main"><div class="list-row-title">' + esc(e.userText) + '</div><div class="list-row-sub">' + esc(e.assistantReply || e.reply || "") + '</div></div>';
         const ctrls = document.createElement("div"); ctrls.style.display = "flex"; ctrls.style.gap = "4px";
         const okB = document.createElement("button"); okB.type = "button"; okB.className = "btn btn-sm"; okB.textContent = "Good";
         okB.addEventListener("click", async () => {
@@ -5103,8 +5432,8 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     } catch (err) { showInlineMsg("netWifiMsg", err.message, "err"); }
   }
   el("btnNetScan").addEventListener("click", () => wifiAction({ action: "scan" }));
-  el("btnNetTravelFallback").addEventListener("click", () => wifiAction({ action: "travel_fallback" }));
-  el("btnNetSystemWifi").addEventListener("click", () => wifiAction({ action: "open_system_settings" }));
+  el("btnNetTravelFallback").addEventListener("click", () => wifiAction({ action: "try_travel_fallback" }));
+  el("btnNetSystemWifi").addEventListener("click", () => wifiAction({ action: "open_system" }));
   el("btnNetRefresh").addEventListener("click", refreshWifiPanel);
   el("btnOpenPortalTv").addEventListener("click", () => wifiAction({ action: "open_portal" }));
   el("btnNetConnect").addEventListener("click", () => {
@@ -5286,6 +5615,19 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     const d = await res.json().catch(() => ({})); if (d.health) renderRootHealth(d.health);
     showInlineMsg("rootHealthMsg", d.message || d.error || "ZRAM updated", res.ok ? "ok" : "err");
   });
+  el("btnRootRestartAudio").addEventListener("click", async () => {
+    const btn = el("btnRootRestartAudio");
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/root/maintenance", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "restart_audio" }) });
+      const d = await res.json().catch(() => ({})); if (d.health) renderRootHealth(d.health);
+      showInlineMsg("rootHealthMsg", d.message || d.error || "Audio service restarted", res.ok ? "ok" : "err");
+    } catch (err) {
+      showInlineMsg("rootHealthMsg", err.message, "err");
+    } finally {
+      btn.disabled = false;
+    }
+  });
   el("btnRootReboot").addEventListener("click", async () => {
     if (!confirm("Reboot the Fire TV Stick now?")) return;
     const res = await fetch("/api/root/maintenance", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "reboot" }) });
@@ -5325,8 +5667,10 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   el("btnDownloadWifiCreds").addEventListener("click", () => {
     if (!lastWifiCreds.length) { showToast("Reveal credentials first", "err"); return; }
     const csv = ["SSID,PSK"].concat(lastWifiCreds.map(c => JSON.stringify(c.ssid || "") + "," + JSON.stringify(c.psk || ""))).join("\n");
-    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    const csvUrl = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    const a = document.createElement("a"); a.href = csvUrl;
     a.download = "xtream-wifi-credentials.csv"; a.click();
+    setTimeout(() => URL.revokeObjectURL(csvUrl), 1000);
   });
 
   async function refreshAmazonBloat() {
@@ -5345,8 +5689,8 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     refreshAmazonBloat();
   }
   el("btnAmazonTrimNow").addEventListener("click", () => amazonBloatAction("trim_now"));
-  el("btnAmazonDisableBloat").addEventListener("click", () => { if (confirm("Disable safe Amazon bloatware packages?")) amazonBloatAction("disable_safe"); });
-  el("btnAmazonEnableBloat").addEventListener("click", () => amazonBloatAction("enable_safe"));
+  el("btnAmazonDisableBloat").addEventListener("click", () => { if (confirm("Disable safe Amazon bloatware packages?")) amazonBloatAction("disable_bloat"); });
+  el("btnAmazonEnableBloat").addEventListener("click", () => amazonBloatAction("enable_bloat"));
   el("btnTurboOptimize").addEventListener("click", async () => {
     const r = await fetch("/api/root/maintenance", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "turbo_optimize", value: 25 }) });
     const d = await r.json().catch(() => ({})); showInlineMsg("rootHealthMsg", d.message || d.error || "Optimized", r.ok ? "ok" : "err");
@@ -5756,6 +6100,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   // #3 Live Transcript Reader sheet (polls ONLY while open & visible)
   let transcriptTimer = null;
   let lastTranscriptData = null;
+  let lastTranscriptSig = "";
   function renderTranscript(data) {
     lastTranscriptData = data;
     const list = el("transcriptList");
@@ -5765,7 +6110,13 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       ? ("AI CC LIVE" + (data.activeChannelName ? " · " + data.activeChannelName.toUpperCase() : ""))
       : "AI CC OFF";
     const filter = (el("transcriptFilterInput")?.value || "").trim().toLowerCase();
-    const rows = (Array.isArray(data.lines) ? data.lines : []).filter(ln => !filter || String(ln.text || "").toLowerCase().includes(filter));
+    const allLines = Array.isArray(data.lines) ? data.lines : [];
+    const lastLn = allLines.length ? allLines[allLines.length - 1] : null;
+    const sig = allLines.length + "|" + (lastLn ? lastLn.timestampMs + ":" + (lastLn.text || "").length : "") + "|" +
+      (data.partial || "") + "|" + filter;
+    if (sig === lastTranscriptSig) return;
+    lastTranscriptSig = sig;
+    const rows = allLines.filter(ln => !filter || String(ln.text || "").toLowerCase().includes(filter));
     list.innerHTML = "";
     if (!rows.length && !(data.partial && (!filter || data.partial.toLowerCase().includes(filter)))) {
       list.innerHTML = '<div class="field-hint" style="text-align:center;padding:18px 8px">' + (filter ? "No matching lines." : "No captions captured yet.") + '</div>';
@@ -5803,13 +6154,18 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       list.scrollTop = list.scrollHeight;
     }
   }
+  let transcriptInFlight = false;
   async function refreshTranscript() {
-    if (!el("sheetTranscript")?.open || document.hidden) return;
+    if (!el("sheetTranscript")?.open || document.hidden || transcriptInFlight) return;
+    transcriptInFlight = true;
     try {
       const resp = await fetch("/api/captions/live?minutes=30&limit=120");
       if (!resp.ok) return;
       renderTranscript(await resp.json());
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      transcriptInFlight = false;
+    }
   }
   function stopTranscriptPoll() {
     if (transcriptTimer) { clearInterval(transcriptTimer); transcriptTimer = null; }
@@ -5828,7 +6184,6 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   el("btnWatchOpenTranscript")?.addEventListener("click", openTranscriptSheet);
   el("sheetTranscript")?.addEventListener("close", stopTranscriptPoll);
   el("transcriptFilterInput")?.addEventListener("input", () => { if (lastTranscriptData) renderTranscript(lastTranscriptData); });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) stopTranscriptPoll(); });
 
   // #4 Commercial Bounce (2-Game Flip)
   async function refreshBounceStatus() {
@@ -5972,5 +6327,6 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   navigate(initialRoute.tab, initialRoute.sub, false);
 })();
 </script>
+<audio id="remoteAudioEl" playsinline preload="none" hidden></audio>
 </body>
 </html>

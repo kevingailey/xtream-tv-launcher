@@ -76,6 +76,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.Collections
+import com.xtreamtv.launcher.data.audio.RemoteAudioStreamHub
 import com.xtreamtv.launcher.data.harness.CuratorResult
 import com.xtreamtv.launcher.data.harness.XRayContextResult
 import com.xtreamtv.launcher.data.model.SmartAudioProfile
@@ -150,7 +151,11 @@ import com.xtreamtv.launcher.data.web.RemoteNowPlaying
 import com.xtreamtv.launcher.data.web.WebChannelSummary
 import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
 import com.xtreamtv.launcher.data.xtream.CatalogCacheRepository
+import com.xtreamtv.launcher.data.xtream.ChannelLogoRepository
 import com.xtreamtv.launcher.data.xtream.XtreamApi
+import com.xtreamtv.launcher.ui.coordinators.CastPlaybackCoordinator
+import com.xtreamtv.launcher.ui.coordinators.ChannelQuickSwitchCoordinator
+import com.xtreamtv.launcher.ui.coordinators.EpgCacheCoordinator
 import com.xtreamtv.launcher.data.xtream.XtreamDemoDataProvider
 import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
 import kotlinx.coroutines.CancellationException
@@ -208,132 +213,82 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     )
     private val webLookupService = WebLookupService()
     private val deepLinkExecutor = DeepLinkExecutor(application, appsRepository, rootTools)
-    private val castMediaCache = CastMediaCache(application.cacheDir)
-    private val castPrefs = application.getSharedPreferences("xtream_cast_prefs", Context.MODE_PRIVATE)
-    private val speedDialPrefs = application.getSharedPreferences("xtream_speed_dial_prefs", Context.MODE_PRIVATE)
-    private var instantReplayRestoreJob: Job? = null
-    private var instantReplaySavedAiCc: Boolean? = null
-    private var instantReplaySavedNativeCc: Boolean? = null
-    private var bounceReturnReminderJob: Job? = null
-    private var lastBounceAutoFlipMs: Long = 0L
-    private val castDeviceId: String by lazy {
-        castPrefs.getString("device_id", null) ?: run {
-            val bytes = ByteArray(6).also { java.util.Random().nextBytes(it) }
-            bytes[0] = ((bytes[0].toInt() and 0xFC) or 0x02).toByte()
-            val mac = bytes.joinToString(":") { String.format(java.util.Locale.US, "%02X", it) }
-            castPrefs.edit().putString("device_id", mac).apply()
-            mac
-        }
-    }
-    private val dlnaUdn: String by lazy {
-        castPrefs.getString("dlna_udn", null) ?: run {
-            val id = java.util.UUID.randomUUID().toString()
-            castPrefs.edit().putString("dlna_udn", id).apply()
-            id
-        }
-    }
-    private val airPlayReceiver: AirPlayReceiver by lazy {
-        AirPlayReceiver(
-            deviceNameProvider = { castFriendlyName() },
-            deviceId = castDeviceId,
-            nsdManager = getApplication<Application>().getSystemService(Context.NSD_SERVICE) as? NsdManager,
-            playbackStateProvider = {
-                val target = _uiState.value.fullscreenPlayback
-                val playing = target != null
-                AirPlayPlaybackState(
-                    isPlaying = playing,
-                    isPaused = activePlaybackPaused,
-                    positionSec = activePlaybackPositionMs.coerceAtLeast(0L) / 1000.0,
-                    durationSec = activePlaybackDurationMs.coerceAtLeast(0L) / 1000.0,
-                    readyToPlay = playing
-                )
-            },
-            onPlay = { url, startFrac ->
-                viewModelScope.launch {
-                    val durMs = activePlaybackDurationMs
-                    val posSec = if (startFrac > 0.0 && durMs > 0L) (durMs * startFrac) / 1000.0 else 0.0
-                    startCastPlayback(
-                        url = url,
-                        title = "",
-                        source = "AirPlay",
-                        positionSec = posSec,
-                        forcePlayer = true
+    private val channelLogoRepository = ChannelLogoRepository()
+    private val castCoordinator: CastPlaybackCoordinator by lazy {
+        CastPlaybackCoordinator(
+            app = getApplication(),
+            scope = viewModelScope,
+            deepLinkExecutor = deepLinkExecutor,
+            friendlyNameProvider = ::castFriendlyName,
+            httpPortProvider = { webSettingsServer.port },
+            installedAppsProvider = { _uiState.value.installedApps },
+            activePlaybackProvider = { _uiState.value.fullscreenPlayback },
+            activeTargetLabelProvider = ::activeTargetLabel,
+            playbackPositionMsProvider = { activePlaybackPositionMs },
+            playbackDurationMsProvider = { activePlaybackDurationMs },
+            playbackPausedProvider = { activePlaybackPaused },
+            onStartCastTarget = { target ->
+                activePlaybackPositionMs = target.resumePositionMs
+                activePlaybackDurationMs = 0L
+                activePlaybackPaused = false
+                _uiState.update {
+                    it.copy(
+                        fullscreenPlayback = target,
+                        isSettingsOpen = false,
+                        isWifiOverlayOpen = false,
+                        isTailscaleOverlayOpen = false,
+                        isCustomizeRowsOpen = false,
+                        isAssistantOverlayOpen = false,
+                        isCuratorOverlayOpen = false
                     )
                 }
             },
-            onSeekSec = { posSec ->
-                if (posSec >= 0.0) {
-                    requestSeekTo((posSec * 1000.0).toLong(), "AirPlay Seek")
-                }
-            },
-            onSetRate = { rate -> setActivePlaybackPaused(rate <= 0.01) },
-            onStop = { stopCasting() }
+            onCloseActiveCast = ::closeFullscreenPlayer,
+            onSeekMs = { ms, label -> requestSeekTo(ms, label) },
+            onSetPaused = ::setActivePlaybackPaused,
+            onBanner = { msg -> showTemporaryBanner(msg) }
         )
     }
-    private val dlnaHandler: DlnaSoapHandler by lazy {
-        DlnaSoapHandler(
-            friendlyNameProvider = { castFriendlyName() },
-            udn = dlnaUdn,
-            stateProvider = {
-                val target = _uiState.value.fullscreenPlayback
-                val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                val maxV = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
-                val curV = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 8
-                val muted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                    am?.isStreamMute(AudioManager.STREAM_MUSIC) == true
-                } else {
-                    curV == 0
-                }
-                val transport = when {
-                    target == null -> "STOPPED"
-                    activePlaybackPaused -> "PAUSED_PLAYBACK"
-                    else -> "PLAYING"
-                }
-                val curUri = (target as? FullscreenPlaybackTarget.Cast)?.streamUrl.orEmpty()
-                val curTitle = target?.let { activeTargetLabel(it) }.orEmpty()
-                DlnaPlaybackState(
-                    transportState = transport,
-                    currentUri = curUri,
-                    currentTitle = curTitle,
-                    positionMs = activePlaybackPositionMs.coerceAtLeast(0L),
-                    durationMs = activePlaybackDurationMs.coerceAtLeast(0L),
-                    volumePercent = ((curV * 100) / maxV).coerceIn(0, 100),
-                    muted = muted
-                )
-            },
-            onPlay = { uri, title ->
-                viewModelScope.launch {
-                    val cur = _uiState.value.fullscreenPlayback
-                    if (uri.isNotBlank() && (cur !is FullscreenPlaybackTarget.Cast || cur.streamUrl != uri)) {
-                        startCastPlayback(url = uri, title = title, source = "DLNA", forcePlayer = true)
-                    } else if (cur != null) {
-                        setActivePlaybackPaused(false)
+    private val quickSwitchCoordinator: ChannelQuickSwitchCoordinator by lazy {
+        ChannelQuickSwitchCoordinator(
+            app = getApplication(),
+            scope = viewModelScope,
+            uiState = _uiState,
+            onPlayChannel = { ch -> playLiveChannel(ch) },
+            onCloseTransientOverlays = ::closeTransientOverlays,
+            onBanner = { msg -> showTemporaryBanner(msg) }
+        )
+    }
+    private val epgCoordinator: EpgCacheCoordinator by lazy {
+        EpgCacheCoordinator(
+            scope = viewModelScope,
+            api = api,
+            stateProvider = { _uiState.value },
+            onFlushBatch = { epgSnapshot, batch ->
+                _uiState.update { state ->
+                    val updatedCatchUp = state.catchUpOverlay?.let { ov ->
+                        val epg = batch[ov.channel.streamId]
+                        if (epg != null) ov.copy(channel = ov.channel.withEpg(epg), isLoading = false) else ov
                     }
+                    val updatedFocus = if (state.focusedTarget is FocusedTarget.Channel) {
+                        val epg = batch[state.focusedTarget.channel.streamId]
+                        if (epg != null) FocusedTarget.Channel(state.focusedTarget.channel.withEpg(epg)) else state.focusedTarget
+                    } else {
+                        state.focusedTarget
+                    }
+                    state.copy(
+                        epgByStreamId = epgSnapshot,
+                        focusedTarget = updatedFocus,
+                        catchUpOverlay = updatedCatchUp
+                    )
                 }
-            },
-            onPause = { setActivePlaybackPaused(true) },
-            onStop = { stopCasting() },
-            onSeekMs = { ms -> requestSeekTo(ms, "DLNA Seek") },
-            onSetVolumePercent = { pct ->
-                val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@DlnaSoapHandler
-                val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                val targetVol = ((pct.coerceIn(0, 100) * maxV) / 100).coerceIn(0, maxV)
-                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, AudioManager.FLAG_SHOW_UI) }
-            },
-            onSetMute = { muted ->
-                val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@DlnaSoapHandler
-                val dir = if (muted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
-                runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0) }
             }
         )
     }
-    private val dlnaSsdpResponder: DlnaSsdpResponder by lazy {
-        DlnaSsdpResponder(
-            udn = dlnaUdn,
-            httpPortProvider = { webSettingsServer.port },
-            wifiManager = getApplication<Application>().getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        )
-    }
+    private var instantReplayRestoreJob: Job? = null
+    private var instantReplaySavedAiCc: Boolean? = null
+    private var instantReplaySavedNativeCc: Boolean? = null
+    private var lastBounceAutoFlipMs: Long = 0L
     private val sportsRepository = LiveSportsRepository(
         cacheFile = File(application.filesDir, "sports_scoreboard_cache.json")
     )
@@ -348,8 +303,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val isAiResult: Boolean
     )
 
+    private val curatorCacheLock = Any()
     private val curatorCache = mutableMapOf<String, CuratorResult>()
-    private val dismissedCrunchTimeIds = mutableSetOf<String>()
+    private val dismissedCrunchTimeIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val playbackGeneration = AtomicLong(0L)
     private val smartRecapRequestSeq = AtomicLong(0L)
     @Volatile
@@ -730,24 +686,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         },
         onRunAutomation = { idOrName -> runWatchAutomationByIdOrName(idOrName) },
         onWebLookup = { query, kind -> webLookupService.lookup(query, kind) },
-        onCastStatus = { currentCastReceiversStatus() },
+        onCastStatus = { castCoordinator.currentStatus() },
         onCastUrl = { url, title, posSec, forcePlayer ->
-            startCastPlayback(url = url, title = title, source = "Web Cast", positionSec = posSec, forcePlayer = forcePlayer)
+            castCoordinator.startCastPlayback(url = url, title = title, source = "Web Cast", positionSec = posSec, forcePlayer = forcePlayer)
         },
         onCastUploadStream = { input, contentLength, fileName, contentType ->
-            castLocalUpload(input, contentLength, fileName, contentType)
+            castCoordinator.castLocalUpload(input, contentLength, fileName, contentType)
         },
-        onCastStop = { stopCasting() },
-        onSetCastReceivers = { airplay, dlna -> updateCastReceivers(airplay, dlna) },
-        onServeCastMedia = { token -> castMediaCache.getByToken(token) },
-        dlnaHandlerProvider = { if (castPrefs.getBoolean("dlna_enabled", true)) dlnaHandler else null },
+        onCastStop = { castCoordinator.stopCasting() },
+        onSetCastReceivers = { airplay, dlna -> castCoordinator.updateReceivers(airplay, dlna) },
+        onServeCastMedia = { token -> castCoordinator.getCachedMediaByToken(token) },
+        dlnaHandlerProvider = { castCoordinator.dlnaHandlerIfEnabled() },
         onInstantReplay = { sec, capSec -> triggerInstantReplay(sec, capSec) },
         onLiveTranscript = { minutes, limit -> getLiveTranscriptPayload(minutes, limit) },
-        onBounceStatus = { currentBounceStatus() },
-        onBounceAction = { action, chA, chB, slot, autoFlip -> handleBounceAction(action, chA, chB, slot, autoFlip) },
-        onGetSpeedDial = { getSpeedDialChannels() },
-        onSetSpeedDial = { ids -> setSpeedDialIds(ids) },
-        onTuneChannelNumber = { num -> tuneLiveChannelByNumber(num) }
+        onBounceStatus = { quickSwitchCoordinator.currentBounceStatus() },
+        onBounceAction = { action, chA, chB, slot, autoFlip -> quickSwitchCoordinator.handleBounceAction(action, chA, chB, slot, autoFlip) },
+        onGetSpeedDial = { quickSwitchCoordinator.getSpeedDialChannels() },
+        onSetSpeedDial = { ids -> quickSwitchCoordinator.setSpeedDialIds(ids) },
+        onTuneChannelNumber = { num -> quickSwitchCoordinator.tuneLiveChannelByNumber(num) },
+        onRemoteAudioControl = { action -> handleRemoteAudioControl(action) }
     )
 
     private val _remoteUiEvents = MutableSharedFlow<RemoteUiEvent>(extraBufferCapacity = 32)
@@ -756,25 +713,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(LauncherUiState())
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
-    private val epgCache = object : LinkedHashMap<String, Pair<Long, ChannelEpgData>>(97, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, ChannelEpgData>>?): Boolean {
-            return size > 96
-        }
-    }
-    private val uiEpgLruLock = Any()
-    private val uiEpgLru = object : LinkedHashMap<String, ChannelEpgData>(201, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ChannelEpgData>?): Boolean {
-            return size > 200
-        }
-    }
-    private val epgInFlightIds = mutableSetOf<String>()
-    private val pendingEpgData = LinkedHashMap<String, ChannelEpgData>()
-    private val epgSemaphore = Semaphore(4)
-
     private var dwellPreviewJob: Job? = null
     private var backgroundTeardownJob: Job? = null
     private var refreshJob: Job? = null
-    private var epgFlushJob: Job? = null
     private var bannerAutoHideJob: Job? = null
     private var autoTuneJob: Job? = null
     private var travelFallbackJob: Job? = null
@@ -863,6 +804,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         refreshFeedbackCounts()
         refreshAutomationAndWebhookCounts()
         LiveTimeshiftServer.wipeStaleSessions(application.cacheDir)
+        RemoteAudioStreamHub.onAutoIdleStop = {
+            _uiState.update { it.copy(tvMutedForRemoteListen = false) }
+        }
         startReminderTicker()
         startAutomationHeartbeat()
         localLlm.setOnServerStarted {
@@ -899,7 +843,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val port = webSettingsServer.start()
             embeddedTailscale.configureWebServerPort(port)
             refreshWebSettingsUrl(port = port)
-            applyCastReceiverState()
+            castCoordinator.applyReceiverState()
             Log.i(TAG, "Web settings server started on port $port (${_uiState.value.webSettingsUrl})")
         }.onFailure { err ->
             Log.w(TAG, "Failed to start web settings server: ${err.message}", err)
@@ -1075,7 +1019,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         durationMs = if (activePlaybackSeekable) activePlaybackDurationMs else 0L,
                         seekable = activePlaybackSeekable,
                         isPaused = activePlaybackPaused,
-                        programRemainingMinutes = prog?.remainingMinutes() ?: -1
+                        programRemainingMinutes = prog?.remainingMinutes() ?: -1,
+                        tvMutedForListen = state.tvMutedForRemoteListen,
+                        remoteAudioActive = RemoteAudioStreamHub.isActive
                     )
                 }
                 is FullscreenPlaybackTarget.CatchUp -> RemoteNowPlaying(
@@ -1096,7 +1042,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     positionMs = activePlaybackPositionMs,
                     durationMs = activePlaybackDurationMs,
                     seekable = true,
-                    isPaused = activePlaybackPaused
+                    isPaused = activePlaybackPaused,
+                    tvMutedForListen = state.tvMutedForRemoteListen,
+                    remoteAudioActive = RemoteAudioStreamHub.isActive
                 )
                 is FullscreenPlaybackTarget.Movie -> RemoteNowPlaying(
                     screen = "Movie Player",
@@ -1114,7 +1062,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     positionMs = activePlaybackPositionMs,
                     durationMs = activePlaybackDurationMs,
                     seekable = true,
-                    isPaused = activePlaybackPaused
+                    isPaused = activePlaybackPaused,
+                    tvMutedForListen = state.tvMutedForRemoteListen,
+                    remoteAudioActive = RemoteAudioStreamHub.isActive
                 )
                 is FullscreenPlaybackTarget.Episode -> RemoteNowPlaying(
                     screen = "Series Player",
@@ -1132,7 +1082,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     positionMs = activePlaybackPositionMs,
                     durationMs = activePlaybackDurationMs,
                     seekable = true,
-                    isPaused = activePlaybackPaused
+                    isPaused = activePlaybackPaused,
+                    tvMutedForListen = state.tvMutedForRemoteListen,
+                    remoteAudioActive = RemoteAudioStreamHub.isActive
                 )
                 is FullscreenPlaybackTarget.Cast -> RemoteNowPlaying(
                     screen = playback.source,
@@ -1150,7 +1102,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     positionMs = activePlaybackPositionMs,
                     durationMs = activePlaybackDurationMs,
                     seekable = true,
-                    isPaused = activePlaybackPaused
+                    isPaused = activePlaybackPaused,
+                    tvMutedForListen = state.tvMutedForRemoteListen,
+                    remoteAudioActive = RemoteAudioStreamHub.isActive
                 )
             }
         }
@@ -1187,8 +1141,41 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             canRestart = canRestart,
             aiCcEnabled = state.aiCcEnabled,
             aiCcListening = isAiCcListening(state),
-            nativeCcEnabled = state.nativeCcEnabled
+            nativeCcEnabled = state.nativeCcEnabled,
+            tvMutedForListen = state.tvMutedForRemoteListen,
+            remoteAudioActive = RemoteAudioStreamHub.isActive
         )
+    }
+
+    fun handleRemoteAudioControl(action: String): Pair<Boolean, String> {
+        return when (action.trim().lowercase()) {
+            "start" -> {
+                RemoteAudioStreamHub.ensureStarted()
+                true to "Phone audio stream ready"
+            }
+            "stop" -> {
+                RemoteAudioStreamHub.stopNow()
+                _uiState.update { it.copy(tvMutedForRemoteListen = false) }
+                true to "Stopped phone audio"
+            }
+            "mute_tv" -> {
+                _uiState.update { it.copy(tvMutedForRemoteListen = true) }
+                true to "TV muted for private listening"
+            }
+            "unmute_tv" -> {
+                _uiState.update { it.copy(tvMutedForRemoteListen = false) }
+                true to "TV unmuted"
+            }
+            "toggle_mute_tv" -> {
+                var next = false
+                _uiState.update {
+                    next = !it.tvMutedForRemoteListen
+                    it.copy(tvMutedForRemoteListen = next)
+                }
+                true to if (next) "TV muted for private listening" else "TV unmuted"
+            }
+            else -> false to "Invalid audio action '$action'"
+        }
     }
 
     private fun isAiCcListening(state: LauncherUiState): Boolean =
@@ -1490,7 +1477,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         _uiState.value.liveChannels.isEmpty()
 
                     if (credsChanged) {
-                        epgCache.clear()
+                        epgCoordinator.clearCache()
                         refreshCatalog(showLoading = _uiState.value.liveChannels.isEmpty())
                     }
                     if (settings.autoStartTailscale &&
@@ -1701,6 +1688,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private suspend fun handleRootMaintenance(action: String, value: Int?): Result<String> {
         val result = when (action) {
             "kill_background" -> rootTools.killBackgroundApps()
+            "restart_audio" -> rootTools.restartAudioServer()
             "apply_swappiness" -> {
                 val target = (value ?: _uiState.value.settings.swappinessProfile.value).coerceIn(0, 100)
                 rootTools.applySwappiness(target)
@@ -2034,111 +2022,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(pendingAutoTuneChannel = null, pendingAutoTuneSecondsLeft = 0) }
     }
 
-    private fun prefetchInitialEpg(channels: List<LiveChannel>) {
-        val settings = _uiState.value.settings
-        if (settings.demoMode) return
-        val baseUrl = _uiState.value.activeBaseUrl
-        if (baseUrl.isBlank()) return
+    private fun prefetchInitialEpg(channels: List<LiveChannel>) =
+        epgCoordinator.prefetchInitialEpg(channels)
 
-        channels.forEach { channel ->
-            viewModelScope.launch {
-                hydrateChannelEpg(channel, forceRefresh = false)
-            }
-        }
-    }
+    private suspend fun hydrateChannelEpg(channel: LiveChannel, forceRefresh: Boolean): LiveChannel =
+        epgCoordinator.hydrateChannelEpg(channel, forceRefresh)
 
-    private suspend fun hydrateChannelEpg(channel: LiveChannel, forceRefresh: Boolean): LiveChannel {
-        val settings = _uiState.value.settings
-        val baseUrl = _uiState.value.activeBaseUrl
-        if (settings.demoMode || baseUrl.isBlank()) return channel
-
-        val nowMs = System.currentTimeMillis()
-        val cached = epgCache[channel.streamId]
-        val epgData = if (!forceRefresh && cached != null && (nowMs - cached.first) < EPG_CACHE_TTL_MS) {
-            cached.second
-        } else {
-            epgSemaphore.withPermit {
-                runCatching {
-                    api.fetchChannelEpg(
-                        rawServerUrl = baseUrl,
-                        username = settings.username,
-                        password = settings.password,
-                        streamId = channel.streamId,
-                        serverTimezone = _uiState.value.accountInfo?.serverTimezone ?: "UTC",
-                        catchUpDays = channel.catchUpDays,
-                        nowMs = nowMs
-                    )
-                }.onSuccess { fetched ->
-                    epgCache[channel.streamId] = nowMs to fetched
-                }.getOrNull()
-            } ?: return channel
-        }
-
-        enqueueChannelEpgData(channel.streamId, epgData, immediate = forceRefresh)
-        return channel.withEpg(epgData)
-    }
-
-    private fun enqueueChannelEpgData(streamId: String, epgData: ChannelEpgData, immediate: Boolean) {
-        pendingEpgData[streamId] = epgData
-        if (immediate) {
-            epgFlushJob?.cancel()
-            flushPendingEpgUpdates()
-            return
-        }
-        if (epgFlushJob?.isActive == true) return
-        epgFlushJob = viewModelScope.launch {
-            delay(EPG_BATCH_FLUSH_MS)
-            flushPendingEpgUpdates()
-        }
-    }
-
-    private fun flushPendingEpgUpdates() {
-        if (pendingEpgData.isEmpty()) return
-        val batch = LinkedHashMap(pendingEpgData)
-        pendingEpgData.clear()
-        val epgSnapshot = synchronized(uiEpgLruLock) {
-            batch.forEach { (id, data) -> uiEpgLru[id] = data }
-            uiEpgLru.toMap()
-        }
-        _uiState.update { state ->
-            val updatedCatchUp = state.catchUpOverlay?.let { ov ->
-                val epg = batch[ov.channel.streamId]
-                if (epg != null) ov.copy(channel = ov.channel.withEpg(epg), isLoading = false) else ov
-            }
-            val updatedFocus = if (state.focusedTarget is FocusedTarget.Channel) {
-                val epg = batch[state.focusedTarget.channel.streamId]
-                if (epg != null) FocusedTarget.Channel(state.focusedTarget.channel.withEpg(epg)) else state.focusedTarget
-            } else {
-                state.focusedTarget
-            }
-            state.copy(
-                epgByStreamId = epgSnapshot,
-                focusedTarget = updatedFocus,
-                catchUpOverlay = updatedCatchUp
-            )
-        }
-    }
-
-    fun hydrateGuideChannels(channels: List<LiveChannel>) {
-        val state = _uiState.value
-        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) return
-        val nowMs = System.currentTimeMillis()
-        val toFetch = channels.filter { ch ->
-            val cached = epgCache[ch.streamId]
-            val isFresh = cached != null && (nowMs - cached.first) < EPG_CACHE_TTL_MS
-            !isFresh && ch.streamId !in epgInFlightIds
-        }
-        toFetch.forEach { ch ->
-            epgInFlightIds.add(ch.streamId)
-            viewModelScope.launch {
-                try {
-                    hydrateChannelEpg(ch, forceRefresh = false)
-                } finally {
-                    epgInFlightIds.remove(ch.streamId)
-                }
-            }
-        }
-    }
+    fun hydrateGuideChannels(channels: List<LiveChannel>) =
+        epgCoordinator.hydrateGuideChannels(channels)
 
     fun selectNavSection(section: HomeNavSection) {
         cancelLivePreview()
@@ -2304,6 +2195,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         channelList: List<LiveChannel>,
         streamUrl: String
     ) {
+        instantReplayRestoreJob?.cancel()
+        instantReplayRestoreJob = null
+        instantReplaySavedAiCc = null
+        instantReplaySavedNativeCc = null
+        quickSwitchCoordinator.cancelReminders()
         val currentPlayingId = (_uiState.value.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel?.streamId
             ?: _uiState.value.lastWatchedChannelId
         if (currentPlayingId.isNotBlank() && currentPlayingId != channel.streamId) {
@@ -2728,6 +2624,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closeFullscreenPlayer() {
+        instantReplayRestoreJob?.cancel()
+        instantReplayRestoreJob = null
+        instantReplaySavedAiCc = null
+        instantReplaySavedNativeCc = null
+        quickSwitchCoordinator.cancelReminders()
         sessionHistory.closeActiveChannelVisit()
         CaptionTranscriptBuffer.clearActiveSource()
         activePlaybackSeekable = false
@@ -2741,7 +2642,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     activeGameStats = null,
                     isLoadingGameStats = false,
                     activeSmartRecap = null,
-                    isLoadingSmartRecap = false
+                    isLoadingSmartRecap = false,
+                    tvMutedForRemoteListen = false
                 )
             )
         }
@@ -3016,7 +2918,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     if (targetB != null) {
                         viewModelScope.launch {
                             playLiveChannel(targetB)
-                            scheduleBounceReturnReminder(st.bounceChannelAName)
+                            quickSwitchCoordinator.scheduleBounceReturnReminder(st.bounceChannelAName)
                             showTemporaryBanner("Ad break on ${st.bounceChannelAName} → Flipped to ${targetB.name}")
                         }
                     }
@@ -4477,7 +4379,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val cacheKey = cleanMood.lowercase()
         val now = System.currentTimeMillis()
         if (!force) {
-            curatorCache[cacheKey]?.let { cached ->
+            synchronized(curatorCacheLock) { curatorCache[cacheKey] }?.let { cached ->
                 if (now - cached.generatedAtMs <= 15 * 60_000L) {
                     return cached
                 }
@@ -4516,7 +4418,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         )
-        curatorCache[cacheKey] = result
+        synchronized(curatorCacheLock) { curatorCache[cacheKey] = result }
         return result
     }
 
@@ -5141,111 +5043,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private val logoCacheLock = Any()
-    private val logoCacheMaxEntries = 100
-    private val logoCacheMaxBytes = 2 * 1024 * 1024
-    private var logoCacheBytes = 0
-    private val logoCache = object : LinkedHashMap<String, Pair<ByteArray, String>>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<ByteArray, String>>?): Boolean {
-            if (eldest != null && (size > logoCacheMaxEntries || logoCacheBytes > logoCacheMaxBytes)) {
-                logoCacheBytes -= eldest.value.first.size
-                return true
-            }
-            return false
-        }
-    }
+    private fun clearLogoCache() = channelLogoRepository.clear()
 
-    private fun clearLogoCache() {
-        synchronized(logoCacheLock) {
-            logoCache.clear()
-            logoCacheBytes = 0
-        }
-    }
-
-    private fun detectImageContentType(header: String?, bytes: ByteArray): String? {
-        val clean = header?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-        if (clean.startsWith("image/")) return clean
-        if (bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
-            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
-        ) return "image/png"
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
-        ) return "image/jpeg"
-        if (bytes.size >= 4 &&
-            bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte()
-        ) return "image/gif"
-        if (bytes.size >= 12 &&
-            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
-            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
-            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
-            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
-        ) return "image/webp"
-        val head = bytes.copyOfRange(0, minOf(bytes.size, 64)).toString(Charsets.UTF_8).trimStart()
-        if (head.startsWith("<svg") || head.startsWith("<?xml")) return "image/svg+xml"
-        return null
-    }
-
-    suspend fun fetchChannelLogo(streamId: String): Pair<ByteArray, String>? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    suspend fun fetchChannelLogo(streamId: String): Pair<ByteArray, String>? {
         val cleanId = streamId.trim()
-        if (cleanId.isBlank()) return@withContext null
-        val rawUrl = _uiState.value.liveChannels.firstOrNull { it.streamId == cleanId }?.logoUrl?.trim().orEmpty()
-        if (!rawUrl.startsWith("http://", ignoreCase = true) && !rawUrl.startsWith("https://", ignoreCase = true)) {
-            return@withContext null
-        }
-        synchronized(logoCacheLock) {
-            logoCache[cleanId]?.let { return@withContext it }
-        }
-        val builder = com.xtreamtv.launcher.data.network.AppHttpClient.shared.newBuilder()
-            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-        val proxyAddr = currentTailnetProxyAddr()
-        if (!proxyAddr.isNullOrBlank() && !rawUrl.contains("127.0.0.1") && !rawUrl.contains("localhost")) {
-            val host = proxyAddr.substringBefore(':').trim()
-            val port = proxyAddr.substringAfter(':', "").toIntOrNull()
-            if (host.isNotBlank() && port != null && port in 1..65535) {
-                builder.proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress(host, port)))
-            }
-        }
-        val req = okhttp3.Request.Builder()
-            .url(rawUrl)
-            .header("User-Agent", XtreamApi.USER_AGENT)
-            .get()
-            .build()
-        val fetched = runCatching {
-            builder.build().newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body ?: return@use null
-                val maxBytes = 512 * 1024
-                if (body.contentLength() > maxBytes) return@use null
-                val bytes = body.bytes()
-                if (bytes.isEmpty() || bytes.size > maxBytes) return@use null
-                val ct = detectImageContentType(resp.header("Content-Type"), bytes) ?: return@use null
-                bytes to ct
-            }
-        }.getOrNull() ?: return@withContext null
-        synchronized(logoCacheLock) {
-            val prev = logoCache.remove(cleanId)
-            if (prev != null) logoCacheBytes -= prev.first.size
-            logoCache[cleanId] = fetched
-            logoCacheBytes += fetched.first.size
-            while (logoCache.size > logoCacheMaxEntries || logoCacheBytes > logoCacheMaxBytes) {
-                val it = logoCache.entries.iterator()
-                if (!it.hasNext()) break
-                val eldest = it.next()
-                logoCacheBytes -= eldest.value.first.size
-                it.remove()
-            }
-        }
-        fetched
+        if (cleanId.isBlank()) return null
+        val rawUrl = _uiState.value.liveChannels.firstOrNull { it.streamId == cleanId }?.logoUrl.orEmpty()
+        return channelLogoRepository.fetchLogo(cleanId, rawUrl, currentTailnetProxyAddr())
     }
 
     fun onTrimMemoryPressure(severe: Boolean = true) {
-        epgCache.clear()
+        epgCoordinator.clearAllForTrim()
         clearLogoCache()
-        synchronized(uiEpgLruLock) { uiEpgLru.clear() }
         _uiState.update { it.copy(epgByStreamId = emptyMap()) }
         VideoFrameRingBuffer.clear()
         if (severe) {
@@ -6229,160 +6038,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         return if (raw.isBlank() || raw.equals("xtream", ignoreCase = true)) "Xtream TV" else raw
     }
 
-    private fun currentCastReceiversStatus(): CastReceiversStatus {
-        val airplayEnabled = castPrefs.getBoolean("airplay_enabled", true)
-        val dlnaEnabled = castPrefs.getBoolean("dlna_enabled", true)
-        return CastReceiversStatus(
-            airplayEnabled = airplayEnabled,
-            airplayRunning = airPlayReceiver.isRunning,
-            airplayPort = if (airPlayReceiver.port > 0) airPlayReceiver.port else AirPlayReceiver.DEFAULT_PORT,
-            dlnaEnabled = dlnaEnabled,
-            dlnaRunning = dlnaSsdpResponder.isRunning,
-            deviceName = castFriendlyName()
-        )
-    }
-
-    private fun applyCastReceiverState() {
-        val airplayEnabled = castPrefs.getBoolean("airplay_enabled", true)
-        val dlnaEnabled = castPrefs.getBoolean("dlna_enabled", true)
-        if (airplayEnabled && !airPlayReceiver.isRunning) {
-            runCatching { airPlayReceiver.start() }
-                .onFailure { Log.w(TAG, "AirPlay receiver failed to start: ${it.message}") }
-        } else if (!airplayEnabled && airPlayReceiver.isRunning) {
-            airPlayReceiver.stop()
-        }
-        if (dlnaEnabled && !dlnaSsdpResponder.isRunning) {
-            runCatching { dlnaSsdpResponder.start() }
-                .onFailure { Log.w(TAG, "DLNA SSDP responder failed to start: ${it.message}") }
-        } else if (!dlnaEnabled && dlnaSsdpResponder.isRunning) {
-            dlnaSsdpResponder.stop()
-        }
-    }
-
-    private fun updateCastReceivers(airplayEnabled: Boolean?, dlnaEnabled: Boolean?): CastReceiversStatus {
-        val ed = castPrefs.edit()
-        if (airplayEnabled != null) ed.putBoolean("airplay_enabled", airplayEnabled)
-        if (dlnaEnabled != null) ed.putBoolean("dlna_enabled", dlnaEnabled)
-        ed.apply()
-        applyCastReceiverState()
-        return currentCastReceiversStatus()
-    }
-
     suspend fun startCastPlayback(
         url: String,
         title: String = "",
         source: String = "Web Cast",
         positionSec: Double = 0.0,
         forcePlayer: Boolean = false
-    ): CastActionResult {
-        return when (val decision = CastUrlRouter.route(url, titleOverride = title, forcePlayer = forcePlayer)) {
-            is CastRouteDecision.Rejected -> CastActionResult(ok = false, mode = "error", message = decision.reason)
-            is CastRouteDecision.HandoffToApp -> {
-                val installed = _uiState.value.installedApps
-                val pkg = decision.packageCandidates.firstOrNull { cand ->
-                    installed.any { it.packageName.equals(cand, ignoreCase = true) }
-                }.orEmpty()
-                val res = deepLinkExecutor.openDeepLink(uri = decision.url, packageName = pkg, installed = installed)
-                CastActionResult(
-                    ok = res.ok,
-                    mode = "app_handoff",
-                    title = decision.appName,
-                    app = decision.appName,
-                    message = if (res.ok) "Opened in ${decision.appName}" else res.message
-                )
-            }
-            is CastRouteDecision.PlayInPlayer -> {
-                val target = FullscreenPlaybackTarget.Cast(
-                    id = java.util.UUID.randomUUID().toString().take(8),
-                    title = decision.title,
-                    subtitle = source,
-                    streamUrl = decision.url,
-                    source = source,
-                    mimeType = decision.mimeType,
-                    resumePositionMs = (positionSec * 1000.0).toLong().coerceAtLeast(0L),
-                    isLocalFile = false
-                )
-                activePlaybackPositionMs = target.resumePositionMs
-                activePlaybackDurationMs = 0L
-                activePlaybackPaused = false
-                _uiState.update {
-                    it.copy(
-                        fullscreenPlayback = target,
-                        isSettingsOpen = false,
-                        isWifiOverlayOpen = false,
-                        isTailscaleOverlayOpen = false,
-                        isCustomizeRowsOpen = false,
-                        isAssistantOverlayOpen = false,
-                        isCuratorOverlayOpen = false
-                    )
-                }
-                showTemporaryBanner("Casting: ${decision.title}")
-                CastActionResult(
-                    ok = true,
-                    mode = "player",
-                    title = decision.title,
-                    message = "Playing ${decision.title} on TV"
-                )
-            }
-        }
-    }
+    ): CastActionResult = castCoordinator.startCastPlayback(url, title, source, positionSec, forcePlayer)
 
-    private fun castLocalUpload(
-        input: java.io.InputStream,
-        contentLength: Long,
-        fileName: String,
-        contentType: String
-    ): CastActionResult {
-        val saved = castMediaCache.saveFromStream(input, contentLength, fileName, contentType)
-            .getOrElse { err ->
-                return CastActionResult(ok = false, mode = "error", message = err.message ?: "Upload failed")
-            }
-        val webPort = webSettingsServer.port
-        if (webPort <= 0) {
-            castMediaCache.clear()
-            return CastActionResult(ok = false, mode = "error", message = "Local web server not ready")
-        }
-        val localUrl = "http://127.0.0.1:$webPort/cast-media/${saved.token}"
-        val target = FullscreenPlaybackTarget.Cast(
-            id = saved.token.take(8),
-            title = saved.fileName.substringBeforeLast('.').ifBlank { saved.fileName },
-            subtitle = "Phone Upload",
-            streamUrl = localUrl,
-            source = "Upload",
-            mimeType = saved.mimeType,
-            resumePositionMs = 0L,
-            isLocalFile = true
-        )
-        activePlaybackPositionMs = 0L
-        activePlaybackDurationMs = 0L
-        activePlaybackPaused = false
-        _uiState.update {
-            it.copy(
-                fullscreenPlayback = target,
-                isSettingsOpen = false,
-                isWifiOverlayOpen = false,
-                isTailscaleOverlayOpen = false,
-                isCustomizeRowsOpen = false,
-                isAssistantOverlayOpen = false,
-                isCuratorOverlayOpen = false
-            )
-        }
-        showTemporaryBanner("Playing upload: ${target.title}")
-        return CastActionResult(
-            ok = true,
-            mode = "player",
-            title = target.title,
-            message = "Playing ${target.title} (${saved.sizeBytes / (1024L * 1024L).coerceAtLeast(1L)} MB)"
-        )
-    }
-
-    fun stopCasting() {
-        castMediaCache.clear()
-        val cur = _uiState.value.fullscreenPlayback
-        if (cur is FullscreenPlaybackTarget.Cast) {
-            closeFullscreenPlayer()
-        }
-    }
+    fun stopCasting() = castCoordinator.stopCasting()
 
     fun setActivePlaybackPaused(paused: Boolean) {
         activePlaybackPaused = paused
@@ -6394,208 +6058,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun currentBounceStatus(): BounceStatusSnapshot {
-        val st = _uiState.value
-        val curId = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel?.streamId.orEmpty()
-        return BounceStatusSnapshot(
-            channelAId = st.bounceChannelAId,
-            channelAName = st.bounceChannelAName,
-            channelBId = st.bounceChannelBId,
-            channelBName = st.bounceChannelBName,
-            autoFlipEnabled = st.bounceAutoFlipEnabled,
-            activeChannelId = curId,
-            inCommercial = st.inCommercialBreak
-        )
-    }
+    fun setBouncePair(channelAId: String?, channelBId: String?, autoFlip: Boolean? = null): BounceStatusSnapshot =
+        quickSwitchCoordinator.setBouncePair(channelAId, channelBId, autoFlip)
 
-    private fun handleBounceAction(
-        action: String,
-        channelAId: String?,
-        channelBId: String?,
-        slot: String?,
-        autoFlip: Boolean?
-    ): Pair<Boolean, String> {
-        return when (action) {
-            "set" -> {
-                setBouncePair(channelAId, channelBId, autoFlip)
-                true to "Updated 2-Game Flip pair"
-            }
-            "pin" -> pinCurrentAsBounceChannel(slot ?: "auto")
-            "flip" -> flipBounceChannel()
-            "auto" -> {
-                val enabled = autoFlip ?: !_uiState.value.bounceAutoFlipEnabled
-                _uiState.update { it.copy(bounceAutoFlipEnabled = enabled) }
-                true to if (enabled) "Auto-flip on ads enabled" else "Auto-flip on ads disabled"
-            }
-            "clear" -> {
-                clearBouncePair()
-                true to "Cleared 2-Game Flip pair"
-            }
-            else -> false to "Unknown bounce action '$action'"
-        }
-    }
+    fun pinCurrentAsBounceChannel(slot: String = "auto"): Pair<Boolean, String> =
+        quickSwitchCoordinator.pinCurrentAsBounceChannel(slot)
 
-    fun setBouncePair(channelAId: String?, channelBId: String?, autoFlip: Boolean? = null): BounceStatusSnapshot {
-        val st = _uiState.value
-        val curLive = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
-        val aId = channelAId?.trim() ?: st.bounceChannelAId.ifBlank { curLive?.streamId.orEmpty() }
-        val bId = channelBId?.trim() ?: st.bounceChannelBId
-        val aName = if (aId.isBlank()) "" else st.liveChannels.firstOrNull { it.streamId == aId }?.name ?: st.bounceChannelAName
-        val bName = if (bId.isBlank()) "" else st.liveChannels.firstOrNull { it.streamId == bId }?.name ?: st.bounceChannelBName
-        _uiState.update {
-            it.copy(
-                bounceChannelAId = aId,
-                bounceChannelAName = aName,
-                bounceChannelBId = bId,
-                bounceChannelBName = bName,
-                bounceAutoFlipEnabled = autoFlip ?: it.bounceAutoFlipEnabled
-            )
-        }
-        return currentBounceStatus()
-    }
+    fun flipBounceChannel(): Pair<Boolean, String> =
+        quickSwitchCoordinator.flipBounceChannel()
 
-    fun pinCurrentAsBounceChannel(slot: String = "auto"): Pair<Boolean, String> {
-        val st = _uiState.value
-        val cur = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
-            ?: return false to "Tune a live channel first."
-        val mode = slot.trim().lowercase()
-        val chosen = when (mode) {
-            "a" -> "a"
-            "b" -> "b"
-            else -> if (st.bounceChannelAId.isBlank() || st.bounceChannelAId == cur.streamId) "a" else "b"
-        }
-        return if (chosen == "a") {
-            _uiState.update {
-                it.copy(
-                    bounceChannelAId = cur.streamId,
-                    bounceChannelAName = cur.name,
-                    bounceChannelBId = if (it.bounceChannelBId == cur.streamId) "" else it.bounceChannelBId,
-                    bounceChannelBName = if (it.bounceChannelBId == cur.streamId) "" else it.bounceChannelBName
-                )
-            }
-            val msg = "Set Flip A: ${cur.name}"
-            showTemporaryBanner(msg)
-            true to msg
-        } else {
-            _uiState.update {
-                it.copy(
-                    bounceChannelBId = cur.streamId,
-                    bounceChannelBName = cur.name,
-                    bounceChannelAId = if (it.bounceChannelAId == cur.streamId) "" else it.bounceChannelAId,
-                    bounceChannelAName = if (it.bounceChannelAId == cur.streamId) "" else it.bounceChannelAName
-                )
-            }
-            val msg = "Set Flip B: ${cur.name}"
-            showTemporaryBanner(msg)
-            true to msg
-        }
-    }
+    fun clearBouncePair() = quickSwitchCoordinator.clearBouncePair()
 
-    fun flipBounceChannel(): Pair<Boolean, String> {
-        val st = _uiState.value
-        if (st.bounceChannelAId.isBlank() || st.bounceChannelBId.isBlank()) {
-            return false to "Set both Channel A and Channel B first."
-        }
-        val curId = (st.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel?.streamId.orEmpty()
-        val targetId = if (curId == st.bounceChannelAId) st.bounceChannelBId else st.bounceChannelAId
-        val targetCh = st.liveChannels.firstOrNull { it.streamId == targetId }
-            ?: return false to "Paired channel not found in catalog."
-        val flippingFromAInAd = curId == st.bounceChannelAId && st.inCommercialBreak
-        viewModelScope.launch {
-            playLiveChannel(targetCh)
-        }
-        if (flippingFromAInAd) {
-            scheduleBounceReturnReminder(st.bounceChannelAName)
-        } else {
-            bounceReturnReminderJob?.cancel()
-            bounceReturnReminderJob = null
-        }
-        val msg = "⇄ Flipped to ${targetCh.name}"
-        showTemporaryBanner(msg)
-        return true to msg
-    }
+    fun getSpeedDialChannels(): List<WebChannelSummary> =
+        quickSwitchCoordinator.getSpeedDialChannels()
 
-    fun clearBouncePair() {
-        bounceReturnReminderJob?.cancel()
-        bounceReturnReminderJob = null
-        _uiState.update {
-            it.copy(
-                bounceChannelAId = "",
-                bounceChannelAName = "",
-                bounceChannelBId = "",
-                bounceChannelBName = "",
-                bounceAutoFlipEnabled = false
-            )
-        }
-    }
+    fun setSpeedDialIds(streamIds: List<String>): List<WebChannelSummary> =
+        quickSwitchCoordinator.setSpeedDialIds(streamIds)
 
-    private fun scheduleBounceReturnReminder(channelAName: String) {
-        bounceReturnReminderJob?.cancel()
-        if (channelAName.isBlank()) return
-        bounceReturnReminderJob = viewModelScope.launch {
-            delay(150_000L)
-            showTemporaryBanner("Ad break on $channelAName likely ending — ⇄ Flip back when ready")
-        }
-    }
-
-    fun getSpeedDialChannels(): List<WebChannelSummary> {
-        val st = _uiState.value
-        if (st.liveChannels.isEmpty()) return emptyList()
-        val savedIds = speedDialPrefs.getString("stream_ids", "")
-            .orEmpty()
-            .split(',')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        val byId = st.liveChannels.associateBy { it.streamId }
-        val resolved = if (savedIds.isNotEmpty()) {
-            savedIds.mapNotNull { byId[it] }
-        } else {
-            val favs = st.liveChannels.filter { it.streamId in st.settings.favoriteChannelIds }
-            (if (favs.isNotEmpty()) favs else st.liveChannels).take(8)
-        }
-        val catNames = st.liveCategories.associate { it.id to it.name }
-        return resolved.take(8).map { ch ->
-            val curProg = ch.resolvedCurrentProgram(st.epgByStreamId)
-            WebChannelSummary(
-                streamId = ch.streamId,
-                number = ch.number,
-                name = ch.name,
-                categoryId = ch.categoryId,
-                categoryName = catNames[ch.categoryId].orEmpty(),
-                hasCatchUp = ch.hasCatchUp,
-                isFavorite = ch.streamId in st.settings.favoriteChannelIds,
-                currentProgramTitle = curProg?.title.orEmpty(),
-                remainingMinutes = curProg?.remainingMinutes(),
-                hasLogo = !ch.logoUrl.isNullOrBlank()
-            )
-        }
-    }
-
-    fun setSpeedDialIds(streamIds: List<String>): List<WebChannelSummary> {
-        val validSet = _uiState.value.liveChannels.map { it.streamId }.toSet()
-        val clean = streamIds.map { it.trim() }
-            .filter { it.isNotEmpty() && (validSet.isEmpty() || it in validSet) }
-            .distinct()
-            .take(8)
-        speedDialPrefs.edit().putString("stream_ids", clean.joinToString(",")).apply()
-        return getSpeedDialChannels()
-    }
-
-    fun tuneLiveChannelByNumber(rawNumber: String): Pair<Boolean, String> {
-        val clean = rawNumber.trim()
-        if (clean.isEmpty()) return false to "Enter a channel number"
-        val numeric = clean.toIntOrNull()
-        val channels = _uiState.value.liveChannels
-        val match = channels.firstOrNull { it.number.trim() == clean }
-            ?: (if (numeric != null) channels.firstOrNull { it.number.trim().toIntOrNull() == numeric } else null)
-            ?: return false to "No channel #$clean"
-        viewModelScope.launch {
-            closeTransientOverlays()
-            playLiveChannel(match)
-        }
-        return true to "Tuned #${match.number} ${match.name}"
-    }
+    fun tuneLiveChannelByNumber(rawNumber: String): Pair<Boolean, String> =
+        quickSwitchCoordinator.tuneLiveChannelByNumber(rawNumber)
 
     private fun getLiveTranscriptPayload(minutes: Int = 30, limit: Int = 120): LiveTranscriptSnapshot {
         val st = _uiState.value
@@ -6624,7 +6105,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
         dwellPreviewJob?.cancel()
         refreshJob?.cancel()
-        epgFlushJob?.cancel()
+        epgCoordinator.cancelFlush()
         bannerAutoHideJob?.cancel()
         autoTuneJob?.cancel()
         travelFallbackJob?.cancel()
@@ -6634,7 +6115,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         backgroundAiPreGenJob?.cancel()
         sleepTimerJob?.cancel()
         instantReplayRestoreJob?.cancel()
-        bounceReturnReminderJob?.cancel()
+        quickSwitchCoordinator.cancelReminders()
         voiceRecorder.cancel()
         systemStt.cancel()
         assistantSpeakJob?.cancel()
@@ -6651,16 +6132,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             networkCallbackRegistered = false
         }
         webSettingsServer.stop()
-        airPlayReceiver.stop()
-        dlnaSsdpResponder.stop()
-        castMediaCache.clear()
+        RemoteAudioStreamHub.stopNow()
+        castCoordinator.shutdown()
         embeddedTailscale.disconnect()
     }
 
     companion object {
         private const val TAG = "XtreamLauncher"
-        private const val EPG_CACHE_TTL_MS = 5 * 60_000L
-        private const val EPG_BATCH_FLUSH_MS = 350L
         private const val BACKGROUND_TEARDOWN_DEBOUNCE_MS = 20_000L
         private const val BACKGROUND_AI_POLL_INTERVAL_MS = 30_000L
         private const val BACKGROUND_AI_INITIAL_DELAY_MS = 90_000L

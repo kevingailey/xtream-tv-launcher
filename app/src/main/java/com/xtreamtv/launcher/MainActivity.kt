@@ -230,6 +230,7 @@ class MainActivity : ComponentActivity() {
                             onSetAiCcEnabled = viewModel::setAiCcEnabled,
                             onSetNativeCcEnabled = viewModel::setNativeCcEnabled,
                             onToggleBufferProfile = viewModel::toggleBufferProfile,
+                            tvMutedForRemoteListen = uiState.tvMutedForRemoteListen,
                             bounceChannelAId = uiState.bounceChannelAId,
                             bounceChannelAName = uiState.bounceChannelAName,
                             bounceChannelBId = uiState.bounceChannelBId,
