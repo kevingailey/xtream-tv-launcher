@@ -248,4 +248,33 @@ class CatchMeUpServiceTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun extractBroadcastNetworkKeyNormalizesDuplicatesAndRespectsSpecificity() {
+        assertEquals("ABC", CatchMeUpService.extractBroadcastNetworkKey("US: ABC"))
+        assertEquals("ABC", CatchMeUpService.extractBroadcastNetworkKey("ABC (KMGH) Denver CO"))
+        assertEquals("ABC", CatchMeUpService.extractBroadcastNetworkKey("CO | Denver | ABC KMGH"))
+        assertEquals("FOX NEWS", CatchMeUpService.extractBroadcastNetworkKey("FOX NEWS HD"))
+        assertEquals("FOX", CatchMeUpService.extractBroadcastNetworkKey("US: FOX"))
+        assertEquals("ESPN2", CatchMeUpService.extractBroadcastNetworkKey("ESPN2 (1080p)"))
+        assertEquals("ESPN", CatchMeUpService.extractBroadcastNetworkKey("ESPN (1080p)"))
+        assertEquals("USA", CatchMeUpService.extractBroadcastNetworkKey("USA Network HD"))
+        assertEquals(null, CatchMeUpService.extractBroadcastNetworkKey("Random PPV Event"))
+    }
+
+    @Test
+    fun fallbackEntitiesExcludeConversationalStopWords() = runTest {
+        val svc = CatchMeUpService(OpenAiAssistantClient())
+        val res = svc.buildSmartRecap(
+            title = "US: ABC",
+            subtitle = "US: ABC",
+            description = "",
+            transcript = "Did he give you any details? They said Denver might trade for Jokic tonight.",
+            settings = LauncherSettings(assistantChatModel = "", assistantApiKey = "")
+        )
+        val names = res.entities.map { it.name }
+        assertFalse("Common starter 'Did' must not be an entity", names.contains("Did"))
+        assertFalse("Common starter 'They' must not be an entity", names.contains("They"))
+        assertTrue("Proper nouns should still be extracted", names.contains("Denver") || names.contains("Jokic"))
+    }
 }

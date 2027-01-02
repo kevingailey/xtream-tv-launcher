@@ -2378,6 +2378,22 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             settingsRepository.updateLastWatchedChannelId(channel.streamId)
+            val currentState = _uiState.value
+            if (!currentState.settings.demoMode && channel.resolvedCurrentProgram(currentState.epgByStreamId) == null) {
+                val hydrated = runCatching { hydrateChannelEpg(channel, forceRefresh = false) }.getOrNull()
+                val title = hydrated?.resolvedCurrentProgram(_uiState.value.epgByStreamId)?.title
+                    ?: hydrated?.currentProgram?.title
+                if (!title.isNullOrBlank()) {
+                    val cur = (_uiState.value.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+                    if (cur?.streamId == channel.streamId) {
+                        CaptionTranscriptBuffer.setActiveSource(
+                            streamId = channel.streamId,
+                            channelName = channel.name,
+                            showTitle = title
+                        )
+                    }
+                }
+            }
         }
         sessionHistory.recordChannelTune(
             streamId = channel.streamId,
@@ -2800,7 +2816,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             settingsRepository.updateLastWatchedChannelId(nextChannel.streamId)
-            hydrateChannelEpg(nextChannel, forceRefresh = false)
+            val hydrated = runCatching { hydrateChannelEpg(nextChannel, forceRefresh = false) }.getOrNull()
+            val title = hydrated?.resolvedCurrentProgram(_uiState.value.epgByStreamId)?.title
+                ?: hydrated?.currentProgram?.title
+            if (!title.isNullOrBlank()) {
+                val cur = (_uiState.value.fullscreenPlayback as? FullscreenPlaybackTarget.Live)?.channel
+                if (cur?.streamId == nextChannel.streamId) {
+                    CaptionTranscriptBuffer.setActiveSource(
+                        streamId = nextChannel.streamId,
+                        channelName = nextChannel.name,
+                        showTitle = title
+                    )
+                }
+            }
         }
     }
 
@@ -4456,11 +4484,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val nowMs = System.currentTimeMillis()
         if (!forceCloud && !preferLocalOnly) {
             cachedSmartRecap?.takeIf {
-                val maxAge = if (it.isAiResult) BACKGROUND_AI_CACHE_MAX_AGE_MS else BACKGROUND_AI_FALLBACK_TTL_MS
-                it.mediaKey == mediaKey &&
+                it.isAiResult &&
+                    it.mediaKey == mediaKey &&
                     it.playbackGen == startGen &&
                     it.minutes == mins &&
-                    nowMs - it.generatedAtMs <= maxAge
+                    nowMs - it.generatedAtMs <= BACKGROUND_AI_CACHE_MAX_AGE_MS
             }?.let { entry ->
                 val baseSrc = entry.result.source.substringBefore(" (")
                 return entry.result.copy(source = "$baseSrc${formatAgeSuffix(entry.generatedAtMs, nowMs)}")
@@ -4477,6 +4505,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     liveProg = hydrated?.resolvedCurrentProgram(_uiState.value.epgByStreamId)
                         ?: hydrated?.currentProgram
                         ?: target.channel.resolvedCurrentProgram(_uiState.value.epgByStreamId)
+                }
+                if (liveProg == null) {
+                    val netKey = CatchMeUpService.extractBroadcastNetworkKey(target.channel.name)
+                    if (netKey != null) {
+                        val epgSnapshot = _uiState.value.epgByStreamId
+                        val siblings = _uiState.value.liveChannels.filter { ch ->
+                            ch.streamId != target.channel.streamId &&
+                                ch.epgChannelId != target.channel.epgChannelId &&
+                                CatchMeUpService.extractBroadcastNetworkKey(ch.name) == netKey
+                        }
+                        liveProg = siblings.firstNotNullOfOrNull { it.resolvedCurrentProgram(epgSnapshot) }
+                        if (liveProg == null) {
+                            for (sibling in siblings.filter { !it.epgChannelId.isNullOrBlank() }.take(2)) {
+                                val hydratedSib = withTimeoutOrNull(1_500L) {
+                                    runCatching { hydrateChannelEpg(sibling, forceRefresh = false) }.getOrNull()
+                                }
+                                val sibProg = hydratedSib?.resolvedCurrentProgram(_uiState.value.epgByStreamId)
+                                    ?: hydratedSib?.currentProgram
+                                if (sibProg != null) {
+                                    liveProg = sibProg
+                                    break
+                                }
+                            }
+                        }
+                    }
                 }
                 listOf(
                     liveProg?.title ?: target.channel.name,
@@ -4525,7 +4578,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             CaptionTimelineCache.recentTextBefore(mediaKey, positionMs, mins * 60_000L)
                 .ifBlank { if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else "" }
         } else {
-            if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
+            val liveBuf = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(mins * 60) else ""
+            liveBuf.ifBlank { CaptionTimelineCache.recentTextBefore(mediaKey, positionMs, mins * 60_000L) }
         }
         val liveCaptionsShort = if (isAiCcListening(state)) CaptionTranscriptBuffer.recentText(90) else ""
         val matchedGame = SportsEpgEnricher.resolvePlayingGame(target, games, state.sportsByChannelId, liveCaptionsShort, state.epgByStreamId)
@@ -4605,7 +4659,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val stillSame = playbackGeneration.get() == startGen &&
             _uiState.value.fullscreenPlayback?.let { CaptionTimelineCache.mediaKeyFor(it) } == mediaKey
         val isWaitingForContext = !built.usedLlm && built.source == "Waiting for Context"
-        if (stillSame && !isWaitingForContext && (built.usedLlm || preferLocalOnly || gameSummary != null)) {
+        if (stillSame && !isWaitingForContext && (built.usedLlm || gameSummary != null)) {
             cachedSmartRecap = CachedSmartRecapEntry(
                 mediaKey = mediaKey,
                 result = built,

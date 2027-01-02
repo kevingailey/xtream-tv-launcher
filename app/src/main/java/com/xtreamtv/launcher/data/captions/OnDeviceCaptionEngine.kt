@@ -255,6 +255,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         var lastText = ""
         var utteranceStartPosMs = -1L
         var utteranceLastPosMs = -1L
+        var utteranceStartWallMs = 0L
         var spanStartPosMs = -1L
         var spanLastPosMs = -1L
         var spanLastFlushPosMs = -1L
@@ -280,6 +281,9 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
             if (released) break
             if (resetRequested) {
                 resetRequested = false
+                if (lastText.isNotBlank()) {
+                    CaptionTranscriptBuffer.recordFinal(lastText, mediaPosMs = chunkMediaPosMs)
+                }
                 formatter.clear()
                 localVad.reset()
                 localRecognizer.reset(localStream)
@@ -289,6 +293,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                 lastCaptionEmitMs = 0L
                 utteranceStartPosMs = -1L
                 utteranceLastPosMs = -1L
+                utteranceStartWallMs = 0L
                 spanStartPosMs = -1L
                 spanLastPosMs = -1L
                 spanLastFlushPosMs = -1L
@@ -348,6 +353,9 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                             localRecognizer.decode(localStream)
                         }
                         val text = localRecognizer.getResult(localStream).text.trim()
+                        if (text.isNotEmpty() && utteranceStartWallMs == 0L) {
+                            utteranceStartWallMs = nowMs
+                        }
                         if (text.isNotEmpty() && chunkMediaPosMs >= 0L) {
                             if (utteranceStartPosMs < 0L) utteranceStartPosMs = chunkMediaPosMs
                             utteranceLastPosMs = chunkMediaPosMs
@@ -363,7 +371,9 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                                 onSpeechCueForDetector?.invoke(text, chunkMediaPosMs)
                             }
                         }
-                        if (localRecognizer.isEndpoint(localStream)) {
+                        val shouldFlushContinuous = text.length >= MAX_CONTINUOUS_UTTERANCE_CHARS ||
+                            (utteranceStartWallMs > 0L && (nowMs - utteranceStartWallMs) >= MAX_CONTINUOUS_UTTERANCE_MS && text.length >= 24)
+                        if (localRecognizer.isEndpoint(localStream) || shouldFlushContinuous) {
                             if (text.isNotEmpty()) {
                                 Log.i(TAG, "Caption: $text")
                                 formatter.commitEndpoint(text)
@@ -382,6 +392,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                             lastText = ""
                             utteranceStartPosMs = -1L
                             utteranceLastPosMs = -1L
+                            utteranceStartWallMs = 0L
                             localRecognizer.reset(localStream)
                         }
                     } else if (lastText.isNotEmpty()) {
@@ -400,6 +411,7 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
                         lastText = ""
                         utteranceStartPosMs = -1L
                         utteranceLastPosMs = -1L
+                        utteranceStartWallMs = 0L
                         lastCaptionEmitMs = nowMs
                         localRecognizer.reset(localStream)
                     } else if (lastCaptionEmitMs > 0L && (nowMs - lastCaptionEmitMs) >= STALE_CLEAR_MS) {
@@ -421,6 +433,8 @@ class OnDeviceCaptionEngine(private val modelPaths: AiCaptionModelPaths) {
         private const val VAD_WINDOW_SIZE = 512 // 32 ms @ 16 kHz
         private const val SPEECH_HANGOVER_MS = 850L
         private const val STALE_CLEAR_MS = 5_000L
+        private const val MAX_CONTINUOUS_UTTERANCE_MS = 10_000L
+        private const val MAX_CONTINUOUS_UTTERANCE_CHARS = 160
     }
 }
 

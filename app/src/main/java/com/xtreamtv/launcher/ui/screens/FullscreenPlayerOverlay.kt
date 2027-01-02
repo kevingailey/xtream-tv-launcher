@@ -1022,7 +1022,7 @@ fun FullscreenPlayerOverlay(
             onPlaybackPositionTick(curPos)
             onPlaybackMetaTick(curPos, exoPlayer.duration.coerceAtLeast(0L), !exoPlayer.isPlaying)
 
-            if (aiCcEngineActive) {
+            if (aiCcEngineActive && target !is FullscreenPlaybackTarget.Live) {
                 val cachedNow = CaptionTimelineCache.isPositionCached(mediaKey, curPos)
                 if (cachedNow) {
                     if (!replayingCachedCc) {
@@ -1044,7 +1044,7 @@ fun FullscreenPlayerOverlay(
             } else {
                 if (replayingCachedCc) replayingCachedCc = false
                 if (cachedCaptionLines.isNotEmpty()) cachedCaptionLines = emptyList()
-                audioTap.tapEnabled = RemoteAudioStreamHub.isActive
+                audioTap.tapEnabled = (aiCcEngineActive && readyModel) || RemoteAudioStreamHub.isActive
             }
 
             val stepDelay = if (aiCcEnabled) 200L else 1_000L

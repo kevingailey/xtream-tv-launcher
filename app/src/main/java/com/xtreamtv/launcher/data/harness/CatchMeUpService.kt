@@ -728,7 +728,11 @@ class CatchMeUpService(
             "The", "This", "That", "There", "Here", "What", "When", "Where", "Which", "While",
             "After", "Before", "About", "Because", "Right", "Going", "Today", "Tonight", "Again",
             "Just", "Back", "Down", "From", "With", "Have", "Will", "Would", "Could", "Should",
-            "Yeah", "Okay", "Well", "Look", "Good", "Great", "Very", "Much", "Some", "More"
+            "Yeah", "Okay", "Well", "Look", "Good", "Great", "Very", "Much", "Some", "More",
+            "Did", "Does", "Done", "Are", "Was", "Were", "Can", "How", "Why", "Who", "Don", "Let",
+            "They", "Their", "These", "Those", "Your", "You", "Yes", "Wait", "Hey", "Really",
+            "Think", "Know", "Come", "Take", "Make", "Give", "Said", "Say", "Tell", "Got", "Get",
+            "See", "Need", "Want"
         )
         val counts = LinkedHashMap<String, Int>()
         val titleLower = title.lowercase()
@@ -755,6 +759,45 @@ class CatchMeUpService(
             "switch and save", "terms apply", "download the app", "sponsored by",
             "brought to you by", "prescription", "offer ends", "participating locations"
         )
+
+        private val regionPrefixRegex = Regex("""^(?:US|UK|CA)\s*[:|\-]\s*""", RegexOption.IGNORE_CASE)
+        private val parensRegex = Regex("""\([^)]*\)""")
+        private val channelQualityTagRegex = Regex("""\b(?:HD|FHD|UHD|SD|4K|1080P|720P|60FPS|RAW|HEVC|H265)\b""", RegexOption.IGNORE_CASE)
+        private val channelSeparatorRegex = Regex("""[:|/_\-]+""")
+        private val broadcastNetworkMatchers: List<Pair<String, Regex>> = listOf(
+            "FOX BUSINESS", "FOX NEWS", "ESPN NEWS", "ESPNEWS", "ESPN2", "ESPNU",
+            "FS1", "FS2", "NFL NETWORK", "NBA TV", "MLB NETWORK", "NHL NETWORK",
+            "GOLF CHANNEL", "BIG TEN", "SEC NETWORK", "ACC NETWORK", "COMEDY CENTRAL",
+            "TRU TV", "FOOD NETWORK", "ANIMAL PLANET", "NAT GEO", "CARTOON NETWORK",
+            "DISNEY CHANNEL", "DISNEY XD", "CBSSN", "NBCSN", "MYNETWORKTV",
+            "NICKELODEON", "SHOWTIME", "DISCOVERY", "PARAMOUNT", "UNIVISION",
+            "TELEMUNDO", "FREEFORM", "HALLMARK", "LIFETIME", "HISTORY", "PEACOCK",
+            "MSNBC", "CNBC", "ESPN", "SYFY", "STARZ", "BRAVO", "HGTV", "A&E",
+            "FXX", "ABC", "CBS", "NBC", "FOX", "PBS", "TNT", "TBS", "USA", "CNN",
+            "AMC", "HBO", "TLC", "ION", "CW", "FX"
+        ).sortedByDescending { it.length }.map { key ->
+            key to Regex("""(?<![A-Z0-9])${Regex.escape(key)}(?![A-Z0-9])""")
+        }
+
+        internal fun extractBroadcastNetworkKey(channelName: String): String? {
+            if (channelName.isBlank()) return null
+            val cleaned = channelName
+                .trim()
+                .replace(regionPrefixRegex, "")
+                .replace(parensRegex, " ")
+                .replace(channelQualityTagRegex, " ")
+                .replace(channelSeparatorRegex, " ")
+                .replace(whitespaceRegex, " ")
+                .trim()
+                .uppercase()
+            if (cleaned.isEmpty()) return null
+            for ((key, regex) in broadcastNetworkMatchers) {
+                if (regex.containsMatchIn(cleaned)) {
+                    return if (key == "ESPN NEWS") "ESPNEWS" else key
+                }
+            }
+            return null
+        }
 
         internal fun filterBroadcastCaptions(raw: String, maxChars: Int): String {
             val trimmed = raw.trim()
