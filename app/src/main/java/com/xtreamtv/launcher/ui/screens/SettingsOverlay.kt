@@ -1076,15 +1076,24 @@ fun SettingsOverlay(
                 ) { onToggleAssistantSmartRouting(!state.settings.assistantSmartRouting) }
             }
 
-            SettingsCard("Root Power Tools (DNS, Memory & Button Remap)") {
+            SettingsCard("System Health & Power Tools") {
                 val health = state.systemHealth
                 val tempText = health.socTempC?.let { "%.1f°C".format(it) } ?: "—"
-                val rootLabel = if (health.hasRoot) "Root Active" else "Root Status Pending"
+                val modeLabel = if (health.hasRoot) "Root Active" else "Standard Mode (No Root)"
+                val zramSegment = if (health.zramTotalMb > 0) " · ZRAM ${health.zramUsedMb}/${health.zramTotalMb} MB" else ""
                 Text(
-                    "$rootLabel · SoC $tempText · RAM ${health.memUsedMb}/${health.memTotalMb} MB · ZRAM ${health.zramUsedMb}/${health.zramTotalMb} MB",
+                    "${health.platformLabel} · $modeLabel · SoC $tempText · RAM ${health.memUsedMb}/${health.memTotalMb} MB$zramSegment",
                     color = TvColors.TextSecondary,
                     fontSize = 12.sp
                 )
+                if (!health.hasRoot) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Non-root device detected — OTA updates use the Android installer; root-only tools below require su/Magisk/KernelSU.",
+                        color = TvColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SettingsBtn("Refresh Health", onClick = onRefreshSystemHealth)
@@ -1093,7 +1102,11 @@ fun SettingsOverlay(
                     SettingsBtn("Sleep TV (CEC)") { onHdmiCecPower("sleep") }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("OTA Self-Updater (Root · GitHub Releases)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Text(
+                    "OTA Self-Updater (GitHub Releases · ${if (health.hasRoot) "Silent Root" else "Android Installer"})",
+                    color = TvColors.TextMuted,
+                    fontSize = 12.sp
+                )
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = otaRepoInput,
@@ -1195,7 +1208,7 @@ fun SettingsOverlay(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                Text("Fire TV Remote Button Remapper (Root)", color = TvColors.TextMuted, fontSize = 12.sp)
+                Text("Remote Button Remapper (Root)", color = TvColors.TextMuted, fontSize = 12.sp)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsPill("Remapper: ON", state.settings.buttonRemapEnabled) { onToggleButtonRemapEnabled(true) }
@@ -1222,6 +1235,14 @@ fun SettingsOverlay(
 
                 Spacer(Modifier.height(12.dp))
                 Text("Amazon Background Trim & Bloat (Root)", color = TvColors.TextMuted, fontSize = 12.sp)
+                if (!state.systemHealth.isFireOs) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Fire TV only — not applicable on ${state.systemHealth.platformLabel}",
+                        color = TvColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsPill("Trim on Boot: ON", state.settings.trimAmazonAppsOnBoot) { onToggleTrimAmazonAppsOnBoot(true) }

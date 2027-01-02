@@ -2416,6 +2416,7 @@
             <button type="button" class="btn btn-primary" id="btnOtaInstall">Download &amp; Install</button>
           </div>
           <div class="status-msg" id="otaStatus">Tap Check to inspect latest release.</div>
+          <div class="field-hint" style="margin-top:6px">Uses silent root install when rooted, or opens Android installer on TV.</div>
         </div>
       </div>
 
@@ -3827,8 +3828,11 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       if (tvScreenBlobUrl) URL.revokeObjectURL(tvScreenBlobUrl);
       tvScreenBlobUrl = objUrl;
     } catch (_) {
+      const cap = appState.capabilities || {};
       msg.style.display = "block";
-      msg.textContent = "Screenshot unavailable (requires root).";
+      msg.textContent = cap.hasRoot === false
+        ? "Start live video playback to preview screen (full UI screenshot requires root)."
+        : "Screenshot unavailable.";
     } finally {
       tvScreenInFlight = false;
     }
@@ -5586,13 +5590,83 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   });
 
   // Root Health, DNS, MAC, Bloat, Wi-Fi Creds
+  function applyPlatformCapabilities(cap) {
+    if (!cap) return;
+    const hasRoot = Boolean(cap.hasRoot);
+    const isFireOs = Boolean(cap.isFireOs);
+    const platformLabel = cap.platformLabel || "Android TV";
+    const rootOnlyIds = [
+      "btnRootKillBg", "btnRootZram1g", "btnRootRestartAudio", "btnRootReboot",
+      "btnSettingsDnsApply", "btnNetDnsApply", "btnNetMacApply", "btnNetMacRestore",
+      "btnRevealWifiCreds", "btnTurboOptimize"
+    ];
+    rootOnlyIds.forEach(id => {
+      const node = el(id);
+      if (node) {
+        node.disabled = !hasRoot;
+        if (!hasRoot) node.title = "Requires root access";
+        else node.removeAttribute("title");
+      }
+    });
+    const bloatIds = ["btnAmazonTrimNow", "btnAmazonDisableBloat", "btnAmazonEnableBloat"];
+    bloatIds.forEach(id => {
+      const node = el(id);
+      if (node) {
+        node.disabled = !hasRoot || !isFireOs;
+        if (!isFireOs) node.title = "Fire TV only";
+        else if (!hasRoot) node.title = "Requires root access";
+        else node.removeAttribute("title");
+      }
+    });
+    if (!isFireOs) {
+      const summary = el("amazonBloatSummary");
+      if (summary) summary.textContent = "Fire TV only — not applicable on " + platformLabel + ".";
+    }
+    ["tv_wake", "tv_sleep"].forEach(act => {
+      document.querySelectorAll('[data-remote-action="' + act + '"]').forEach(btn => {
+        btn.disabled = !hasRoot;
+        if (!hasRoot) btn.title = "Requires root (HDMI-CEC)";
+        else btn.removeAttribute("title");
+      });
+    });
+    const screenMsg = el("tvScreenMsg");
+    if (screenMsg && !hasRoot) {
+      screenMsg.textContent = "Captures active video playback (full UI screenshot requires root).";
+    }
+    const healthMsg = el("rootHealthMsg");
+    if (healthMsg && !hasRoot && !healthMsg.textContent.trim()) {
+      showInlineMsg("rootHealthMsg", "Root not detected on this device — root-only tools are disabled. Tap Refresh after granting su.", "info");
+    }
+  }
   function renderRootHealth(h) {
     if (!h) return;
-    const temp = h.socTempC != null ? (h.socTempC.toFixed(1) + "°C") : "—";
-    el("rootHealthTitle").textContent = (h.hasRoot ? "Root Active" : "Root Unavailable") + " · SoC " + temp + " · Swappiness " + h.swappiness;
-    el("rootHealthMeta").textContent = "RAM " + h.memUsedMb + "/" + h.memTotalMb + " MB (free " + h.memAvailableMb + " MB) · ZRAM " + h.zramUsedMb + "/" + h.zramTotalMb + " MB";
+    const hasRoot = Boolean(h.hasRoot);
+    const platformLabel = h.platformLabel || (appState.capabilities && appState.capabilities.platformLabel) || "Android TV";
+    const isFireOs = h.isFireOs != null ? Boolean(h.isFireOs) : Boolean(appState.capabilities && appState.capabilities.isFireOs);
+    appState.capabilities = {
+      hasRoot,
+      platform: h.platform || (appState.capabilities && appState.capabilities.platform) || "ANDROID_TV",
+      platformLabel,
+      isFireOs
+    };
+    const temp = h.socTempC != null ? (h.socTempC.toFixed(1) + "°C") : null;
+    const parts = [platformLabel, hasRoot ? "Root Active" : "Standard Mode (No Root)"];
+    if (temp) parts.push("SoC " + temp);
+    if (hasRoot && h.swappiness != null) parts.push("Swappiness " + h.swappiness);
+    el("rootHealthTitle").textContent = parts.join(" · ");
+    const metaParts = ["RAM " + (h.memUsedMb || 0) + "/" + (h.memTotalMb || 0) + " MB (free " + (h.memAvailableMb || 0) + " MB)"];
+    if (h.uptimeSec > 0) {
+      const mins = Math.floor(h.uptimeSec / 60);
+      const hrs = Math.floor(mins / 60);
+      metaParts.push("Uptime " + (hrs > 0 ? (hrs + "h " + (mins % 60) + "m") : (mins + "m")));
+    }
+    if (h.zramTotalMb > 0) {
+      metaParts.push("ZRAM " + (h.zramUsedMb || 0) + "/" + h.zramTotalMb + " MB");
+    }
+    el("rootHealthMeta").textContent = metaParts.join(" · ");
     el("netMacSummary").textContent = "Current: " + (h.wifiMacCurrent || "—") + " · Factory: " + (h.wifiMacFactory || "—");
-    el("rootRemapStatus").textContent = h.remapperRunning ? ("Listening on " + (h.remapperDevice || "input")) : "Remapper inactive";
+    el("rootRemapStatus").textContent = h.remapperRunning ? ("Listening on " + (h.remapperDevice || "input")) : (hasRoot ? "Remapper inactive" : "Requires root access");
+    applyPlatformCapabilities(appState.capabilities);
   }
   async function refreshRootHealth() {
     try { const res = await fetch("/api/root/health"); if (res.ok) renderRootHealth(await res.json()); } catch (_) {}
@@ -5629,7 +5703,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     }
   });
   el("btnRootReboot").addEventListener("click", async () => {
-    if (!confirm("Reboot the Fire TV Stick now?")) return;
+    if (!confirm("Reboot the TV now?")) return;
     const res = await fetch("/api/root/maintenance", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "reboot" }) });
     const d = await res.json().catch(() => ({}));
     showInlineMsg("rootHealthMsg", d.message || d.error || "Rebooting…", res.ok ? "ok" : "err");
@@ -5674,9 +5748,23 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   });
 
   async function refreshAmazonBloat() {
+    const cap = appState.capabilities;
+    if (cap && (!cap.isFireOs || !cap.hasRoot)) {
+      const summary = el("amazonBloatSummary");
+      if (summary) {
+        summary.textContent = !cap.isFireOs
+          ? ("Fire TV only — not applicable on " + (cap.platformLabel || "Android TV") + ".")
+          : "Requires root access.";
+      }
+      return;
+    }
     try {
       const res = await fetch("/api/root/amazon-bloat"); if (!res.ok) return;
       const data = await res.json();
+      if (data.hasRoot === false) {
+        el("amazonBloatSummary").textContent = "Requires root access.";
+        return;
+      }
       const apps = (data.apps || []).filter(a => a.installed);
       const safeOn = apps.filter(a => a.permanentDisableSafe && a.enabled).length;
       el("amazonBloatSummary").textContent = apps.length + " Amazon system apps installed · " + safeOn + " safe-to-disable currently enabled";
@@ -6322,6 +6410,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   });
 
   renderAllSettings();
+  applyPlatformCapabilities(appState.capabilities);
   renderNowPlaying(appState.nowPlaying || {});
   const initialRoute = parseRouteHash(location.hash);
   navigate(initialRoute.tab, initialRoute.sub, false);

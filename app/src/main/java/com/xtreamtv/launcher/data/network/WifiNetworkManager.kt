@@ -8,14 +8,18 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.xtreamtv.launcher.data.root.RootToolsManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -217,7 +221,10 @@ object WifiNetworkParser {
     }
 }
 
-class WifiNetworkManager(private val context: Context) {
+class WifiNetworkManager(
+    private val context: Context,
+    private val rootTools: RootToolsManager? = null
+) {
 
     private val wifiManager: WifiManager? =
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -235,21 +242,37 @@ class WifiNetworkManager(private val context: Context) {
         val localIp = resolveLanIpv4()
         val hasLoc = hasLocationPermission()
 
-        // Android WifiManager baseline
+        // Android WifiManager baseline (+ NetworkCapabilities.transportInfo WifiInfo on Android 12+)
         val wmEnabled = runCatching { wifiManager?.isWifiEnabled ?: true }.getOrDefault(true)
+        val capsWifiInfo: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val active = cm?.activeNetwork
+                val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+                caps?.transportInfo as? WifiInfo
+            }.getOrNull()
+        } else {
+            null
+        }
         @Suppress("DEPRECATION")
-        val info = runCatching { wifiManager?.connectionInfo }.getOrNull()
+        val legacyInfo = runCatching { wifiManager?.connectionInfo }.getOrNull()
+        val info = capsWifiInfo ?: legacyInfo
         val wmSsid = info?.ssid?.trim('"').orEmpty()
             .takeIf { it.isNotBlank() && !it.equals("<unknown ssid>", ignoreCase = true) }
             .orEmpty()
+            .ifBlank {
+                legacyInfo?.ssid?.trim('"').orEmpty()
+                    .takeIf { it.isNotBlank() && !it.equals("<unknown ssid>", ignoreCase = true) }
+                    .orEmpty()
+            }
         var status = WifiConnectionStatus(
             isWifiEnabled = wmEnabled,
             isConnected = wmEnabled && (wmSsid.isNotBlank() || localIp.isNotBlank()),
             connectedSsid = wmSsid,
             ipAddress = localIp,
-            rssi = info?.rssi ?: 0,
-            linkSpeedMbps = info?.linkSpeed ?: 0,
-            frequencyMhz = info?.frequency ?: 0
+            rssi = info?.rssi ?: legacyInfo?.rssi ?: 0,
+            linkSpeedMbps = info?.linkSpeed ?: legacyInfo?.linkSpeed ?: 0,
+            frequencyMhz = info?.frequency ?: legacyInfo?.frequency ?: 0
         )
 
         // Root cmd wifi enrichment (real SSID/RSSI/saved networks on rooted Fire TV)
@@ -462,8 +485,17 @@ class WifiNetworkManager(private val context: Context) {
     }
 
     fun openSystemWifiSettings(): Boolean {
-        val intent = Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+        val candidates = listOf(
+            Settings.ACTION_WIFI_SETTINGS,
+            Settings.ACTION_WIRELESS_SETTINGS,
+            Settings.ACTION_SETTINGS
+        )
+        for (action in candidates) {
+            val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val ok = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
     }
 
     private fun resolveLanIpv4(): String {
@@ -489,18 +521,49 @@ class WifiNetworkManager(private val context: Context) {
 
     private data class ShellResult(val exitCode: Int, val output: String)
 
+    private fun hasSuBinary(): Boolean {
+        val fixed = listOf(
+            "/system/xbin/su",
+            "/system/bin/su",
+            "/sbin/su",
+            "/su/bin/su",
+            "/vendor/bin/su",
+            "/debug_ramdisk/su"
+        )
+        if (fixed.any { val f = File(it); f.exists() && f.canExecute() }) return true
+        val pathEnv = System.getenv("PATH").orEmpty()
+        return pathEnv.split(File.pathSeparatorChar).any { dir ->
+            if (dir.isBlank()) return@any false
+            val f = File(dir, "su")
+            f.exists() && f.canExecute()
+        }
+    }
+
     private fun runSuCommand(command: String, timeoutSec: Long = 3L): ShellResult? {
+        if (rootTools != null) {
+            val res = rootTools.runSu(command, timeoutSec) ?: return null
+            return ShellResult(exitCode = res.exitCode, output = res.output)
+        }
+        if (!hasSuBinary()) return null
         return runCatching {
             val process = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
                 .start()
+            val out = ByteArrayOutputStream()
+            val reader = Thread {
+                runCatching { process.inputStream.copyTo(out) }
+            }.apply {
+                isDaemon = true
+                start()
+            }
             val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
+                reader.join(500L)
                 return@runCatching null
             }
-            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-            ShellResult(exitCode = process.exitValue(), output = output)
+            reader.join(1_000L)
+            ShellResult(exitCode = process.exitValue(), output = out.toString(Charsets.UTF_8.name()).trim())
         }.getOrNull()
     }
 }

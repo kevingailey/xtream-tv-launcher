@@ -146,6 +146,24 @@ object VideoFrameGrabber {
         }
     }
 
+    suspend fun captureRawJpeg(
+        width: Int = DEFAULT_WIDTH,
+        height: Int = DEFAULT_HEIGHT,
+        quality: Int = DEFAULT_JPEG_QUALITY
+    ): ByteArray? {
+        val pixelCopyJpeg = if (captureInFlight.compareAndSet(false, true)) {
+            try {
+                captureViaPixelCopy(width, height, quality)
+            } finally {
+                captureInFlight.set(false)
+            }
+        } else {
+            null
+        }
+        if (pixelCopyJpeg != null) return pixelCopyJpeg
+        return VideoFrameRingBuffer.latest(mediaKey = null, maxAgeMs = 15_000L)?.jpegBytes
+    }
+
     suspend fun captureFrameJpegDataUrl(
         width: Int = DEFAULT_WIDTH,
         height: Int = DEFAULT_HEIGHT,

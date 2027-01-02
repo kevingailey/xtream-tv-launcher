@@ -171,6 +171,154 @@ class RootToolsTest {
     }
 
     @Test
+    fun `detectPlatform classifies Fire TV, LineageOS, and stock Android TV`() {
+        assertEquals(
+            DevicePlatform.FIRE_OS,
+            RootToolsParsers.detectPlatform(
+                manufacturer = "Amazon",
+                brand = "Amazon",
+                model = "AFTKM",
+                display = "PS7669.4018N",
+                fingerprint = "Amazon/kara/kara:9/PS7669/4018N:user/release-keys"
+            )
+        )
+        assertEquals(
+            DevicePlatform.LINEAGE_OS,
+            RootToolsParsers.detectPlatform(
+                manufacturer = "Amazon",
+                brand = "Amazon",
+                model = "AFTMM",
+                display = "lineage_mantis-userdebug 11 RQ3A",
+                fingerprint = "Amazon/mantis/mantis:11/RQ3A:userdebug/test-keys",
+                lineageVersionProp = "18.1-20250101-UNOFFICIAL-mantis",
+                hasAmazonLauncherPkg = true
+            )
+        )
+        assertEquals(
+            DevicePlatform.ANDROID_TV,
+            RootToolsParsers.detectPlatform(
+                manufacturer = "NVIDIA",
+                brand = "NVIDIA",
+                model = "SHIELD Android TV",
+                display = "RQ1A.210105.003",
+                fingerprint = "NVIDIA/darcy/darcy:11/RQ1A.210105.003/7825199_2952.4040:user/release-keys"
+            )
+        )
+        assertEquals(
+            DevicePlatform.ANDROID_TV,
+            RootToolsParsers.detectPlatform(
+                manufacturer = "Google",
+                brand = "google",
+                model = "Chromecast",
+                display = "STTE.231215.005",
+                fingerprint = "google/sabrina_prod_stable/sabrina:12/STTE.231215.005:user/release-keys"
+            )
+        )
+        assertEquals(
+            DevicePlatform.ANDROID_TV,
+            RootToolsParsers.detectPlatform(
+                manufacturer = "onn.",
+                brand = "onn",
+                model = "onn. 4K Streaming Box",
+                display = "SGZ1.220513.001",
+                fingerprint = "onn/sti6140d360/sti6140d360:12/SGZ1:user/release-keys"
+            )
+        )
+    }
+
+    @Test
+    fun `findRemoteEventPath matches Shield and Google TV remotes`() {
+        val shieldDevices = """
+            I: Bus=0005 Vendor=0955 Product=7213 Version=0100
+            N: Name="NVIDIA Shield Remote"
+            H: Handlers=event3
+        """.trimIndent()
+        assertEquals("/dev/input/event3", RootToolsParsers.findRemoteEventPath(shieldDevices))
+
+        val g10Devices = """
+            I: Bus=0005 Vendor=0957 Product=0001 Version=0100
+            N: Name="G10 Remote"
+            H: Handlers=event6
+        """.trimIndent()
+        assertEquals("/dev/input/event6", RootToolsParsers.findRemoteEventPath(g10Devices))
+    }
+
+    @Test
+    fun `web server returns 501 requiresRoot and graceful unrooted health and bloat`() {
+        val noRoot = { feature: String ->
+            Result.failure<Nothing>(RootUnavailableException(feature, DevicePlatform.ANDROID_TV.displayName))
+        }
+        val unrootedHealth = SystemHealthSnapshot(
+            hasRoot = false,
+            platform = DevicePlatform.ANDROID_TV.name,
+            platformLabel = DevicePlatform.ANDROID_TV.displayName,
+            isFireOs = false,
+            memTotalMb = 2048,
+            memAvailableMb = 1024,
+            memUsedMb = 1024
+        )
+        val server = LocalWebSettingsServer(
+            settingsStore = InMemorySettingsStore(),
+            preferredPorts = 0..0,
+            snapshotProvider = {
+                com.xtreamtv.launcher.data.web.WebSettingsSnapshot(systemHealth = unrootedHealth)
+            },
+            onRootHealth = { unrootedHealth },
+            onRootCec = { noRoot("HDMI-CEC power control") },
+            onRootMaintenance = { _, _ -> noRoot("Maintenance") },
+            onRootDns = { noRoot("Private DNS override") },
+            onRootWifiCredentials = { noRoot("Saved Wi-Fi credentials") },
+            onRootMac = { _, _ -> noRoot("Wi-Fi MAC spoofing") },
+            onInspectAmazonBloat = { noRoot("Amazon bloat management") },
+            onAmazonBloatAction = { noRoot("Amazon bloat management") }
+        )
+
+        val port = server.start()
+        try {
+            val base = "http://127.0.0.1:$port"
+
+            val settingsResp = httpGet("$base/api/settings")
+            assertEquals(200, settingsResp.code)
+            val caps = json.parseToJsonElement(settingsResp.body).jsonObject.getValue("capabilities").jsonObject
+            assertEquals(false, caps.getValue("hasRoot").jsonPrimitive.boolean)
+            assertEquals("ANDROID_TV", caps.getValue("platform").jsonPrimitive.content)
+            assertEquals("Android TV", caps.getValue("platformLabel").jsonPrimitive.content)
+            assertEquals(false, caps.getValue("isFireOs").jsonPrimitive.boolean)
+
+            val health = httpGet("$base/api/root/health")
+            assertEquals(200, health.code)
+            val hObj = json.parseToJsonElement(health.body).jsonObject
+            assertEquals(false, hObj.getValue("hasRoot").jsonPrimitive.boolean)
+            assertEquals("ANDROID_TV", hObj.getValue("platform").jsonPrimitive.content)
+            assertEquals("Android TV", hObj.getValue("platformLabel").jsonPrimitive.content)
+            assertEquals(false, hObj.getValue("isFireOs").jsonPrimitive.boolean)
+
+            val bloatGet = httpGet("$base/api/root/amazon-bloat")
+            assertEquals(200, bloatGet.code)
+            val bObj = json.parseToJsonElement(bloatGet.body).jsonObject
+            assertTrue(bObj.getValue("ok").jsonPrimitive.boolean)
+            assertEquals(false, bObj.getValue("hasRoot").jsonPrimitive.boolean)
+            assertEquals(0, bObj.getValue("apps").jsonArray.size)
+
+            val fiveOhOnes = listOf(
+                httpPostJson("$base/api/root/cec", """{"action":"sleep"}"""),
+                httpPostJson("$base/api/root/maintenance", """{"action":"kill_background"}"""),
+                httpPostJson("$base/api/root/dns", """{"hostname":"dns.adguard-dns.com"}"""),
+                httpGet("$base/api/root/wifi-credentials"),
+                httpPostJson("$base/api/root/mac", """{"action":"spoof","mac":"02:11:22:33:44:55"}"""),
+                httpPostJson("$base/api/root/amazon-bloat", """{"action":"disable_bloat"}""")
+            )
+            fiveOhOnes.forEach { resp ->
+                assertEquals("Expected 501 for body=${resp.body}", 501, resp.code)
+                val obj = json.parseToJsonElement(resp.body).jsonObject
+                assertTrue(obj.getValue("requiresRoot").jsonPrimitive.boolean)
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
     fun `web server root endpoints return expected payloads and enforce validation`() {
         val fakePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02)
         val cecActions = mutableListOf<String>()

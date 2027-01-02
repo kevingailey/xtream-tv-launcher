@@ -35,7 +35,16 @@ class RemoteButtonRemapper(
         if (listenerJob?.isActive == true) return
         val myGen = ++generation
         listenerJob = scope.launch(Dispatchers.IO) {
+            if (!rootTools.checkRootAvailable()) {
+                Log.i(TAG, "Remote button remapper requires root — skipping on unrooted device")
+                if (generation == myGen) {
+                    isRunning = false
+                    monitoredDevice = ""
+                }
+                return@launch
+            }
             isRunning = true
+            var consecutiveFailures = 0
             try {
                 while (isActive && generation == myGen) {
                     val devicesText = rootTools.findInputDevicesText()
@@ -53,15 +62,19 @@ class RemoteButtonRemapper(
                             .start()
                     }.getOrNull()
                     if (proc == null) {
-                        Log.w(TAG, "Failed to spawn su getevent process")
+                        consecutiveFailures++
+                        Log.w(TAG, "Failed to spawn su getevent process ($consecutiveFailures/$MAX_CONSECUTIVE_FAILURES)")
+                        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) break
                         delay(4_000L)
                         continue
                     }
                     activeProcess = proc
                     var localPid: Int? = null
+                    var sawOutput = false
                     try {
                         proc.inputStream.bufferedReader().useLines { lines ->
                             for (line in lines) {
+                                sawOutput = true
                                 if (!isActive || generation != myGen) break
                                 if (localPid == null && line.startsWith(PID_PREFIX)) {
                                     val parsedPid = line.removePrefix(PID_PREFIX).trim().toIntOrNull()
@@ -69,6 +82,7 @@ class RemoteButtonRemapper(
                                         localPid = parsedPid
                                         if (generation == myGen) {
                                             activeRootPid = parsedPid
+                                            consecutiveFailures = 0
                                         } else {
                                             killRootPidAsync(parsedPid)
                                             break
@@ -92,6 +106,14 @@ class RemoteButtonRemapper(
                         activeProcess = null
                         runCatching { proc.destroyForcibly() }
                         localPid?.let { killRootPidAsync(it) }
+                    }
+                    val exitCode = runCatching { proc.exitValue() }.getOrDefault(-1)
+                    if (!sawOutput || exitCode != 0) {
+                        consecutiveFailures++
+                        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                            Log.w(TAG, "Stopping getevent remapper after $consecutiveFailures consecutive failures (exit=$exitCode)")
+                            break
+                        }
                     }
                     if (isActive && generation == myGen) {
                         delay(3_000L)
@@ -136,5 +158,6 @@ class RemoteButtonRemapper(
     companion object {
         private const val TAG = "RemoteButtonRemapper"
         private const val PID_PREFIX = "REMAP_PID="
+        private const val MAX_CONSECUTIVE_FAILURES = 2
     }
 }

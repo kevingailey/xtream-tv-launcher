@@ -1,8 +1,12 @@
 package com.xtreamtv.launcher.data.root
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -16,15 +20,134 @@ data class SuCommandResult(
 
 class RootToolsManager(private val context: Context) {
 
+    private val rootProbeLock = Any()
+    @Volatile
+    private var cachedRootAvailable: Boolean? = null
+    @Volatile
+    private var cachedRootCheckedAtMs: Long = 0L
+
+    val platform: DevicePlatform by lazy {
+        val lineageProp = readSystemPropertyNoRoot("ro.lineage.version")
+        val hasAmazonLauncher = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo("com.amazon.tv.launcher", 0)
+            true
+        }.getOrDefault(false)
+        RootToolsParsers.detectPlatform(
+            manufacturer = Build.MANUFACTURER.orEmpty(),
+            brand = Build.BRAND.orEmpty(),
+            model = Build.MODEL.orEmpty(),
+            display = Build.DISPLAY.orEmpty(),
+            fingerprint = Build.FINGERPRINT.orEmpty(),
+            lineageVersionProp = lineageProp,
+            hasAmazonLauncherPkg = hasAmazonLauncher
+        )
+    }
+
+    val isFireOs: Boolean
+        get() = platform == DevicePlatform.FIRE_OS
+
     private val factoryMacFile: File by lazy {
         File(context.filesDir, "factory_wifi_mac.txt")
     }
 
+    private fun readSystemPropertyNoRoot(key: String): String {
+        val reflected = runCatching {
+            val clazz = Class.forName("android.os.SystemProperties")
+            val get = clazz.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, key, "") as? String).orEmpty().trim()
+        }.getOrDefault("")
+        if (reflected.isNotBlank()) return reflected
+        return runCatching {
+            val process = ProcessBuilder("getprop", key)
+                .redirectErrorStream(true)
+                .start()
+            val out = ByteArrayOutputStream()
+            val reader = Thread { runCatching { process.inputStream.copyTo(out) } }.apply {
+                isDaemon = true
+                start()
+            }
+            val finished = process.waitFor(2L, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                reader.join(300L)
+                return@runCatching ""
+            }
+            reader.join(300L)
+            out.toString(Charsets.UTF_8.name()).trim()
+        }.getOrDefault("")
+    }
+
+    fun hasSuBinaryOnDevice(): Boolean {
+        val fixedCandidates = listOf(
+            "/system/xbin/su",
+            "/system/bin/su",
+            "/sbin/su",
+            "/su/bin/su",
+            "/vendor/bin/su",
+            "/debug_ramdisk/su"
+        )
+        if (fixedCandidates.any { path ->
+                val f = File(path)
+                f.exists() && f.canExecute()
+            }
+        ) {
+            return true
+        }
+        val pathEnv = System.getenv("PATH").orEmpty()
+        return pathEnv.split(File.pathSeparatorChar).any { dir ->
+            if (dir.isBlank()) return@any false
+            val f = File(dir, "su")
+            f.exists() && f.canExecute()
+        }
+    }
+
+    fun isRootCachedUnavailable(): Boolean =
+        cachedRootAvailable == false || !hasSuBinaryOnDevice()
+
+    fun checkRootAvailable(forceRefresh: Boolean = false): Boolean {
+        val now = System.currentTimeMillis()
+        val existing = cachedRootAvailable
+        val ttlMs = if (existing == true) ROOT_CACHE_TRUE_TTL_MS else ROOT_CACHE_FALSE_TTL_MS
+        if (!forceRefresh && existing != null && (now - cachedRootCheckedAtMs) < ttlMs) {
+            return existing
+        }
+        synchronized(rootProbeLock) {
+            val nowLocked = System.currentTimeMillis()
+            val existingLocked = cachedRootAvailable
+            val ttlLocked = if (existingLocked == true) ROOT_CACHE_TRUE_TTL_MS else ROOT_CACHE_FALSE_TTL_MS
+            if (!forceRefresh && existingLocked != null && (nowLocked - cachedRootCheckedAtMs) < ttlLocked) {
+                return existingLocked
+            }
+            val available = if (!hasSuBinaryOnDevice()) {
+                false
+            } else {
+                val res = runSuRaw("id -u", timeoutSec = 3L)
+                res != null && res.exitCode == 0 && res.output.lineSequence().any { it.trim() == "0" }
+            }
+            cachedRootAvailable = available
+            cachedRootCheckedAtMs = nowLocked
+            return available
+        }
+    }
+
+    private fun noRoot(feature: String): Result<Nothing> =
+        Result.failure(RootUnavailableException(feature, platform.displayName))
+
     suspend fun readSystemHealth(
         remapperRunning: Boolean = false,
         remapperDevice: String = "",
-        lastCapturedKey: String = ""
+        lastCapturedKey: String = "",
+        forceRootProbe: Boolean = false
     ): SystemHealthSnapshot = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable(forceRefresh = forceRootProbe)) {
+            return@withContext readNonRootSystemHealth(
+                remapperRunning = remapperRunning,
+                remapperDevice = remapperDevice,
+                lastCapturedKey = lastCapturedKey
+            )
+        }
+
         val script = buildString {
             appendLine("echo '===THERMAL==='")
             appendLine("for z in /sys/class/thermal/thermal_zone*; do echo \"\$(basename \$z): \$(cat \$z/type 2>/dev/null)=\$(cat \$z/temp 2>/dev/null)\"; done")
@@ -56,13 +179,10 @@ class RootToolsManager(private val context: Context) {
 
         val res = runSu(script, timeoutSec = 5L)
         if (res == null || res.exitCode != 0) {
-            return@withContext SystemHealthSnapshot(
-                hasRoot = false,
-                wifiMacFactory = readStoredFactoryMac(),
+            return@withContext readNonRootSystemHealth(
                 remapperRunning = remapperRunning,
                 remapperDevice = remapperDevice,
-                lastCapturedKey = lastCapturedKey,
-                timestampMs = System.currentTimeMillis()
+                lastCapturedKey = lastCapturedKey
             )
         }
 
@@ -90,6 +210,9 @@ class RootToolsManager(private val context: Context) {
 
         SystemHealthSnapshot(
             hasRoot = true,
+            platform = platform.name,
+            platformLabel = platform.displayName,
+            isFireOs = isFireOs,
             socTempC = socTemp,
             thermalZones = zones,
             memTotalMb = memTotal,
@@ -115,7 +238,103 @@ class RootToolsManager(private val context: Context) {
         )
     }
 
+    private fun readNonRootSystemHealth(
+        remapperRunning: Boolean,
+        remapperDevice: String,
+        lastCapturedKey: String
+    ): SystemHealthSnapshot {
+        var memTotalMb = 0
+        var memAvailMb = 0
+        var memUsedMb = 0
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am != null) {
+                val mi = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(mi)
+                memTotalMb = (mi.totalMem / (1024L * 1024L)).toInt().coerceAtLeast(0)
+                memAvailMb = (mi.availMem / (1024L * 1024L)).toInt().coerceIn(0, memTotalMb)
+                memUsedMb = (memTotalMb - memAvailMb).coerceAtLeast(0)
+            }
+        }
+        if (memTotalMb == 0) {
+            runCatching {
+                val text = File("/proc/meminfo").readText()
+                val (t, a, u) = RootToolsParsers.parseMemInfo(text)
+                memTotalMb = t
+                memAvailMb = a
+                memUsedMb = u
+            }
+        }
+
+        val uptimeSec = runCatching { SystemClock.elapsedRealtime() / 1000L }.getOrDefault(0L)
+
+        val (socTemp, zones) = runCatching {
+            val dir = File("/sys/class/thermal")
+            val entries = dir.listFiles { f -> f.name.startsWith("thermal_zone") }.orEmpty()
+            val lines = entries.mapNotNull { z ->
+                runCatching {
+                    val type = File(z, "type").readText().trim()
+                    val temp = File(z, "temp").readText().trim()
+                    if (type.isNotEmpty() && temp.isNotEmpty()) "${z.name}: $type=$temp" else null
+                }.getOrNull()
+            }
+            RootToolsParsers.parseThermalOutput(lines.joinToString("\n"))
+        }.getOrDefault(null to emptyList())
+
+        val loadAvg = runCatching {
+            File("/proc/loadavg").readText().trim().split(Regex("""\s+""")).take(3).joinToString(" ")
+        }.getOrDefault("")
+
+        val zram = runCatching {
+            val swaps = File("/proc/swaps").readText()
+            val mmStat = runCatching { File("/sys/block/zram0/mm_stat").readText() }.getOrDefault("")
+            val comp = runCatching { File("/sys/block/zram0/comp_algorithm").readText() }.getOrDefault("")
+            RootToolsParsers.parseZramStats(swaps, mmStat, comp)
+        }.getOrDefault(RootToolsParsers.ZramStats(0, 0, 0, ""))
+
+        val resolver = context.contentResolver
+        val hdmiCec = runCatching {
+            Settings.Global.getInt(resolver, "hdmi_control_enabled", 0) == 1
+        }.getOrDefault(false)
+        val hdmiAutoOff = runCatching {
+            Settings.Global.getInt(resolver, "hdmi_control_auto_device_off_enabled", 0) == 1
+        }.getOrDefault(false)
+        val rawDnsMode = runCatching { Settings.Global.getString(resolver, "private_dns_mode").orEmpty().trim() }.getOrDefault("")
+        val dnsMode = if (rawDnsMode.isBlank() || rawDnsMode == "null") "off" else rawDnsMode
+        val rawDnsSpec = runCatching { Settings.Global.getString(resolver, "private_dns_specifier").orEmpty().trim() }.getOrDefault("")
+        val dnsSpec = if (rawDnsSpec == "null") "" else rawDnsSpec
+
+        return SystemHealthSnapshot(
+            hasRoot = false,
+            platform = platform.name,
+            platformLabel = platform.displayName,
+            isFireOs = isFireOs,
+            socTempC = socTemp,
+            thermalZones = zones,
+            memTotalMb = memTotalMb,
+            memAvailableMb = memAvailMb,
+            memUsedMb = memUsedMb,
+            zramTotalMb = zram.totalMb,
+            zramUsedMb = zram.usedMb,
+            zramCompressedMb = zram.compressedMb,
+            zramAlgorithm = zram.algorithm,
+            swappiness = 0,
+            uptimeSec = uptimeSec,
+            loadAvg = loadAvg,
+            hdmiCecEnabled = hdmiCec,
+            hdmiAutoOffEnabled = hdmiAutoOff,
+            privateDnsMode = dnsMode,
+            privateDnsSpecifier = dnsSpec,
+            wifiMacFactory = readStoredFactoryMac(),
+            remapperRunning = remapperRunning,
+            remapperDevice = remapperDevice,
+            lastCapturedKey = lastCapturedKey,
+            timestampMs = System.currentTimeMillis()
+        )
+    }
+
     suspend fun captureScreenPng(): Result<ByteArray> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Full UI screenshot")
         val bytes = runSuBytes("screencap -p", timeoutSec = 6L)
             ?: return@withContext Result.failure(IllegalStateException("Root screencap unavailable or timed out"))
         val isPng = bytes.size >= 8 &&
@@ -148,6 +367,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun installApkSilently(apkFile: File): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Silent OTA install")
         if (!apkFile.exists() || apkFile.length() < 100_000L) {
             return@withContext Result.failure(IllegalArgumentException("OTA APK missing or too small"))
         }
@@ -170,6 +390,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun hdmiCecPower(action: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("HDMI-CEC power control")
         when (action.trim().lowercase()) {
             "wake" -> {
                 val cmdRes = runSu("cmd hdmi_control onetouchplay", timeoutSec = 4L)
@@ -213,6 +434,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun applySwappiness(value: Int): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Memory swappiness tuning")
         val clamped = value.coerceIn(0, 100)
         val res = runSu("sysctl -w vm.swappiness=$clamped", timeoutSec = 4L)
         if (res != null && res.exitCode == 0) {
@@ -223,19 +445,22 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun restartAudioServer(): Result<String> = withContext(Dispatchers.IO) {
-        // Match exact comm names (audioserver, audio.service) so su -c never kills itself via pkill -f.
+        if (!checkRootAvailable()) return@withContext noRoot("Audio service restart")
+        // Match exact comm names across FireOS, LineageOS, and Stock Android TV so su -c never kills itself via pkill -f.
+        val procs = "audioserver audio.service android.hardware.audio.service android.hardware.audio.service-aidl android.hardware.audio.service_64"
         val res = runSu(
-            "killall -9 audioserver audio.service 2>/dev/null || (pkill -9 -x audioserver 2>/dev/null; pkill -9 -x audio.service 2>/dev/null); sleep 1; pgrep -x audioserver >/dev/null && echo OK || echo RESTARTING",
+            "killall -9 $procs 2>/dev/null || (for p in $procs; do pkill -9 -x \"\$p\" 2>/dev/null || true; done); sleep 1; pgrep -x audioserver >/dev/null && echo OK || echo RESTARTING",
             timeoutSec = 8L
         )
         if (res != null && (res.exitCode == 0 || res.output.contains("OK") || res.output.contains("RESTARTING"))) {
-            Result.success("Restarted FireOS audio service — retune channel if playback paused")
+            Result.success("Restarted system audio service — retune channel if playback paused")
         } else {
             Result.failure(IllegalStateException(res?.output?.ifBlank { "Failed to restart audio service" } ?: "Root unavailable"))
         }
     }
 
     suspend fun resizeZram(sizeMb: Int): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("ZRAM resize")
         if (sizeMb !in ALLOWED_ZRAM_SIZES_MB) {
             return@withContext Result.failure(
                 IllegalArgumentException("Invalid ZRAM size ${sizeMb} MB. Allowed: ${ALLOWED_ZRAM_SIZES_MB.sorted()}")
@@ -264,6 +489,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun applyPrivateDns(hostname: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Private DNS override")
         val clean = RootToolsParsers.validatePrivateDnsHost(hostname)
             ?: return@withContext Result.failure(
                 IllegalArgumentException("Invalid Private DNS hostname '$hostname'")
@@ -287,6 +513,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun spoofWifiMac(mac: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Wi-Fi MAC spoofing")
         val cleanMac = RootToolsParsers.normalizeMacAddress(mac)
             ?: return@withContext Result.failure(IllegalArgumentException("Invalid unicast MAC address '$mac'"))
         val currentMac = RootToolsParsers.normalizeMacAddress(
@@ -304,6 +531,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun restoreFactoryMac(): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Restore factory Wi-Fi MAC")
         val factoryMac = RootToolsParsers.normalizeMacAddress(readStoredFactoryMac())
             ?: return@withContext Result.failure(IllegalStateException("No factory MAC backup found yet"))
         val cmd = "settings put global wifi_connected_mac_randomization_enabled 1; " +
@@ -317,8 +545,11 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun readSavedWifiCredentials(): Result<List<SavedWifiCredential>> = withContext(Dispatchers.IO) {
-        val res = runSu("cat /data/misc/apexdata/com.android.wifi/WifiConfigStore.xml", timeoutSec = 5L)
-            ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
+        if (!checkRootAvailable()) return@withContext noRoot("Saved Wi-Fi credentials")
+        val res = runSu(
+            "cat /data/misc/apexdata/com.android.wifi/WifiConfigStore.xml 2>/dev/null || cat /data/misc/wifi/WifiConfigStore.xml 2>/dev/null",
+            timeoutSec = 5L
+        ) ?: return@withContext noRoot("Saved Wi-Fi credentials")
         if (res.exitCode != 0 || res.output.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Could not read WifiConfigStore.xml"))
         }
@@ -326,25 +557,34 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun killBackgroundApps(): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Kill background apps")
         val beforeAvailMb = RootToolsParsers.parseMemInfo(
             runSu("head -n 8 /proc/meminfo", timeoutSec = 3L)?.output.orEmpty()
         ).second
-        val pkgs = listOf(
+        val basePkgs = mutableListOf(
             "com.netflix.ninja",
             "com.disney.disneyplus",
             "com.hulu.plus",
-            "com.amazon.avod",
-            "com.amazon.firebat",
             "com.bamnetworks.mobile.android.gameday.atbat",
-            "com.amazon.diode",
-            "com.amazon.wirelessmetrics.service",
-            "com.amazon.device.sale.service",
-            "com.amazon.kso.blackbird",
-            "com.amazon.tv.launcher"
-        ).joinToString(" ")
+            "com.amazon.amazonvideo.livingroom"
+        )
+        if (isFireOs) {
+            basePkgs.addAll(
+                listOf(
+                    "com.amazon.avod",
+                    "com.amazon.firebat",
+                    "com.amazon.diode",
+                    "com.amazon.wirelessmetrics.service",
+                    "com.amazon.device.sale.service",
+                    "com.amazon.kso.blackbird",
+                    "com.amazon.tv.launcher"
+                )
+            )
+        }
+        val pkgs = basePkgs.joinToString(" ")
         val cmd = "am kill-all; for p in $pkgs; do am force-stop \$p 2>/dev/null; done; true"
         runSu(cmd, timeoutSec = 8L)
-            ?: return@withContext Result.failure(IllegalStateException("Root unavailable"))
+            ?: return@withContext noRoot("Kill background apps")
         val afterAvailMb = RootToolsParsers.parseMemInfo(
             runSu("head -n 8 /proc/meminfo", timeoutSec = 3L)?.output.orEmpty()
         ).second
@@ -353,11 +593,13 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun bringLauncherToFront(packageName: String) = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext null
         val safePkg = packageName.trim().ifBlank { context.packageName }
         runSu("am start -n $safePkg/.MainActivity --activity-reorder-to-front", timeoutSec = 3L)
     }
 
     suspend fun rebootDevice(): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Device reboot")
         val res = runSu("svc power reboot || reboot", timeoutSec = 5L)
         if (res != null && res.exitCode == 0) {
             Result.success("Rebooting device…")
@@ -367,6 +609,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun compileAppAotSpeed(packageName: String = context.packageName): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("AOT speed compilation")
         val safePkg = packageName.trim().ifBlank { context.packageName }
         if (!Regex("""^[a-zA-Z0-9_.]+$""").matches(safePkg)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid package name '$safePkg'"))
@@ -384,6 +627,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun reniceLlamaServer(): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("llama-server I/O priority tuning")
         // LocalLlmManager already launches llama-server at `nice -n 4` (Android Toybox `renice -n`
         // adds a relative offset, so running renice +10 here previously slammed it to nice 19).
         val cmd = "for p in \$(pidof libllama_server.so 2>/dev/null); do ionice -c2 -n4 -p \"\$p\" 2>/dev/null || true; done; true"
@@ -397,6 +641,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun applyAnimationScale(scale: Float = 0.25f): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Animation scale tuning")
         val clamped = scale.coerceIn(0f, 1f)
         val formatted = String.format(java.util.Locale.US, "%.2f", clamped).trimEnd('0').trimEnd('.').ifBlank { "0" }
         val cmd = "settings put global window_animation_scale $formatted; " +
@@ -412,6 +657,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun applyKernelVmTuning(swappiness: Int = 30): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Kernel VM tuning")
         val swapClamped = swappiness.coerceIn(0, 100)
         val cmd = buildString {
             append("(sysctl -w vm.vfs_cache_pressure=150 vm.dirty_background_ratio=5 vm.dirty_ratio=10 vm.page-cluster=0 vm.swappiness=$swapClamped 2>/dev/null || ")
@@ -437,6 +683,7 @@ class RootToolsManager(private val context: Context) {
         packageName: String = context.packageName,
         animScale: Float = 0.25f
     ): Result<String> = withContext(Dispatchers.IO) {
+        if (!checkRootAvailable()) return@withContext noRoot("Turbo Optimize")
         val parts = mutableListOf<String>()
         applyKernelVmTuning().onSuccess { parts.add(it) }
         applyAnimationScale(animScale).onSuccess { parts.add(it) }
@@ -451,6 +698,8 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun inspectAmazonBloat(): Result<List<AmazonBloatApp>> = withContext(Dispatchers.IO) {
+        if (!isFireOs) return@withContext Result.success(emptyList())
+        if (!checkRootAvailable()) return@withContext noRoot("Amazon bloat management")
         val script = buildString {
             appendLine("echo '===INSTALLED==='")
             appendLine("pm list packages 2>/dev/null")
@@ -501,6 +750,8 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun trimAmazonAppsNow(): Result<String> = withContext(Dispatchers.IO) {
+        if (!isFireOs) return@withContext Result.success("Amazon bloat tools only apply to Fire TV devices.")
+        if (!checkRootAvailable()) return@withContext noRoot("Amazon bloat management")
         val beforeAvailMb = RootToolsParsers.parseMemInfo(
             runSu("head -n 8 /proc/meminfo", timeoutSec = 3L)?.output.orEmpty()
         ).second
@@ -518,6 +769,8 @@ class RootToolsManager(private val context: Context) {
     }
 
     suspend fun setSafeAmazonBloatDisabled(disable: Boolean): Result<String> = withContext(Dispatchers.IO) {
+        if (!isFireOs) return@withContext Result.success("Amazon bloat tools only apply to Fire TV devices.")
+        if (!checkRootAvailable()) return@withContext noRoot("Amazon bloat management")
         val beforeAvailMb = RootToolsParsers.parseMemInfo(
             runSu("head -n 8 /proc/meminfo", timeoutSec = 3L)?.output.orEmpty()
         ).second
@@ -583,6 +836,11 @@ class RootToolsManager(private val context: Context) {
     }
 
     internal fun runSu(command: String, timeoutSec: Long = 4L): SuCommandResult? {
+        if (!checkRootAvailable()) return null
+        return runSuRaw(command, timeoutSec)
+    }
+
+    private fun runSuRaw(command: String, timeoutSec: Long = 4L): SuCommandResult? {
         return runCatching {
             val process = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
@@ -608,6 +866,7 @@ class RootToolsManager(private val context: Context) {
     }
 
     private fun runSuBytes(command: String, timeoutSec: Long = 6L): ByteArray? {
+        if (!checkRootAvailable()) return null
         return runCatching {
             val process = ProcessBuilder("su", "-c", command).start()
             val out = ByteArrayOutputStream()
@@ -615,20 +874,38 @@ class RootToolsManager(private val context: Context) {
                 runCatching {
                     process.inputStream.copyTo(out)
                 }
-            }.apply { start() }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            val errDrainThread = Thread {
+                runCatching {
+                    val buf = ByteArray(1024)
+                    while (process.errorStream.read(buf) != -1) {
+                        // discard stderr so pipe cannot deadlock
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
             val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
                 readerThread.join(500L)
+                errDrainThread.join(300L)
                 return@runCatching null
             }
             readerThread.join(1_000L)
+            errDrainThread.join(300L)
             if (process.exitValue() != 0) return@runCatching null
             out.toByteArray()
         }.getOrNull()
     }
 
     companion object {
+        private const val ROOT_CACHE_TRUE_TTL_MS = 5 * 60_000L
+        private const val ROOT_CACHE_FALSE_TTL_MS = 60_000L
         val ALLOWED_ZRAM_SIZES_MB: Set<Int> = setOf(512, 768, 1024, 1280)
 
         /**

@@ -185,6 +185,36 @@ object RootToolsParsers {
         )
     }
 
+    fun detectPlatform(
+        manufacturer: String,
+        brand: String,
+        model: String,
+        display: String,
+        fingerprint: String,
+        lineageVersionProp: String = "",
+        hasAmazonLauncherPkg: Boolean = false
+    ): DevicePlatform {
+        // Check LineageOS before FireOS so a Fire TV flashed with LineageOS reports LINEAGE_OS.
+        if (lineageVersionProp.isNotBlank() ||
+            display.contains("lineage", ignoreCase = true) ||
+            fingerprint.contains("lineage", ignoreCase = true)
+        ) {
+            return DevicePlatform.LINEAGE_OS
+        }
+        if (manufacturer.equals("amazon", ignoreCase = true) ||
+            brand.equals("amazon", ignoreCase = true) ||
+            model.startsWith("AFT", ignoreCase = true) ||
+            display.contains("fireos", ignoreCase = true) ||
+            display.contains("amazon", ignoreCase = true) ||
+            fingerprint.contains("fireos", ignoreCase = true) ||
+            fingerprint.contains("amazon", ignoreCase = true) ||
+            hasAmazonLauncherPkg
+        ) {
+            return DevicePlatform.FIRE_OS
+        }
+        return DevicePlatform.ANDROID_TV
+    }
+
     fun findRemoteEventPath(procInputDevices: String): String? {
         val candidates = mutableListOf<Pair<Int, String>>()
         var currentName = ""
@@ -197,12 +227,20 @@ object RootToolsParsers {
                 name.contains("woble") ||
                 name.contains("wow_") ||
                 name.contains("touch") ||
-                name.contains("mouse")
+                name.contains("mouse") ||
+                name.contains("virtual")
             if (!ignored) {
                 val priority = when {
-                    name.contains("amazon fire tv remote") -> 3
-                    name.contains("fire tv") && name.contains("remote") -> 2
-                    name.contains("remote") -> 1
+                    name.contains("amazon fire tv remote") -> 4
+                    (name.contains("fire tv") && name.contains("remote")) ||
+                        ((name.contains("shield") || name.contains("nvidia")) && (name.contains("remote") || name.contains("controller"))) ||
+                        (name.contains("google") && name.contains("remote")) ||
+                        name.contains("g10") ||
+                        name.contains("g20") ||
+                        (name.contains("onn") && name.contains("remote")) ||
+                        (name.contains("android tv") && name.contains("remote")) -> 3
+                    name.contains("remote") || name.contains("rcu") || name.contains("cec") -> 2
+                    name.contains("atv") || name.contains("bt_remote") -> 1
                     else -> 0
                 }
                 if (priority > 0) {

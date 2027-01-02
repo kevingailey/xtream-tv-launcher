@@ -53,6 +53,7 @@ import com.xtreamtv.launcher.data.player.VideoFrameRingBuffer
 import com.xtreamtv.launcher.data.network.WifiUiState
 import com.xtreamtv.launcher.data.root.AmazonBloatApp
 import com.xtreamtv.launcher.data.root.RootToolsParsers
+import com.xtreamtv.launcher.data.root.RootUnavailableException
 import com.xtreamtv.launcher.data.root.SavedWifiCredential
 import com.xtreamtv.launcher.data.root.SystemHealthSnapshot
 import com.xtreamtv.launcher.data.settings.SettingsSchema
@@ -150,7 +151,8 @@ data class WebSettingsSnapshot(
     val assistantState: AssistantUiState = AssistantUiState(),
     val reminders: List<ShowReminder> = emptyList(),
     val otaUpdateState: OtaUpdateState = OtaUpdateState.Idle("1.0.0"),
-    val feedbackCounts: FeedbackCounts = FeedbackCounts(0, 0, 0)
+    val feedbackCounts: FeedbackCounts = FeedbackCounts(0, 0, 0),
+    val systemHealth: SystemHealthSnapshot = SystemHealthSnapshot()
 )
 
 class LocalWebSettingsServer(
@@ -2024,7 +2026,7 @@ class LocalWebSettingsServer(
                                 put("message", msg)
                             }.toString())
                         }.onFailure { err ->
-                            writeError(output, 500, "Internal Server Error", err.message ?: "HDMI-CEC failed")
+                            writeRootError(output, err, "HDMI-CEC failed")
                         }
                     }
 
@@ -2050,9 +2052,7 @@ class LocalWebSettingsServer(
                                 put("health", systemHealthToJson(health))
                             }.toString())
                         }.onFailure { err ->
-                            val code = if (err is IllegalArgumentException) 400 else 500
-                            val reason = if (code == 400) "Bad Request" else "Internal Server Error"
-                            writeError(output, code, reason, err.message ?: "Maintenance failed")
+                            writeRootError(output, err, "Maintenance failed")
                         }
                     }
 
@@ -2078,9 +2078,7 @@ class LocalWebSettingsServer(
                                 put("health", systemHealthToJson(health))
                             }.toString())
                         }.onFailure { err ->
-                            val code = if (err is IllegalArgumentException) 400 else 500
-                            val reason = if (code == 400) "Bad Request" else "Internal Server Error"
-                            writeError(output, code, reason, err.message ?: "DNS update failed")
+                            writeRootError(output, err, "DNS update failed")
                         }
                     }
 
@@ -2102,7 +2100,7 @@ class LocalWebSettingsServer(
                             }.toString()
                             writeJson(output, 200, "OK", body, headOnly = isHead)
                         }.onFailure { err ->
-                            writeError(output, 500, "Internal Server Error", err.message ?: "Failed to read Wi-Fi credentials")
+                            writeRootError(output, err, "Failed to read Wi-Fi credentials")
                         }
                     }
 
@@ -2132,9 +2130,7 @@ class LocalWebSettingsServer(
                                 put("health", systemHealthToJson(health))
                             }.toString())
                         }.onFailure { err ->
-                            val code = if (err is IllegalArgumentException) 400 else 500
-                            val reason = if (code == 400) "Bad Request" else "Internal Server Error"
-                            writeError(output, code, reason, err.message ?: "MAC update failed")
+                            writeRootError(output, err, "MAC update failed")
                         }
                     }
 
@@ -2763,10 +2759,19 @@ class LocalWebSettingsServer(
                         onInspectAmazonBloat().onSuccess { apps ->
                             writeJson(output, 200, "OK", buildJsonObject {
                                 put("ok", true)
+                                put("hasRoot", true)
                                 put("apps", amazonBloatToJsonArray(apps))
                             }.toString(), headOnly = isHead)
                         }.onFailure { err ->
-                            writeError(output, 500, "Internal Server Error", err.message ?: "Failed to inspect Amazon apps")
+                            if (err is RootUnavailableException) {
+                                writeJson(output, 200, "OK", buildJsonObject {
+                                    put("ok", true)
+                                    put("hasRoot", false)
+                                    put("apps", buildJsonArray {})
+                                }.toString(), headOnly = isHead)
+                            } else {
+                                writeError(output, 500, "Internal Server Error", err.message ?: "Failed to inspect Amazon apps")
+                            }
                         }
                     }
 
@@ -2791,7 +2796,7 @@ class LocalWebSettingsServer(
                                 put("apps", amazonBloatToJsonArray(list))
                             }.toString())
                         }.onFailure { err ->
-                            writeError(output, 500, "Internal Server Error", err.message ?: "Amazon trim failed")
+                            writeRootError(output, err, "Amazon trim failed")
                         }
                     }
 
@@ -3288,6 +3293,12 @@ class LocalWebSettingsServer(
 
     private fun buildStateJson(settings: LauncherSettings, snapshot: WebSettingsSnapshot): JsonObject = buildJsonObject {
         put("settings", SettingsSchema.toJsonObject(settings))
+        put("capabilities", buildJsonObject {
+            put("hasRoot", snapshot.systemHealth.hasRoot)
+            put("platform", snapshot.systemHealth.platform)
+            put("platformLabel", snapshot.systemHealth.platformLabel)
+            put("isFireOs", snapshot.systemHealth.isFireOs)
+        })
         val (s1Loaded, s1Source, s1Path) = com.xtreamtv.launcher.data.assistant.System1Router.statusSnapshot()
         put("system1Router", buildJsonObject {
             put("loaded", s1Loaded)
@@ -3638,6 +3649,9 @@ class LocalWebSettingsServer(
 
     private fun systemHealthToJson(h: SystemHealthSnapshot): JsonObject = buildJsonObject {
         put("hasRoot", h.hasRoot)
+        put("platform", h.platform)
+        put("platformLabel", h.platformLabel)
+        put("isFireOs", h.isFireOs)
         h.socTempC?.let { put("socTempC", it) }
         put("thermalZones", buildJsonArray {
             h.thermalZones.forEach { z ->
@@ -3842,6 +3856,20 @@ class LocalWebSettingsServer(
     private fun writeError(output: OutputStream, code: Int, reason: String, message: String) {
         val body = buildJsonObject { put("error", message) }.toString()
         writeJson(output, code, reason, body)
+    }
+
+    private fun writeRootError(output: OutputStream, err: Throwable, fallbackMsg: String) {
+        if (err is RootUnavailableException) {
+            val body = buildJsonObject {
+                put("error", err.message ?: fallbackMsg)
+                put("requiresRoot", true)
+            }.toString()
+            writeJson(output, 501, "Not Implemented", body)
+        } else {
+            val code = if (err is IllegalArgumentException) 400 else 500
+            val reason = if (code == 400) "Bad Request" else "Internal Server Error"
+            writeError(output, code, reason, err.message ?: fallbackMsg)
+        }
     }
 
     private fun writeResponse(

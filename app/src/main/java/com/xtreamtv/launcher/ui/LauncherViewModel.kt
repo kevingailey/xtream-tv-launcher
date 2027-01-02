@@ -136,6 +136,7 @@ import com.xtreamtv.launcher.data.root.RemapButtonAction
 import com.xtreamtv.launcher.data.root.RemoteButtonRemapper
 import com.xtreamtv.launcher.data.root.RootToolsManager
 import com.xtreamtv.launcher.data.root.RootToolsParsers
+import com.xtreamtv.launcher.data.root.RootUnavailableException
 import com.xtreamtv.launcher.data.root.SavedWifiCredential
 import com.xtreamtv.launcher.data.root.SwappinessProfile
 import com.xtreamtv.launcher.data.root.SystemHealthSnapshot
@@ -199,8 +200,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val api = XtreamApi()
     private val catalogCache = CatalogCacheRepository.forContext(application)
     private val embeddedTailscale = EmbeddedTailscaleManager.forContext(application)
-    private val wifiManager = WifiNetworkManager(application)
     private val rootTools = RootToolsManager(application)
+    private val wifiManager = WifiNetworkManager(application, rootTools)
     private val buttonRemapper = RemoteButtonRemapper(rootTools)
     private val shortcutStore = HarnessShortcutStore(File(application.filesDir, "harness_shortcuts.json"))
     private val routineStore = TvRoutineStore(File(application.filesDir, "tv_routines.json"))
@@ -572,9 +573,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             voiceFeedbackStore.clear()
             refreshFeedbackCounts()
         },
-        onRootHealth = { refreshSystemHealthInternal() },
+        onRootHealth = { refreshSystemHealthInternal(forceRootProbe = true) },
         onRootScreenshot = { rootTools.captureScreenPng() },
-        onRootScreenshotJpeg = { rootTools.captureScreenJpeg(quality = 72) },
+        onRootScreenshotJpeg = {
+            if (rootTools.checkRootAvailable()) {
+                rootTools.captureScreenJpeg(quality = 72)
+            } else {
+                val frame = VideoFrameGrabber.captureRawJpeg(width = 640, height = 360, quality = 75)
+                if (frame != null) {
+                    Result.success(frame)
+                } else {
+                    Result.failure(
+                        RootUnavailableException(
+                            feature = "Full UI screenshot (start playback for non-root video preview)",
+                            platformLabel = rootTools.platform.displayName
+                        )
+                    )
+                }
+            }
+        },
         onFetchChannelLogo = { streamId -> fetchChannelLogo(streamId) },
         onRootCec = { action -> rootTools.hdmiCecPower(action) },
         onRootMaintenance = { action, value -> handleRootMaintenance(action, value) },
@@ -810,8 +827,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         startReminderTicker()
         startAutomationHeartbeat()
         localLlm.setOnServerStarted {
-            viewModelScope.launch { rootTools.reniceLlamaServer() }
+            viewModelScope.launch {
+                if (rootTools.checkRootAvailable()) {
+                    rootTools.reniceLlamaServer()
+                }
+            }
         }
+        viewModelScope.launch { refreshSystemHealthInternal(forceRootProbe = false) }
         localLlm.setWarmupSpecProvider { assistantHarness.buildLocalWarmupSpec() }
         System1Router.setModelDir(File(application.filesDir, "ai_llm"))
         viewModelScope.launch { sportsRepository.loadPersistedAsync() }
@@ -906,7 +928,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             assistantState = state.assistantState,
             reminders = state.showReminders,
             otaUpdateState = state.otaUpdateState,
-            feedbackCounts = voiceFeedbackStore.counts()
+            feedbackCounts = voiceFeedbackStore.counts(),
+            systemHealth = state.systemHealth
         )
     }
 
@@ -1487,7 +1510,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     ) {
                         embeddedTailscale.start()
                     }
-                    if (settings.buttonRemapEnabled) {
+                    if (settings.buttonRemapEnabled && rootTools.checkRootAvailable()) {
                         buttonRemapper.start(viewModelScope, ::handleCapturedRemoteKey)
                     } else {
                         buttonRemapper.stop()
@@ -1497,22 +1520,30 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         (!isInitialLoad || settings.swappinessProfile != SwappinessProfile.DEFAULT)
                     ) {
                         viewModelScope.launch {
-                            rootTools.applySwappiness(settings.swappinessProfile.value)
+                            if (rootTools.checkRootAvailable()) {
+                                rootTools.applySwappiness(settings.swappinessProfile.value)
+                            }
                         }
                     }
                     if ((previous.privateDnsHost != settings.privateDnsHost) &&
                         (!isInitialLoad || settings.privateDnsHost.isNotBlank())
                     ) {
                         viewModelScope.launch {
-                            rootTools.applyPrivateDns(settings.privateDnsHost)
+                            if (rootTools.checkRootAvailable()) {
+                                rootTools.applyPrivateDns(settings.privateDnsHost)
+                            }
                         }
                     }
                     if (settings.trimAmazonAppsOnBoot && !bootAmazonTrimAttempted) {
                         bootAmazonTrimAttempted = true
-                        viewModelScope.launch {
-                            delay(4_000L)
-                            rootTools.applyKernelVmTuning(settings.swappinessProfile.value)
-                            rootTools.trimAmazonAppsNow()
+                        if (rootTools.isFireOs) {
+                            viewModelScope.launch {
+                                delay(4_000L)
+                                if (rootTools.checkRootAvailable()) {
+                                    rootTools.applyKernelVmTuning(settings.swappinessProfile.value)
+                                    rootTools.trimAmazonAppsNow()
+                                }
+                            }
                         }
                     }
                 }
@@ -1588,15 +1619,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshSystemHealth() {
         viewModelScope.launch {
-            refreshSystemHealthInternal()
+            refreshSystemHealthInternal(forceRootProbe = true)
         }
     }
 
-    private suspend fun refreshSystemHealthInternal(): SystemHealthSnapshot {
+    private suspend fun refreshSystemHealthInternal(forceRootProbe: Boolean = false): SystemHealthSnapshot {
         val snap = rootTools.readSystemHealth(
             remapperRunning = buttonRemapper.isRunning,
             remapperDevice = buttonRemapper.monitoredDevice,
-            lastCapturedKey = buttonRemapper.lastCapturedSummary
+            lastCapturedKey = buttonRemapper.lastCapturedSummary,
+            forceRootProbe = forceRootProbe
         )
         _uiState.update { it.copy(systemHealth = snap) }
         return snap
@@ -1638,8 +1670,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             settingsRepository.updateButtonRemapEnabled(enabled)
             if (enabled) {
-                buttonRemapper.start(viewModelScope, ::handleCapturedRemoteKey)
-                showTemporaryBanner("Remote button remapper enabled")
+                if (rootTools.checkRootAvailable()) {
+                    buttonRemapper.start(viewModelScope, ::handleCapturedRemoteKey)
+                    showTemporaryBanner("Remote button remapper enabled")
+                } else {
+                    buttonRemapper.stop()
+                    showTemporaryBanner("Remote button remapping requires root on this ${rootTools.platform.displayName} device")
+                }
             } else {
                 buttonRemapper.stop()
                 showTemporaryBanner("Remote button remapper disabled")
@@ -3310,13 +3347,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return Result.success("Received ${file.name} and applied settings backup")
         }
         if (installApk && lower.endsWith(".apk")) {
-            val safePath = com.xtreamtv.launcher.data.network.WifiNetworkParser.shellQuote(file.absolutePath)
-            val res = rootTools.runSu("pm install -r $safePath", timeoutSec = 60L)
-            return if (res != null && res.exitCode == 0) {
-                Result.success("Installed ${file.name} via root")
-            } else {
-                Result.failure(IllegalStateException(res?.output?.ifBlank { "APK install failed" } ?: "Root unavailable"))
+            if (rootTools.checkRootAvailable()) {
+                val safePath = com.xtreamtv.launcher.data.network.WifiNetworkParser.shellQuote(file.absolutePath)
+                val res = rootTools.runSu("pm install -r $safePath", timeoutSec = 60L)
+                return if (res != null && res.exitCode == 0) {
+                    Result.success("Installed ${file.name} via root")
+                } else {
+                    Result.failure(IllegalStateException(res?.output?.ifBlank { "APK install failed" } ?: "Root unavailable"))
+                }
             }
+            return otaUpdateManager.launchSystemApkInstaller(file)
         }
         return Result.success("Saved ${file.name} (${file.length()} bytes)")
     }
@@ -5978,11 +6018,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun openHomeLauncherSettings() {
         val ctx = getApplication<Application>()
-        val homeSettings = Intent(Settings.ACTION_HOME_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-        val ok = runCatching { ctx.startActivity(homeSettings); true }.getOrDefault(false)
-        if (!ok) {
-            showTemporaryBanner("Open Settings > Apps > Default apps > Home app to set as default.")
+        val candidates = listOf(
+            Settings.ACTION_HOME_SETTINGS,
+            Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,
+            Settings.ACTION_SETTINGS
+        )
+        for (action in candidates) {
+            val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            val ok = runCatching { ctx.startActivity(intent); true }.getOrDefault(false)
+            if (ok) return
         }
+        showTemporaryBanner("Open Settings > Apps > Default apps > Home app to set as default.")
     }
 
     fun showBannerMessage(message: String) {

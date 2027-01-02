@@ -33,6 +33,17 @@ enum class FireTvRemoteButton(val label: String) {
     APP_4("App 4 (Hulu)")
 }
 
+enum class DevicePlatform(val displayName: String) {
+    FIRE_OS("Fire TV"),
+    LINEAGE_OS("LineageOS"),
+    ANDROID_TV("Android TV")
+}
+
+class RootUnavailableException(
+    val feature: String,
+    val platformLabel: String = DevicePlatform.ANDROID_TV.displayName
+) : IllegalStateException("$feature requires root access (not available on this $platformLabel device).")
+
 data class ThermalReading(
     val zone: String,
     val type: String,
@@ -41,6 +52,9 @@ data class ThermalReading(
 
 data class SystemHealthSnapshot(
     val hasRoot: Boolean = false,
+    val platform: String = DevicePlatform.ANDROID_TV.name,
+    val platformLabel: String = DevicePlatform.ANDROID_TV.displayName,
+    val isFireOs: Boolean = false,
     val socTempC: Float? = null,
     val thermalZones: List<ThermalReading> = emptyList(),
     val memTotalMb: Int = 0,

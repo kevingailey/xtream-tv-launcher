@@ -1,7 +1,9 @@
 package com.xtreamtv.launcher.data.update
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
+import androidx.core.content.FileProvider
 import com.xtreamtv.launcher.data.network.AppHttpClient
 import com.xtreamtv.launcher.data.root.RootToolsManager
 import kotlinx.coroutines.Dispatchers
@@ -169,6 +171,26 @@ class OtaUpdateManager(
     init {
         // Clean up any leftover OTA APK stranded if the previous install killed this process
         runCatching { File(context.cacheDir, "xtream_ota_update.apk").delete() }
+        runCatching { File(File(context.cacheDir, "ota"), "xtream_ota_update.apk").delete() }
+    }
+
+    fun launchSystemApkInstaller(apkFile: File): Result<String> {
+        if (!apkFile.exists() || apkFile.length() < 100_000L) {
+            return Result.failure(IllegalArgumentException("APK missing or too small"))
+        }
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+            "Opened Android installer on TV — confirm install with remote"
+        }
     }
 
     val currentVersion: String = runCatching {
@@ -235,7 +257,9 @@ class OtaUpdateManager(
             return@withContext Result.failure(it)
         }
         val cleanToken = token.trim()
-        val apkFile = File(context.cacheDir, "xtream_ota_update.apk")
+        val otaDir = File(context.cacheDir, "ota").apply { mkdirs() }
+        val apkFile = File(otaDir, "xtream_ota_update.apk")
+        var keepApkForSystemInstaller = false
 
         return@withContext runCatching {
             // Mandatory SHA-256 verification whenever SHA256SUMS.txt is published on the release
@@ -317,12 +341,20 @@ class OtaUpdateManager(
             }
 
             _state.value = OtaUpdateState.Installing(currentVersion, release.tagName)
-            val msg = rootTools.installApkSilently(apkFile).getOrThrow()
-            runCatching { apkFile.delete() }
+            val msg = if (rootTools.checkRootAvailable()) {
+                rootTools.installApkSilently(apkFile).getOrThrow().also {
+                    runCatching { apkFile.delete() }
+                }
+            } else {
+                keepApkForSystemInstaller = true
+                launchSystemApkInstaller(apkFile).getOrThrow()
+            }
             _state.value = OtaUpdateState.Installed(currentVersion, release.tagName)
             msg
         }.onFailure { err ->
-            runCatching { apkFile.delete() }
+            if (!keepApkForSystemInstaller) {
+                runCatching { apkFile.delete() }
+            }
             _state.value = OtaUpdateState.Error(currentVersion, err.message ?: "OTA install failed")
         }
     }
