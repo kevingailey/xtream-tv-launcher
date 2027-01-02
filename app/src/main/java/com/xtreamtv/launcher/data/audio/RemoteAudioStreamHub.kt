@@ -36,7 +36,7 @@ object RemoteAudioFraming {
     const val CHANNEL_COUNT = 2
     const val AAC_SAMPLES_PER_FRAME = 1024
     const val PCM_FRAME_BYTES = AAC_SAMPLES_PER_FRAME * CHANNEL_COUNT * 2
-    const val FRAMES_PER_SEGMENT = 47 // 47 * 1024 / 48000 = 1.002667s
+    const val FRAMES_PER_SEGMENT = 30 // 30 * 1024 / 48000 = 0.640s (fast 3-segment cold start for iOS/iPadOS)
     const val SEGMENT_DURATION_SEC = (FRAMES_PER_SEGMENT * AAC_SAMPLES_PER_FRAME).toDouble() / SAMPLE_RATE_HZ.toDouble()
     const val PTS_TICKS_PER_FRAME = 1920L // 1024 * 90000 / 48000 (exact integer)
 
@@ -244,8 +244,8 @@ object RemoteAudioFraming {
 object RemoteAudioStreamHub {
     private const val TAG = "XtreamRemoteAudio"
     const val BITRATE_BPS = 96_000
-    const val MAX_RING_SEGMENTS = 8
-    const val PLAYLIST_WINDOW_SEGMENTS = 4
+    const val MAX_RING_SEGMENTS = 20
+    const val PLAYLIST_WINDOW_SEGMENTS = 6
     const val IDLE_TIMEOUT_MS = 20_000L
     private const val PCM_QUEUE_CAPACITY = 24
     private const val SUBSCRIBER_QUEUE_CAPACITY = 64
@@ -352,7 +352,7 @@ object RemoteAudioStreamHub {
         }
     }
 
-    suspend fun awaitPlaylist(querySuffix: String = "", waitUpToMs: Long = 3_500L): String? {
+    suspend fun awaitPlaylist(querySuffix: String = "", waitUpToMs: Long = 4_500L): String? {
         val now = System.currentTimeMillis()
         lastHlsAccessMs = now
         lastAccessMs = now
@@ -361,7 +361,7 @@ object RemoteAudioStreamHub {
         val deadline = System.currentTimeMillis() + waitUpToMs.coerceIn(200L, 6_000L)
         while (active) {
             val snapshot = synchronized(segmentLock) {
-                if (segments.size >= 2) segments.takeLast(PLAYLIST_WINDOW_SEGMENTS) else null
+                if (segments.size >= 3) segments.takeLast(PLAYLIST_WINDOW_SEGMENTS) else null
             }
             if (snapshot != null) {
                 return RemoteAudioFraming.buildHlsPlaylist(snapshot, querySuffix)

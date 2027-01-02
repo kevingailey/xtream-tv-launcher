@@ -4,7 +4,47 @@ import androidx.compose.runtime.Immutable
 import com.xtreamtv.launcher.data.assistant.LocalLlmPreset
 import com.xtreamtv.launcher.data.root.RemapButtonAction
 import com.xtreamtv.launcher.data.root.SwappinessProfile
+import kotlinx.serialization.Serializable
+import java.net.URI
 import kotlin.math.ceil
+
+@Immutable
+@Serializable
+data class XtreamAccount(
+    val id: String,
+    val label: String = "",
+    val serverUrl: String = "",
+    val username: String = "",
+    val password: String = "",
+    val enabled: Boolean = true,
+    val isPrimary: Boolean = false
+) {
+    val hasCredentials: Boolean
+        get() = serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+
+    val displayLabel: String
+        get() = label.trim().ifBlank {
+            val norm = com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder.normalizeServerUrl(serverUrl)
+            val host = runCatching { URI(norm).host.orEmpty() }.getOrDefault("").ifBlank { norm }
+            when {
+                username.isNotBlank() && host.isNotBlank() -> "$username@$host"
+                username.isNotBlank() -> username
+                host.isNotBlank() -> host
+                else -> id
+            }
+        }
+}
+
+@Immutable
+data class ResolvedXtreamAccount(
+    val account: XtreamAccount,
+    val baseUrl: String = "",
+    val accountInfo: XtreamAccountInfo? = null,
+    val status: String = "Idle",
+    val liveCount: Int = 0,
+    val vodCount: Int = 0,
+    val seriesCount: Int = 0
+)
 
 data class XtreamAccountInfo(
     val username: String = "",
@@ -68,8 +108,14 @@ data class LiveChannel(
     val currentProgram: EpgProgram? = null,
     val nextProgram: EpgProgram? = null,
     val catchUpPrograms: List<EpgProgram> = emptyList(),
-    val guidePrograms: List<EpgProgram> = emptyList()
+    val guidePrograms: List<EpgProgram> = emptyList(),
+    val accountId: String = "",
+    val accountLabel: String = "",
+    val rawStreamId: String = ""
 ) {
+    val providerStreamId: String
+        get() = rawStreamId.ifBlank { streamId.substringAfter("::", streamId) }
+
     fun resolvedCurrentProgram(epgMap: Map<String, ChannelEpgData>): EpgProgram? =
         epgMap[streamId]?.currentProgram ?: currentProgram
 
@@ -104,7 +150,9 @@ enum class MediaCategoryKind {
 data class MediaCategory(
     val id: String,
     val name: String,
-    val kind: MediaCategoryKind
+    val kind: MediaCategoryKind,
+    val accountId: String = "",
+    val accountLabel: String = ""
 )
 
 @Immutable
@@ -122,8 +170,14 @@ data class VodMovie(
     val director: String? = null,
     val cast: String? = null,
     val duration: String? = null,
-    val releaseDate: String? = null
-)
+    val releaseDate: String? = null,
+    val accountId: String = "",
+    val accountLabel: String = "",
+    val rawStreamId: String = ""
+) {
+    val providerStreamId: String
+        get() = rawStreamId.ifBlank { streamId.substringAfter("::", streamId) }
+}
 
 @Immutable
 data class VodSeries(
@@ -137,8 +191,14 @@ data class VodSeries(
     val plot: String? = null,
     val genre: String? = null,
     val cast: String? = null,
-    val releaseDate: String? = null
-)
+    val releaseDate: String? = null,
+    val accountId: String = "",
+    val accountLabel: String = "",
+    val rawSeriesId: String = ""
+) {
+    val providerSeriesId: String
+        get() = rawSeriesId.ifBlank { seriesId.substringAfter("::", seriesId) }
+}
 
 data class SeriesEpisode(
     val id: String,
@@ -148,8 +208,13 @@ data class SeriesEpisode(
     val plot: String? = null,
     val imageUrl: String? = null,
     val durationSec: Long = 0L,
-    val containerExtension: String = "mp4"
-)
+    val containerExtension: String = "mp4",
+    val accountId: String = "",
+    val rawId: String = ""
+) {
+    val providerEpisodeId: String
+        get() = rawId.ifBlank { id.substringAfter("::", id) }
+}
 
 data class SeriesDetails(
     val series: VodSeries,

@@ -21,16 +21,27 @@ import com.xtreamtv.launcher.data.model.HomeRowKind
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.model.ResolvedXtreamAccount
 import com.xtreamtv.launcher.data.model.SeriesDetails
 import com.xtreamtv.launcher.data.model.TvAppInfo
 import com.xtreamtv.launcher.data.model.VodMovie
 import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.model.WatchHistoryItem
+import com.xtreamtv.launcher.data.model.XtreamAccount
 import com.xtreamtv.launcher.data.model.XtreamAccountInfo
 import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
 import com.xtreamtv.launcher.data.network.WifiUiState
 import com.xtreamtv.launcher.data.root.SystemHealthSnapshot
 import com.xtreamtv.launcher.data.update.OtaUpdateState
+import com.xtreamtv.launcher.data.xtream.XtreamUrlBuilder
+
+data class ResolvedAccountCreds(
+    val baseUrl: String,
+    val username: String,
+    val password: String,
+    val serverTimezone: String,
+    val rawServerUrl: String
+)
 
 sealed interface ConnectionState {
     data object Unconfigured : ConnectionState
@@ -66,6 +77,8 @@ data class LauncherUiState(
     val connectionState: ConnectionState = ConnectionState.Unconfigured,
     val activeBaseUrl: String = "",
     val accountInfo: XtreamAccountInfo? = null,
+    val xtreamAccounts: List<XtreamAccount> = emptyList(),
+    val resolvedAccountsById: Map<String, ResolvedXtreamAccount> = emptyMap(),
     val liveCategories: List<MediaCategory> = emptyList(),
     val liveChannels: List<LiveChannel> = emptyList(),
     val channelsByCategoryId: Map<String, List<LiveChannel>> = emptyMap(),
@@ -186,5 +199,43 @@ data class LauncherUiState(
     val filteredVodSeries: List<VodSeries> by lazy(LazyThreadSafetyMode.NONE) {
         if (selectedSeriesCategoryId == "all") vodSeries
         else vodSeries.filter { it.categoryId == selectedSeriesCategoryId }
+    }
+
+    val hasMultipleEnabledAccounts: Boolean
+        get() = xtreamAccounts.count { it.enabled && it.hasCredentials } > 1
+
+    fun resolveCredentialsFor(accountId: String): ResolvedAccountCreds {
+        if (accountId.isNotBlank()) {
+            resolvedAccountsById[accountId]?.let { resolved ->
+                if (resolved.account.hasCredentials) {
+                    val base = resolved.baseUrl.ifBlank {
+                        XtreamUrlBuilder.normalizeServerUrl(resolved.account.serverUrl)
+                    }
+                    return ResolvedAccountCreds(
+                        baseUrl = base,
+                        username = resolved.account.username,
+                        password = resolved.account.password,
+                        serverTimezone = resolved.accountInfo?.serverTimezone ?: "UTC",
+                        rawServerUrl = resolved.account.serverUrl
+                    )
+                }
+            }
+            xtreamAccounts.firstOrNull { it.id == accountId && it.hasCredentials }?.let { acct ->
+                return ResolvedAccountCreds(
+                    baseUrl = XtreamUrlBuilder.normalizeServerUrl(acct.serverUrl),
+                    username = acct.username,
+                    password = acct.password,
+                    serverTimezone = "UTC",
+                    rawServerUrl = acct.serverUrl
+                )
+            }
+        }
+        return ResolvedAccountCreds(
+            baseUrl = activeBaseUrl,
+            username = settings.username,
+            password = settings.password,
+            serverTimezone = accountInfo?.serverTimezone ?: "UTC",
+            rawServerUrl = settings.serverUrl
+        )
     }
 }

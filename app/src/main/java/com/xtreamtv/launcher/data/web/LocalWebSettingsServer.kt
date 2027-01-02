@@ -42,9 +42,11 @@ import com.xtreamtv.launcher.data.model.EmbeddedTailscaleState
 import com.xtreamtv.launcher.data.model.HomeRowConfig
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.model.ResolvedXtreamAccount
 import com.xtreamtv.launcher.data.model.TaildropWaitingFile
 import com.xtreamtv.launcher.data.model.TailscaleServicePeer
 import com.xtreamtv.launcher.data.model.TvAppInfo
+import com.xtreamtv.launcher.data.model.XtreamAccount
 import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsReport
 import com.xtreamtv.launcher.data.network.WifiNetworkParser
 import com.xtreamtv.launcher.data.network.WifiSecurityType
@@ -152,7 +154,8 @@ data class WebSettingsSnapshot(
     val reminders: List<ShowReminder> = emptyList(),
     val otaUpdateState: OtaUpdateState = OtaUpdateState.Idle("1.0.0"),
     val feedbackCounts: FeedbackCounts = FeedbackCounts(0, 0, 0),
-    val systemHealth: SystemHealthSnapshot = SystemHealthSnapshot()
+    val systemHealth: SystemHealthSnapshot = SystemHealthSnapshot(),
+    val accounts: List<ResolvedXtreamAccount> = emptyList()
 )
 
 class LocalWebSettingsServer(
@@ -168,6 +171,15 @@ class LocalWebSettingsServer(
         )
     },
     private val onRefreshCatalog: () -> Unit = {},
+    private val onListAccounts: () -> List<ResolvedXtreamAccount> = { emptyList() },
+    private val onUpsertAccount: suspend (id: String?, label: String, serverUrl: String, username: String, password: String, enabled: Boolean) -> Result<XtreamAccount> = { _, _, _, _, _, _ ->
+        Result.failure(IllegalStateException("Account management unavailable"))
+    },
+    private val onToggleAccount: suspend (id: String, enabled: Boolean) -> Result<XtreamAccount> = { _, _ ->
+        Result.failure(IllegalStateException("Account management unavailable"))
+    },
+    private val onDeleteAccount: suspend (id: String) -> Boolean = { false },
+    private val onRestoreAccounts: suspend (List<XtreamAccount>) -> Unit = {},
     private val onTailscaleAction: (action: String, authKey: String?) -> Unit = { _, _ -> },
     private val onRemoteCommand: (RemoteCommand) -> Unit = {},
     private val onChannelAction: (streamId: String, action: String) -> Boolean = { _, _ -> false },
@@ -768,6 +780,15 @@ class LocalWebSettingsServer(
                             return
                         }
                         val updated = settingsStore.applyPatch(patch)
+                        val accountsArr = parsedObj["accounts"] as? JsonArray
+                        if (accountsArr != null) {
+                            val parsedAccounts = accountsArr.mapNotNull { elem ->
+                                runCatching { json.decodeFromJsonElement(XtreamAccount.serializer(), elem) }.getOrNull()
+                            }
+                            if (parsedAccounts.isNotEmpty()) {
+                                onRestoreAccounts(parsedAccounts)
+                            }
+                        }
                         writeJson(output, 200, "OK", buildStateJson(updated, snapshotProvider()).toString())
                     }
 
@@ -1056,6 +1077,8 @@ class LocalWebSettingsServer(
                                         put("currentProgramTitle", ch.currentProgramTitle)
                                         put("remainingMinutes", ch.remainingMinutes ?: -1)
                                         put("logoUrl", if (ch.hasLogo) "/api/channels/logo?streamId=${ch.streamId}" else "")
+                                        put("accountId", ch.accountId)
+                                        put("accountLabel", ch.accountLabel)
                                     })
                                 }
                             })
@@ -2806,6 +2829,19 @@ class LocalWebSettingsServer(
                             put("formatVersion", 1)
                             put("exportedAtMs", System.currentTimeMillis())
                             put("settings", SettingsSchema.toJsonObject(current))
+                            put("accounts", buildJsonArray {
+                                onListAccounts().forEach { r ->
+                                    add(buildJsonObject {
+                                        put("id", r.account.id)
+                                        put("label", r.account.label)
+                                        put("serverUrl", r.account.serverUrl)
+                                        put("username", r.account.username)
+                                        put("password", r.account.password)
+                                        put("enabled", r.account.enabled)
+                                        put("isPrimary", r.account.isPrimary)
+                                    })
+                                }
+                            })
                         }.toString()
                         writeResponse(
                             output = output,
@@ -2835,6 +2871,15 @@ class LocalWebSettingsServer(
                             return
                         }
                         val updated = settingsStore.applyPatch(patch)
+                        val accountsArr = parsedObj["accounts"] as? JsonArray
+                        if (accountsArr != null) {
+                            val parsedAccounts = accountsArr.mapNotNull { elem ->
+                                runCatching { json.decodeFromJsonElement(XtreamAccount.serializer(), elem) }.getOrNull()
+                            }
+                            if (parsedAccounts.isNotEmpty()) {
+                                onRestoreAccounts(parsedAccounts)
+                            }
+                        }
                         writeJson(output, 200, "OK", buildStateJson(updated, snapshotProvider()).toString())
                     }
 
@@ -2963,6 +3008,14 @@ class LocalWebSettingsServer(
                         writeJson(output, 200, "OK", body, headOnly = isHead, allowOrigin = allowedOrigin)
                     }
 
+                    tryHandleAccountsRoute(
+                        routeMethod = routeMethod,
+                        request = request,
+                        path = path,
+                        isHead = isHead,
+                        output = output
+                    ) -> Unit
+
                     tryHandleMediaAndDlnaRoute(
                         routeMethod = routeMethod,
                         request = request,
@@ -3054,7 +3107,7 @@ class LocalWebSettingsServer(
                 val querySuffix = if (configuredPin.isNotEmpty() && providedPin.isNotEmpty()) {
                     "?pin=${URLEncoder.encode(providedPin, "UTF-8")}"
                 } else ""
-                val playlist = RemoteAudioStreamHub.awaitPlaylist(querySuffix = querySuffix, waitUpToMs = 3_500L)
+                val playlist = RemoteAudioStreamHub.awaitPlaylist(querySuffix = querySuffix, waitUpToMs = 4_500L)
                 if (playlist == null) {
                     writeError(output, 503, "Service Unavailable", "Audio stream starting, try again")
                     return true
@@ -3079,6 +3132,61 @@ class LocalWebSettingsServer(
                     writeError(output, 404, "Not Found", "Audio segment not found")
                     return true
                 }
+                val total = bytes.size
+                val rangeHdr = request.headers["range"]?.trim().orEmpty()
+                if (rangeHdr.startsWith("bytes=", ignoreCase = true)) {
+                    val spec = rangeHdr.substringAfter('=').substringBefore(',').trim()
+                    val dashIdx = spec.indexOf('-')
+                    if (dashIdx >= 0 && total > 0) {
+                        val sPart = spec.substring(0, dashIdx).trim()
+                        val ePart = spec.substring(dashIdx + 1).trim()
+                        val rangePair: Pair<Int, Int>? = when {
+                            sPart.isNotEmpty() -> {
+                                val s = sPart.toIntOrNull()
+                                val e = if (ePart.isNotEmpty()) ePart.toIntOrNull() else total - 1
+                                if (s != null && e != null && s >= 0 && s < total && e >= s) {
+                                    s to e.coerceAtMost(total - 1)
+                                } else null
+                            }
+                            ePart.isNotEmpty() -> {
+                                val suffix = ePart.toIntOrNull()
+                                if (suffix != null && suffix > 0) {
+                                    (total - suffix).coerceAtLeast(0) to (total - 1)
+                                } else null
+                            }
+                            else -> null
+                        }
+                        if (rangePair == null) {
+                            val errHeaders = buildString {
+                                append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                                append("Content-Range: bytes */").append(total).append("\r\n")
+                                append("Accept-Ranges: bytes\r\n")
+                                append("Content-Length: 0\r\n")
+                                append("Connection: close\r\n\r\n")
+                            }
+                            output.write(errHeaders.toByteArray(StandardCharsets.US_ASCII))
+                            output.flush()
+                            return true
+                        }
+                        val (start, end) = rangePair
+                        val slice = bytes.copyOfRange(start, end + 1)
+                        writeResponse(
+                            output = output,
+                            code = 206,
+                            reason = "Partial Content",
+                            contentType = "audio/aac",
+                            body = slice,
+                            headOnly = isHead,
+                            extraHeaders = mapOf(
+                                "Accept-Ranges" to "bytes",
+                                "Content-Range" to "bytes $start-$end/$total",
+                                "Cache-Control" to "public, max-age=15"
+                            ),
+                            allowOrigin = allowedOrigin
+                        )
+                        return true
+                    }
+                }
                 writeResponse(
                     output = output,
                     code = 200,
@@ -3086,7 +3194,10 @@ class LocalWebSettingsServer(
                     contentType = "audio/aac",
                     body = bytes,
                     headOnly = isHead,
-                    extraHeaders = mapOf("Cache-Control" to "public, max-age=15"),
+                    extraHeaders = mapOf(
+                        "Accept-Ranges" to "bytes",
+                        "Cache-Control" to "public, max-age=15"
+                    ),
                     allowOrigin = allowedOrigin
                 )
                 return true
@@ -3291,8 +3402,130 @@ class LocalWebSettingsServer(
         }
     }
 
+    private suspend fun tryHandleAccountsRoute(
+        routeMethod: String,
+        request: HttpRequest,
+        path: String,
+        isHead: Boolean,
+        output: OutputStream
+    ): Boolean {
+        when {
+            routeMethod == "GET" && path == "/api/accounts" -> {
+                val list = onListAccounts()
+                writeJson(output, 200, "OK", buildJsonObject {
+                    put("ok", true)
+                    put("accounts", accountsToJsonArray(list))
+                }.toString(), headOnly = isHead)
+                return true
+            }
+
+            request.method == "POST" && path == "/api/accounts" -> {
+                val obj = try {
+                    json.parseToJsonElement(request.body).jsonObject
+                } catch (_: Exception) {
+                    writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                    return true
+                }
+                val id = obj.stringOrNull("id")?.trim()?.takeIf { it.isNotEmpty() }
+                val label = obj.stringOrNull("label").orEmpty()
+                val serverUrl = obj.stringOrNull("serverUrl").orEmpty()
+                val username = obj.stringOrNull("username").orEmpty()
+                val password = obj.stringOrNull("password").orEmpty()
+                val enabled = (obj["enabled"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+                onUpsertAccount(id, label, serverUrl, username, password, enabled).onSuccess { saved ->
+                    val list = onListAccounts()
+                    writeJson(output, 200, "OK", buildJsonObject {
+                        put("ok", true)
+                        put("account", buildJsonObject {
+                            put("id", saved.id)
+                            put("label", saved.label)
+                            put("displayLabel", saved.displayLabel)
+                            put("serverUrl", saved.serverUrl)
+                            put("username", saved.username)
+                            put("enabled", saved.enabled)
+                            put("isPrimary", saved.isPrimary)
+                        })
+                        put("accounts", accountsToJsonArray(list))
+                    }.toString())
+                }.onFailure { err ->
+                    val code = if (err is IllegalArgumentException) 400 else 500
+                    val reason = if (code == 400) "Bad Request" else "Internal Server Error"
+                    writeError(output, code, reason, err.message ?: "Failed to save account")
+                }
+                return true
+            }
+
+            request.method == "POST" && path == "/api/accounts/toggle" -> {
+                val obj = try {
+                    json.parseToJsonElement(request.body).jsonObject
+                } catch (_: Exception) {
+                    writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                    return true
+                }
+                val id = obj.stringOrNull("id").orEmpty().trim()
+                val enabled = (obj["enabled"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+                if (id.isBlank() || enabled == null) {
+                    writeError(output, 400, "Bad Request", "id and enabled (boolean) are required")
+                    return true
+                }
+                onToggleAccount(id, enabled).onSuccess {
+                    writeJson(output, 200, "OK", buildJsonObject {
+                        put("ok", true)
+                        put("accounts", accountsToJsonArray(onListAccounts()))
+                    }.toString())
+                }.onFailure { err ->
+                    writeError(output, 400, "Bad Request", err.message ?: "Failed to toggle account")
+                }
+                return true
+            }
+
+            request.method == "POST" && path == "/api/accounts/delete" -> {
+                val obj = try {
+                    json.parseToJsonElement(request.body).jsonObject
+                } catch (_: Exception) {
+                    writeError(output, 400, "Bad Request", "Request body must be a valid JSON object")
+                    return true
+                }
+                val id = obj.stringOrNull("id").orEmpty().trim()
+                if (id.isBlank()) {
+                    writeError(output, 400, "Bad Request", "id is required")
+                    return true
+                }
+                val deleted = onDeleteAccount(id)
+                writeJson(output, if (deleted) 200 else 404, if (deleted) "OK" else "Not Found", buildJsonObject {
+                    put("ok", deleted)
+                    put("deleted", deleted)
+                    put("accounts", accountsToJsonArray(onListAccounts()))
+                }.toString())
+                return true
+            }
+
+            else -> return false
+        }
+    }
+
+    private fun accountsToJsonArray(list: List<ResolvedXtreamAccount>) = buildJsonArray {
+        list.forEach { r ->
+            val a = r.account
+            add(buildJsonObject {
+                put("id", a.id)
+                put("label", a.label)
+                put("displayLabel", a.displayLabel)
+                put("serverUrl", a.serverUrl)
+                put("username", a.username)
+                put("enabled", a.enabled)
+                put("isPrimary", a.isPrimary)
+                put("status", r.status)
+                put("liveCount", r.liveCount)
+                put("vodCount", r.vodCount)
+                put("seriesCount", r.seriesCount)
+            })
+        }
+    }
+
     private fun buildStateJson(settings: LauncherSettings, snapshot: WebSettingsSnapshot): JsonObject = buildJsonObject {
         put("settings", SettingsSchema.toJsonObject(settings))
+        put("accounts", accountsToJsonArray(snapshot.accounts))
         put("capabilities", buildJsonObject {
             put("hasRoot", snapshot.systemHealth.hasRoot)
             put("platform", snapshot.systemHealth.platform)

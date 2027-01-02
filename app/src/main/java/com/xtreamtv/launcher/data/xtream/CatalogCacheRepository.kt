@@ -29,13 +29,24 @@ class CatalogCacheRepository(private val cacheFile: File) {
     }
 
     @OptIn(ExperimentalSerializationApi::class)
-    suspend fun load(serverUrl: String, username: String): XtreamCatalogPayload? = withContext(Dispatchers.IO) {
-        if (!cacheFile.exists()) return@withContext null
+    suspend fun load(serverUrl: String, username: String): XtreamCatalogPayload? =
+        loadFromFile(cacheFile, serverUrl, username)
+
+    suspend fun loadForAccount(accountId: String, serverUrl: String, username: String): XtreamCatalogPayload? =
+        loadFromFile(fileForAccount(accountId), serverUrl, username)
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private suspend fun loadFromFile(
+        targetFile: File,
+        serverUrl: String,
+        username: String
+    ): XtreamCatalogPayload? = withContext(Dispatchers.IO) {
+        if (!targetFile.exists()) return@withContext null
         val key = cacheKey(serverUrl, username)
         if (key.isBlank()) return@withContext null
 
         runCatching {
-            val snap = BufferedInputStream(FileInputStream(cacheFile), 32 * 1024).use { bis ->
+            val snap = BufferedInputStream(FileInputStream(targetFile), 32 * 1024).use { bis ->
                 json.decodeFromStream<CachedCatalog>(bis)
             }
             if (snap.key != key) return@withContext null
@@ -94,7 +105,23 @@ class CatalogCacheRepository(private val cacheFile: File) {
         }.getOrNull()
     }
 
-    suspend fun save(serverUrl: String, username: String, payload: XtreamCatalogPayload) = withContext(Dispatchers.IO) {
+    suspend fun save(serverUrl: String, username: String, payload: XtreamCatalogPayload) =
+        saveToFile(cacheFile, serverUrl, username, payload)
+
+    suspend fun saveForAccount(accountId: String, serverUrl: String, username: String, payload: XtreamCatalogPayload) =
+        saveToFile(fileForAccount(accountId), serverUrl, username, payload)
+
+    suspend fun deleteForAccount(accountId: String) = withContext(Dispatchers.IO) {
+        runCatching { fileForAccount(accountId).delete() }
+        Unit
+    }
+
+    private suspend fun saveToFile(
+        targetFile: File,
+        serverUrl: String,
+        username: String,
+        payload: XtreamCatalogPayload
+    ) = withContext(Dispatchers.IO) {
         val key = cacheKey(serverUrl, username)
         if (key.isBlank()) return@withContext
         runCatching {
@@ -152,17 +179,23 @@ class CatalogCacheRepository(private val cacheFile: File) {
                     )
                 }
             )
-            val parent = cacheFile.parentFile
+            val parent = targetFile.parentFile
             if (parent != null && !parent.exists()) parent.mkdirs()
-            val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
+            val tmp = File(targetFile.parentFile, "${targetFile.name}.tmp")
             @OptIn(ExperimentalSerializationApi::class)
             BufferedOutputStream(FileOutputStream(tmp), 32 * 1024).use { bos ->
                 json.encodeToStream(snap, bos)
                 bos.flush()
             }
-            if (cacheFile.exists()) cacheFile.delete()
-            tmp.renameTo(cacheFile)
+            if (targetFile.exists()) targetFile.delete()
+            tmp.renameTo(targetFile)
         }
+    }
+
+    private fun fileForAccount(accountId: String): File {
+        if (XtreamCatalogMerger.isPrimaryAccountId(accountId)) return cacheFile
+        val safeId = accountId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        return File(cacheFile.parentFile, "xtream_catalog_cache_$safeId.json")
     }
 
     private fun cacheKey(serverUrl: String, username: String): String {

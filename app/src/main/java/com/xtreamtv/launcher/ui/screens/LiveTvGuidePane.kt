@@ -172,6 +172,9 @@ fun LiveTvGuidePane(
     val timeFmt = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
     val slotFmt = remember { SimpleDateFormat("h:mm", Locale.getDefault()) }
     val accentColor = TvColors.Accent
+    val showAccountTag = remember(channels) {
+        channels.asSequence().map { it.accountId }.filter { it.isNotBlank() }.distinct().take(2).count() > 1
+    }
 
     Column(
         modifier = Modifier
@@ -183,6 +186,7 @@ fun LiveTvGuidePane(
             channel = activeChannel,
             cell = activeCell,
             isFavorite = activeChannel?.streamId in favoriteIds,
+            showAccountTag = showAccountTag,
             sportsBadge = activeChannel?.let { sportsByChannelId[it.streamId] },
             epg = activeChannel?.let { epgByStreamId[it.streamId] },
             nowMs = nowMs,
@@ -374,6 +378,7 @@ fun LiveTvGuidePane(
                         GuideChannelCell(
                             channel = channel,
                             isFavorite = channel.streamId in favoriteIds,
+                            showAccountTag = showAccountTag,
                             isRowActive = isRowActive,
                             modifier = Modifier
                                 .width(CHANNEL_COLUMN_WIDTH)
@@ -455,6 +460,7 @@ private fun GuideDetailHeader(
     channel: LiveChannel?,
     cell: GuideProgramCell?,
     isFavorite: Boolean,
+    showAccountTag: Boolean,
     sportsBadge: ChannelSportsBadge?,
     epg: ChannelEpgData?,
     nowMs: Long,
@@ -539,7 +545,8 @@ private fun GuideDetailHeader(
                             letterSpacing = 1.2.sp
                         )
                         Text(
-                            text = "·  ${channel.number} ${channel.name}",
+                            text = "·  ${channel.number} ${channel.name}" +
+                                if (showAccountTag && channel.accountLabel.isNotBlank()) " (${channel.accountLabel})" else "",
                             color = TvColors.TextSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -654,6 +661,7 @@ private fun GuideDetailHeader(
 private fun GuideChannelCell(
     channel: LiveChannel,
     isFavorite: Boolean,
+    showAccountTag: Boolean,
     isRowActive: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -728,6 +736,15 @@ private fun GuideChannelCell(
                 }
                 if (channel.hasCatchUp) {
                     Text("↺", color = TvColors.CatchUpBlue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+                if (showAccountTag && channel.accountLabel.isNotBlank()) {
+                    Text(
+                        text = channel.accountLabel,
+                        color = TvColors.TextMuted,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             Text(

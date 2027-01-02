@@ -119,6 +119,7 @@ import com.xtreamtv.launcher.data.model.HomeRowConfig
 import com.xtreamtv.launcher.data.model.LauncherSettings
 import com.xtreamtv.launcher.data.model.LiveChannel
 import com.xtreamtv.launcher.data.model.MediaCategory
+import com.xtreamtv.launcher.data.model.ResolvedXtreamAccount
 import com.xtreamtv.launcher.data.model.SeriesEpisode
 import com.xtreamtv.launcher.data.model.StreamFormat
 import com.xtreamtv.launcher.data.model.TvAppInfo
@@ -126,6 +127,7 @@ import com.xtreamtv.launcher.data.model.VodMovie
 import com.xtreamtv.launcher.data.model.VodSeries
 import com.xtreamtv.launcher.data.model.WatchHistoryItem
 import com.xtreamtv.launcher.data.model.WatchHistoryKind
+import com.xtreamtv.launcher.data.model.XtreamAccount
 import com.xtreamtv.launcher.data.model.XtreamCatalogPayload
 import com.xtreamtv.launcher.data.network.ConnectionDiagnosticsRunner
 import com.xtreamtv.launcher.data.network.WifiNetworkManager
@@ -153,7 +155,9 @@ import com.xtreamtv.launcher.data.web.WebChannelSummary
 import com.xtreamtv.launcher.data.web.WebSettingsSnapshot
 import com.xtreamtv.launcher.data.xtream.CatalogCacheRepository
 import com.xtreamtv.launcher.data.xtream.ChannelLogoRepository
+import com.xtreamtv.launcher.data.xtream.XtreamAccountStore
 import com.xtreamtv.launcher.data.xtream.XtreamApi
+import com.xtreamtv.launcher.data.xtream.XtreamCatalogMerger
 import com.xtreamtv.launcher.ui.coordinators.CastPlaybackCoordinator
 import com.xtreamtv.launcher.ui.coordinators.ChannelQuickSwitchCoordinator
 import com.xtreamtv.launcher.ui.coordinators.EpgCacheCoordinator
@@ -199,6 +203,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val appsRepository = InstalledAppsRepository(application)
     private val api = XtreamApi()
     private val catalogCache = CatalogCacheRepository.forContext(application)
+    private val accountStore = XtreamAccountStore(File(application.filesDir, "xtream_accounts.json"))
     private val embeddedTailscale = EmbeddedTailscaleManager.forContext(application)
     private val rootTools = RootToolsManager(application)
     private val wifiManager = WifiNetworkManager(application, rootTools)
@@ -506,6 +511,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onRefreshCatalog = {
             viewModelScope.launch { refreshCatalog(showLoading = false) }
         },
+        onListAccounts = { listResolvedXtreamAccounts() },
+        onUpsertAccount = { id, label, serverUrl, username, password, enabled ->
+            upsertXtreamAccountInternal(id, label, serverUrl, username, password, enabled)
+        },
+        onToggleAccount = { id, enabled -> setXtreamAccountEnabledInternal(id, enabled) },
+        onDeleteAccount = { id -> deleteXtreamAccountInternal(id) },
+        onRestoreAccounts = { accounts -> restoreXtreamAccountsInternal(accounts) },
         onTailscaleAction = { action, authKey ->
             when (action) {
                 "connect" -> embeddedTailscale.start()
@@ -911,7 +923,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 isFavorite = ch.streamId in state.settings.favoriteChannelIds,
                 currentProgramTitle = curProg?.title.orEmpty(),
                 remainingMinutes = curProg?.remainingMinutes(),
-                hasLogo = !ch.logoUrl.isNullOrBlank()
+                hasLogo = !ch.logoUrl.isNullOrBlank(),
+                accountId = ch.accountId,
+                accountLabel = ch.accountLabel
             )
         }
         return WebSettingsSnapshot(
@@ -929,7 +943,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             reminders = state.showReminders,
             otaUpdateState = state.otaUpdateState,
             feedbackCounts = voiceFeedbackStore.counts(),
-            systemHealth = state.systemHealth
+            systemHealth = state.systemHealth,
+            accounts = listResolvedXtreamAccounts()
         )
     }
 
@@ -1458,7 +1473,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         viewModelScope.launch { embeddedTailscale.setRemoteAdbEnabled(true) }
                     }
                     if (!s.settings.demoMode &&
-                        isTailscaleAddress(s.settings.serverUrl) &&
+                        (isTailscaleAddress(s.settings.serverUrl) || s.xtreamAccounts.any { it.enabled && isTailscaleAddress(it.serverUrl) }) &&
                         (s.liveChannels.isEmpty() || s.connectionState is ConnectionState.Error || loadedFromCacheOnly || s.activeBaseUrl.isBlank())
                     ) {
                         refreshCatalog(showLoading = s.liveChannels.isEmpty())
@@ -1475,6 +1490,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 .distinctUntilChanged()
                 .collectLatest { settings ->
                     val previous = _uiState.value.settings
+                    val syncedAccounts = accountStore.syncPrimaryFromSettings(
+                        settings.serverUrl,
+                        settings.username,
+                        settings.password
+                    )
                     _uiState.update { state ->
                         val favCount = state.liveChannels.count { it.streamId in settings.favoriteChannelIds }
                         val rows = rebuildRows(
@@ -1489,6 +1509,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         )
                         state.copy(
                             settings = settings,
+                            xtreamAccounts = syncedAccounts,
                             allRows = rows
                         )
                     }
@@ -1822,11 +1843,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val settings = _uiState.value.settings
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            val hasCreds = settings.serverUrl.isNotBlank() &&
-                settings.username.isNotBlank() &&
-                settings.password.isNotBlank()
+            val allAccounts = accountStore.syncPrimaryFromSettings(
+                settings.serverUrl,
+                settings.username,
+                settings.password
+            )
+            _uiState.update { it.copy(xtreamAccounts = allAccounts) }
+            val activeAccounts = allAccounts.filter { it.enabled && it.hasCredentials }
 
-            if (settings.demoMode || !hasCreds) {
+            if (settings.demoMode || activeAccounts.isEmpty()) {
                 val demo = XtreamDemoDataProvider.buildDemoCatalog()
                 applyCatalog(
                     payload = demo,
@@ -1837,82 +1862,175 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
 
-            if (_uiState.value.liveChannels.isEmpty()) {
-                val cached = catalogCache.load(settings.serverUrl, settings.username)
+            // Cold-start per-account cache load for instant startup.
+            val cachedByAccountId = LinkedHashMap<String, XtreamCatalogPayload>()
+            val resolvedMap = LinkedHashMap<String, ResolvedXtreamAccount>()
+            for (acct in activeAccounts) {
+                val cached = catalogCache.loadForAccount(acct.id, acct.serverUrl, acct.username)
                 if (cached != null) {
-                    Log.i(
-                        TAG,
-                        "Loaded cached Xtream catalog: ${cached.liveChannels.size} live, ${cached.vodMovies.size} movies, ${cached.vodSeries.size} series"
-                    )
-                    loadedFromCacheOnly = true
-                    val cachedBaseUrl = if (isTailscaleAddress(settings.serverUrl)) {
-                        ""
-                    } else {
-                        XtreamUrlBuilder.normalizeServerUrl(settings.serverUrl)
-                    }
-                    applyCatalog(
-                        payload = cached,
-                        activeBaseUrl = cachedBaseUrl,
-                        connectionState = ConnectionState.Connected(cached.accountInfo),
-                        settings = settings
-                    )
+                    cachedByAccountId[acct.id] = cached
                 }
+                val directBase = if (isTailscaleAddress(acct.serverUrl)) "" else XtreamUrlBuilder.normalizeServerUrl(acct.serverUrl)
+                resolvedMap[acct.id] = ResolvedXtreamAccount(
+                    account = acct,
+                    baseUrl = directBase,
+                    accountInfo = cached?.accountInfo,
+                    status = if (cached != null) "Cached" else "Connecting…",
+                    liveCount = cached?.liveChannels?.size ?: 0,
+                    vodCount = cached?.vodMovies?.size ?: 0,
+                    seriesCount = cached?.vodSeries?.size ?: 0
+                )
+            }
+            if (_uiState.value.liveChannels.isEmpty() && cachedByAccountId.isNotEmpty()) {
+                val cachedSlices = activeAccounts.mapNotNull { acct ->
+                    cachedByAccountId[acct.id]?.let { XtreamCatalogMerger.AccountCatalogSlice(acct, it) }
+                }
+                val mergedCache = XtreamCatalogMerger.merge(cachedSlices)
+                Log.i(
+                    TAG,
+                    "Loaded cached Xtream catalog (${cachedSlices.size} acct): ${mergedCache.liveChannels.size} live, ${mergedCache.vodMovies.size} movies, ${mergedCache.vodSeries.size} series"
+                )
+                loadedFromCacheOnly = true
+                val primaryBase = activeAccounts
+                    .firstOrNull { it.isPrimary || XtreamCatalogMerger.isPrimaryAccountId(it.id) }
+                    ?.let { resolvedMap[it.id]?.baseUrl.orEmpty() }
+                    ?.ifBlank { resolvedMap.values.firstOrNull { r -> r.baseUrl.isNotBlank() }?.baseUrl.orEmpty() }
+                    .orEmpty()
+                _uiState.update { it.copy(resolvedAccountsById = resolvedMap.toMap()) }
+                applyCatalog(
+                    payload = mergedCache,
+                    activeBaseUrl = primaryBase,
+                    connectionState = ConnectionState.Connected(mergedCache.accountInfo),
+                    settings = settings
+                )
             }
 
             _uiState.update {
                 it.copy(
                     isRefreshing = true,
+                    resolvedAccountsById = resolvedMap.toMap(),
                     connectionState = if (showLoading && it.liveChannels.isEmpty()) ConnectionState.Loading else it.connectionState
                 )
             }
 
-            val baseUrl = resolveEffectiveBaseUrl(settings.serverUrl)
-            if (baseUrl == null) {
-                if (embeddedTailscale.state.value.hasSavedState) {
-                    embeddedTailscale.start()
+            // Stage 1: fetch live catalogs sequentially per account (gentle on Fire TV 1.67 GB RAM).
+            val liveSlices = LinkedHashMap<String, XtreamCatalogPayload>()
+            val connectedAccounts = mutableListOf<Pair<XtreamAccount, String>>()
+            val failedLabels = mutableListOf<String>()
+            var lastErrorMsg: String? = null
+            var needsTailscale = false
+
+            for (acct in activeAccounts) {
+                val baseUrl = resolveEffectiveBaseUrl(acct.serverUrl)
+                if (baseUrl == null) {
+                    needsTailscale = true
+                    failedLabels.add(acct.displayLabel)
+                    lastErrorMsg = "Tailscale required to reach ${acct.serverUrl}. Open Tailscale from the left rail."
+                    resolvedMap[acct.id] = (resolvedMap[acct.id] ?: ResolvedXtreamAccount(acct)).copy(
+                        status = "Tailscale required"
+                    )
+                    cachedByAccountId[acct.id]?.let { liveSlices[acct.id] = it }
+                    continue
                 }
+                val liveRes = runCatching {
+                    api.fetchLiveCatalog(baseUrl, acct.username, acct.password)
+                }
+                liveRes.onSuccess { livePart ->
+                    liveSlices[acct.id] = XtreamCatalogPayload(
+                        accountInfo = livePart.accountInfo,
+                        liveCategories = livePart.liveCategories,
+                        liveChannels = livePart.liveChannels,
+                        vodCategories = emptyList(),
+                        vodMovies = emptyList(),
+                        seriesCategories = emptyList(),
+                        vodSeries = emptyList()
+                    )
+                    connectedAccounts.add(acct to baseUrl)
+                    resolvedMap[acct.id] = ResolvedXtreamAccount(
+                        account = acct,
+                        baseUrl = baseUrl,
+                        accountInfo = livePart.accountInfo,
+                        status = "Connected",
+                        liveCount = livePart.liveChannels.size,
+                        vodCount = resolvedMap[acct.id]?.vodCount ?: 0,
+                        seriesCount = resolvedMap[acct.id]?.seriesCount ?: 0
+                    )
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Xtream catalog fetch failed for ${acct.displayLabel}: ${err.message}", err)
+                    failedLabels.add(acct.displayLabel)
+                    lastErrorMsg = err.message ?: "Failed to connect to ${acct.displayLabel}"
+                    resolvedMap[acct.id] = (resolvedMap[acct.id] ?: ResolvedXtreamAccount(acct)).copy(
+                        baseUrl = baseUrl,
+                        status = "Error: ${err.message?.take(60) ?: "Connect failed"}"
+                    )
+                    // Retain cached slice for this account if one exists so a single downed server stays browsable.
+                    cachedByAccountId[acct.id]?.let { liveSlices[acct.id] = it }
+                }
+            }
+
+            if (needsTailscale && connectedAccounts.isEmpty() && embeddedTailscale.state.value.hasSavedState) {
+                embeddedTailscale.start()
+            }
+
+            if (liveSlices.isEmpty()) {
                 _uiState.update {
                     it.copy(
                         isRefreshing = false,
+                        resolvedAccountsById = resolvedMap.toMap(),
                         connectionState = if (it.liveChannels.isNotEmpty()) {
                             it.connectionState
                         } else {
-                            ConnectionState.Error(
-                                "Tailscale required to reach ${settings.serverUrl}. Open Tailscale from the left rail."
-                            )
+                            ConnectionState.Error(lastErrorMsg ?: "Failed to connect to Xtream server")
                         }
                     )
                 }
                 return@launch
             }
 
-            runCatching {
-                api.fetchLiveCatalog(baseUrl, settings.username, settings.password)
-            }.onSuccess { livePart ->
-                loadedFromCacheOnly = false
-                val currentState = _uiState.value
-                val stagedPayload = XtreamCatalogPayload(
-                    accountInfo = livePart.accountInfo,
-                    liveCategories = livePart.liveCategories,
-                    liveChannels = livePart.liveChannels,
-                    vodCategories = currentState.vodCategories,
-                    vodMovies = currentState.vodMovies,
-                    seriesCategories = currentState.seriesCategories,
-                    vodSeries = currentState.vodSeries
-                )
-                applyCatalog(
-                    payload = stagedPayload,
-                    activeBaseUrl = baseUrl,
-                    connectionState = ConnectionState.Connected(livePart.accountInfo),
-                    settings = settings
-                )
-                prefetchInitialEpg(livePart.liveChannels.take(12))
+            loadedFromCacheOnly = connectedAccounts.isEmpty()
+            val mergedLiveSlices = activeAccounts.mapNotNull { acct ->
+                liveSlices[acct.id]?.let { XtreamCatalogMerger.AccountCatalogSlice(acct, it) }
+            }
+            val mergedLive = XtreamCatalogMerger.merge(mergedLiveSlices)
+            val currentState = _uiState.value
+            val stagedPayload = XtreamCatalogPayload(
+                accountInfo = mergedLive.accountInfo,
+                liveCategories = mergedLive.liveCategories,
+                liveChannels = mergedLive.liveChannels,
+                vodCategories = currentState.vodCategories.ifEmpty { mergedLive.vodCategories },
+                vodMovies = currentState.vodMovies.ifEmpty { mergedLive.vodMovies },
+                seriesCategories = currentState.seriesCategories.ifEmpty { mergedLive.seriesCategories },
+                vodSeries = currentState.vodSeries.ifEmpty { mergedLive.vodSeries }
+            )
+            val primaryBaseUrl = connectedAccounts
+                .firstOrNull { (acct, _) -> acct.isPrimary || XtreamCatalogMerger.isPrimaryAccountId(acct.id) }
+                ?.second
+                ?: connectedAccounts.firstOrNull()?.second
+                ?: resolvedMap.values.firstOrNull { it.baseUrl.isNotBlank() }?.baseUrl.orEmpty()
 
-                // Stage 2: fetch VOD movies & series in parallel in the background
+            _uiState.update { it.copy(resolvedAccountsById = resolvedMap.toMap()) }
+            applyCatalog(
+                payload = stagedPayload,
+                activeBaseUrl = primaryBaseUrl,
+                connectionState = ConnectionState.Connected(mergedLive.accountInfo),
+                settings = settings
+            )
+            if (failedLabels.isNotEmpty() && connectedAccounts.isNotEmpty()) {
+                showTemporaryBanner(
+                    "Connected ${connectedAccounts.size}/${activeAccounts.size} accounts (${failedLabels.joinToString(", ")} failed)"
+                )
+            }
+            prefetchInitialEpg(mergedLive.liveChannels.take(12))
+
+            // Stage 2: fetch VOD movies & series sequentially per connected account.
+            val fullByAccountId = LinkedHashMap<String, XtreamCatalogPayload>(liveSlices)
+            for ((acct, baseUrl) in connectedAccounts) {
+                val livePart = liveSlices[acct.id] ?: continue
                 runCatching {
-                    api.fetchVodCatalog(baseUrl, settings.username, settings.password)
+                    api.fetchVodCatalog(baseUrl, acct.username, acct.password)
                 }.onSuccess { vodPart ->
-                    val fullPayload = XtreamCatalogPayload(
+                    val fullAccountPayload = XtreamCatalogPayload(
                         accountInfo = livePart.accountInfo,
                         liveCategories = livePart.liveCategories,
                         liveChannels = livePart.liveChannels,
@@ -1921,45 +2039,46 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         seriesCategories = vodPart.seriesCategories,
                         vodSeries = vodPart.vodSeries
                     )
-                    Log.i(
-                        TAG,
-                        "Loaded Xtream catalog: ${fullPayload.liveChannels.size} live, ${fullPayload.vodMovies.size} movies, ${fullPayload.vodSeries.size} series"
+                    fullByAccountId[acct.id] = fullAccountPayload
+                    resolvedMap[acct.id] = (resolvedMap[acct.id] ?: ResolvedXtreamAccount(acct)).copy(
+                        vodCount = vodPart.vodMovies.size,
+                        seriesCount = vodPart.vodSeries.size
                     )
-                    _uiState.update { latest ->
-                        val rows = rebuildRows(
-                            liveCategories = latest.liveCategories,
-                            channelsByCategoryId = latest.channelsByCategoryId,
-                            favoritesCount = latest.liveChannels.count { it.streamId in latest.settings.favoriteChannelIds },
-                            continueWatchingCount = latest.continueWatching.size,
-                            moviesCount = vodPart.vodMovies.size,
-                            seriesCount = vodPart.vodSeries.size,
-                            appsCount = latest.installedApps.size,
-                            settings = latest.settings
-                        )
-                        latest.copy(
-                            vodCategories = vodPart.vodCategories,
-                            vodMovies = vodPart.vodMovies,
-                            seriesCategories = vodPart.seriesCategories,
-                            vodSeries = vodPart.vodSeries,
-                            allRows = rows,
-                            isRefreshing = false
-                        )
-                    }
-                    catalogCache.save(settings.serverUrl, settings.username, fullPayload)
+                    catalogCache.saveForAccount(acct.id, acct.serverUrl, acct.username, fullAccountPayload)
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
-                    Log.w(TAG, "Xtream VOD fetch failed: ${err.message}", err)
-                    _uiState.update { it.copy(isRefreshing = false) }
+                    Log.w(TAG, "Xtream VOD fetch failed for ${acct.displayLabel}: ${err.message}", err)
                 }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                Log.w(TAG, "Xtream catalog fetch failed: ${err.message}", err)
-                _uiState.update {
-                    it.copy(
-                        isRefreshing = false,
-                        connectionState = ConnectionState.Error(err.message ?: "Failed to connect to Xtream server")
-                    )
-                }
+            }
+
+            val fullSlices = activeAccounts.mapNotNull { acct ->
+                fullByAccountId[acct.id]?.let { XtreamCatalogMerger.AccountCatalogSlice(acct, it) }
+            }
+            val mergedFull = XtreamCatalogMerger.merge(fullSlices)
+            Log.i(
+                TAG,
+                "Loaded merged Xtream catalog (${fullSlices.size} acct): ${mergedFull.liveChannels.size} live, ${mergedFull.vodMovies.size} movies, ${mergedFull.vodSeries.size} series"
+            )
+            _uiState.update { latest ->
+                val rows = rebuildRows(
+                    liveCategories = latest.liveCategories,
+                    channelsByCategoryId = latest.channelsByCategoryId,
+                    favoritesCount = latest.liveChannels.count { it.streamId in latest.settings.favoriteChannelIds },
+                    continueWatchingCount = latest.continueWatching.size,
+                    moviesCount = mergedFull.vodMovies.size,
+                    seriesCount = mergedFull.vodSeries.size,
+                    appsCount = latest.installedApps.size,
+                    settings = latest.settings
+                )
+                latest.copy(
+                    vodCategories = mergedFull.vodCategories,
+                    vodMovies = mergedFull.vodMovies,
+                    seriesCategories = mergedFull.seriesCategories,
+                    vodSeries = mergedFull.vodSeries,
+                    resolvedAccountsById = resolvedMap.toMap(),
+                    allRows = rows,
+                    isRefreshing = false
+                )
             }
         }
     }
@@ -2127,10 +2246,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         dwellPreviewJob?.cancel()
         val state = _uiState.value
         val dwellMs = state.settings.previewDwellMs
+        val creds = state.resolveCredentialsFor(channel.accountId)
         val hasStream = (!state.settings.demoMode &&
-            state.activeBaseUrl.isNotBlank() &&
-            state.settings.username.isNotBlank() &&
-            state.settings.password.isNotBlank()) ||
+            creds.baseUrl.isNotBlank() &&
+            creds.username.isNotBlank() &&
+            creds.password.isNotBlank()) ||
             channel.streamUrlHls.isNotBlank() ||
             channel.streamUrlTs.isNotBlank()
         if (!isForeground ||
@@ -2182,11 +2302,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private fun resolveLiveStreamUrl(
         channel: LiveChannel,
         format: StreamFormat,
-        baseUrl: String,
-        settings: LauncherSettings
+        state: LauncherUiState,
+        overrideBaseUrl: String? = null
     ): String {
-        if (!settings.demoMode && baseUrl.isNotBlank() && settings.username.isNotBlank() && settings.password.isNotBlank()) {
-            return XtreamUrlBuilder.liveUrl(baseUrl, settings.username, settings.password, channel.streamId, format)
+        val creds = state.resolveCredentialsFor(channel.accountId)
+        val base = overrideBaseUrl?.takeIf { it.isNotBlank() } ?: creds.baseUrl
+        if (!state.settings.demoMode && base.isNotBlank() && creds.username.isNotBlank() && creds.password.isNotBlank()) {
+            return XtreamUrlBuilder.liveUrl(base, creds.username, creds.password, channel.providerStreamId, format)
         }
         return when (format) {
             StreamFormat.HLS -> channel.streamUrlHls.ifBlank { channel.streamUrlTs }
@@ -2203,9 +2325,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             showTemporaryBanner("Connect an Xtream server to play live channels.")
             return
         }
-        if (state.activeBaseUrl.isBlank()) {
+        val creds = state.resolveCredentialsFor(channel.accountId)
+        if (creds.baseUrl.isBlank() || (isTailscaleAddress(creds.rawServerUrl) && !creds.baseUrl.contains("127.0.0.1") && !TailscaleController.isVpnActive(getApplication()))) {
             viewModelScope.launch {
-                val resolved = resolveEffectiveBaseUrl(settings.serverUrl)
+                val resolved = resolveEffectiveBaseUrl(creds.rawServerUrl)
                 if (resolved.isNullOrBlank()) {
                     if (embeddedTailscale.state.value.hasSavedState && !embeddedTailscale.state.value.isConnected) {
                         embeddedTailscale.start()
@@ -2213,13 +2336,24 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     showTemporaryBanner("Connecting to Tailscale… try again in a moment.")
                     return@launch
                 }
-                _uiState.update { it.copy(activeBaseUrl = resolved) }
-                val streamUrl = resolveLiveStreamUrl(channel, settings.streamFormat, resolved, settings)
+                _uiState.update { latest ->
+                    val acctId = channel.accountId
+                    val updatedMap = if (acctId.isNotBlank()) {
+                        val existing = latest.resolvedAccountsById[acctId]
+                        if (existing != null) latest.resolvedAccountsById + (acctId to existing.copy(baseUrl = resolved))
+                        else latest.resolvedAccountsById
+                    } else latest.resolvedAccountsById
+                    latest.copy(
+                        activeBaseUrl = if (XtreamCatalogMerger.isPrimaryAccountId(acctId)) resolved else latest.activeBaseUrl,
+                        resolvedAccountsById = updatedMap
+                    )
+                }
+                val streamUrl = resolveLiveStreamUrl(channel, settings.streamFormat, _uiState.value, overrideBaseUrl = resolved)
                 launchLivePlayback(channel, channelList, streamUrl)
             }
             return
         }
-        val streamUrl = resolveLiveStreamUrl(channel, settings.streamFormat, state.activeBaseUrl, settings)
+        val streamUrl = resolveLiveStreamUrl(channel, settings.streamFormat, state)
         if (streamUrl.isBlank()) {
             showTemporaryBanner("Connect an Xtream server to play live channels.")
             return
@@ -2279,8 +2413,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val enriched = hydrateChannelEpg(channel, forceRefresh = channel.currentProgram == null)
             val state = _uiState.value
-            val baseUrl = state.activeBaseUrl
-            if (state.settings.demoMode || baseUrl.isBlank()) {
+            val creds = state.resolveCredentialsFor(enriched.accountId)
+            if (state.settings.demoMode || creds.baseUrl.isBlank()) {
                 showTemporaryBanner("Restart Show requires a connected Xtream server with catch-up enabled.")
                 return@launch
             }
@@ -2300,21 +2434,22 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun playCatchUpProgram(channel: LiveChannel, program: EpgProgram) {
         cancelLivePreview()
         val state = _uiState.value
-        val baseUrl = state.activeBaseUrl
+        val creds = state.resolveCredentialsFor(channel.accountId)
+        val baseUrl = creds.baseUrl
         if (state.settings.demoMode || baseUrl.isBlank()) {
             showTemporaryBanner("Catch-Up playback requires a connected Xtream server.")
             return
         }
         val primaryFmt = state.settings.catchUpFormat
         val altFmt = if (primaryFmt == StreamFormat.MPEG_TS) StreamFormat.HLS else StreamFormat.MPEG_TS
-        val tz = state.accountInfo?.serverTimezone ?: "UTC"
+        val tz = creds.serverTimezone
         val durationMin = program.durationMinutes.coerceAtLeast(15)
 
         val primaryUrl = XtreamUrlBuilder.catchUpUrl(
             serverUrl = baseUrl,
-            username = state.settings.username,
-            password = state.settings.password,
-            streamId = channel.streamId,
+            username = creds.username,
+            password = creds.password,
+            streamId = channel.providerStreamId,
             startRaw = program.startRaw,
             startTimeMs = program.startTimeMs,
             durationMinutes = durationMin,
@@ -2323,9 +2458,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
         val fallbackUrl = XtreamUrlBuilder.catchUpUrl(
             serverUrl = baseUrl,
-            username = state.settings.username,
-            password = state.settings.password,
-            streamId = channel.streamId,
+            username = creds.username,
+            password = creds.password,
+            streamId = channel.providerStreamId,
             startRaw = program.startRaw,
             startTimeMs = program.startTimeMs,
             durationMinutes = durationMin,
@@ -2390,9 +2525,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         cancelLivePreview()
         _uiState.update { it.copy(detailsOverlay = ActiveDetailsOverlay.Movie(movie, isLoading = !_uiState.value.settings.demoMode)) }
         val state = _uiState.value
-        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) return
+        val creds = state.resolveCredentialsFor(movie.accountId)
+        if (state.settings.demoMode || creds.baseUrl.isBlank()) return
         viewModelScope.launch {
-            val enriched = api.fetchVodInfo(state.activeBaseUrl, state.settings.username, state.settings.password, movie)
+            val enriched = api.fetchVodInfo(creds.baseUrl, creds.username, creds.password, movie)
             _uiState.update { latest ->
                 if (latest.detailsOverlay is ActiveDetailsOverlay.Movie && latest.detailsOverlay.movie.streamId == movie.streamId) {
                     latest.copy(detailsOverlay = ActiveDetailsOverlay.Movie(enriched, isLoading = false))
@@ -2406,15 +2542,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun playMovie(movie: VodMovie, resumeOverrideMs: Long? = null) {
         cancelLivePreview()
         val state = _uiState.value
-        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) {
+        val creds = state.resolveCredentialsFor(movie.accountId)
+        if (state.settings.demoMode || creds.baseUrl.isBlank()) {
             showTemporaryBanner("VOD playback requires a connected Xtream server.")
             return
         }
         val url = XtreamUrlBuilder.movieUrl(
-            serverUrl = state.activeBaseUrl,
-            username = state.settings.username,
-            password = state.settings.password,
-            streamId = movie.streamId,
+            serverUrl = creds.baseUrl,
+            username = creds.username,
+            password = creds.password,
+            streamId = movie.providerStreamId,
             extension = movie.containerExtension
         )
         val resumeMs = resumeOverrideMs ?: state.watchHistory
@@ -2440,7 +2577,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun openSeriesDetails(series: VodSeries) {
         cancelLivePreview()
         val state = _uiState.value
-        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) {
+        val creds = state.resolveCredentialsFor(series.accountId)
+        if (state.settings.demoMode || creds.baseUrl.isBlank()) {
             _uiState.update {
                 it.copy(
                     detailsOverlay = ActiveDetailsOverlay.Series(
@@ -2456,7 +2594,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(detailsOverlay = ActiveDetailsOverlay.Series(series = series, isLoading = true)) }
         viewModelScope.launch {
             runCatching {
-                api.fetchSeriesInfo(state.activeBaseUrl, state.settings.username, state.settings.password, series)
+                api.fetchSeriesInfo(creds.baseUrl, creds.username, creds.password, series)
             }.onSuccess { details ->
                 _uiState.update { latest ->
                     if (latest.detailsOverlay is ActiveDetailsOverlay.Series && latest.detailsOverlay.series.seriesId == series.seriesId) {
@@ -2492,15 +2630,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     ) {
         cancelLivePreview()
         val state = _uiState.value
-        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) {
+        val creds = state.resolveCredentialsFor(episode.accountId.ifBlank { series.accountId })
+        if (state.settings.demoMode || creds.baseUrl.isBlank()) {
             showTemporaryBanner("Episode playback requires a connected Xtream server.")
             return
         }
         val url = XtreamUrlBuilder.seriesEpisodeUrl(
-            serverUrl = state.activeBaseUrl,
-            username = state.settings.username,
-            password = state.settings.password,
-            episodeId = episode.id,
+            serverUrl = creds.baseUrl,
+            username = creds.username,
+            password = creds.password,
+            episodeId = episode.providerEpisodeId,
             extension = episode.containerExtension
         )
         val resumeMs = resumeOverrideMs ?: state.watchHistory
@@ -2531,7 +2670,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         when (item.kind) {
             WatchHistoryKind.MOVIE -> {
                 val movie = state.vodMovies.firstOrNull { it.streamId == item.mediaId }
-                    ?: VodMovie(streamId = item.mediaId, name = item.title, posterUrl = item.imageUrl)
+                    ?: VodMovie(
+                        streamId = item.mediaId,
+                        name = item.title,
+                        posterUrl = item.imageUrl,
+                        accountId = XtreamCatalogMerger.accountIdFromScoped(item.mediaId)
+                    )
                 playMovie(movie, resumeOverrideMs = item.positionMs)
             }
             WatchHistoryKind.EPISODE -> {
@@ -2638,7 +2782,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (current.channel.streamId != nextChannel.streamId) {
             previousLiveChannelId = current.channel.streamId
         }
-        val url = resolveLiveStreamUrl(nextChannel, state.settings.streamFormat, state.activeBaseUrl, state.settings)
+        val url = resolveLiveStreamUrl(nextChannel, state.settings.streamFormat, state)
         _uiState.update {
             recomputeSportsHudState(
                 it.copy(
@@ -2861,6 +3005,126 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun loginTailscaleWithAuthKey(key: String) = embeddedTailscale.loginWithAuthKey(key)
     fun disconnectEmbeddedTailscale() = embeddedTailscale.disconnect()
     fun logoutEmbeddedTailscale() = embeddedTailscale.logout()
+
+    fun listResolvedXtreamAccounts(): List<ResolvedXtreamAccount> {
+        val state = _uiState.value
+        val stored = accountStore.syncPrimaryFromSettings(
+            state.settings.serverUrl,
+            state.settings.username,
+            state.settings.password
+        )
+        return stored.map { acct ->
+            state.resolvedAccountsById[acct.id]?.copy(account = acct)
+                ?: ResolvedXtreamAccount(
+                    account = acct,
+                    baseUrl = if (isTailscaleAddress(acct.serverUrl)) "" else XtreamUrlBuilder.normalizeServerUrl(acct.serverUrl),
+                    status = if (!acct.enabled) "Disabled" else "Idle"
+                )
+        }
+    }
+
+    fun saveXtreamAccount(
+        id: String?,
+        label: String,
+        serverUrl: String,
+        username: String,
+        password: String,
+        enabled: Boolean = true
+    ) {
+        viewModelScope.launch {
+            upsertXtreamAccountInternal(id, label, serverUrl, username, password, enabled).fold(
+                onSuccess = { acct -> showTemporaryBanner("Saved account: ${acct.displayLabel}") },
+                onFailure = { err -> showTemporaryBanner("Account error: ${err.message}") }
+            )
+        }
+    }
+
+    fun toggleXtreamAccountEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            setXtreamAccountEnabledInternal(id, enabled).fold(
+                onSuccess = { acct ->
+                    showTemporaryBanner("${acct.displayLabel}: ${if (enabled) "Enabled" else "Disabled"}")
+                },
+                onFailure = { err -> showTemporaryBanner("Account error: ${err.message}") }
+            )
+        }
+    }
+
+    fun deleteXtreamAccount(id: String) {
+        viewModelScope.launch {
+            val ok = deleteXtreamAccountInternal(id)
+            showTemporaryBanner(if (ok) "Removed account" else "Account not found")
+        }
+    }
+
+    private suspend fun upsertXtreamAccountInternal(
+        id: String?,
+        label: String,
+        serverUrl: String,
+        username: String,
+        password: String,
+        enabled: Boolean
+    ): Result<XtreamAccount> {
+        val res = accountStore.upsert(id, label, serverUrl, username, password, enabled)
+        res.onSuccess { saved ->
+            val all = accountStore.listAll()
+            _uiState.update { it.copy(xtreamAccounts = all) }
+            if (saved.isPrimary) {
+                settingsRepository.updateCredentials(saved.serverUrl, saved.username, saved.password)
+            }
+            epgCoordinator.clearCache()
+            refreshCatalog(showLoading = _uiState.value.liveChannels.isEmpty())
+        }
+        return res
+    }
+
+    private suspend fun setXtreamAccountEnabledInternal(id: String, enabled: Boolean): Result<XtreamAccount> {
+        val res = accountStore.setEnabled(id, enabled)
+        res.onSuccess {
+            val all = accountStore.listAll()
+            _uiState.update { it.copy(xtreamAccounts = all) }
+            epgCoordinator.clearCache()
+            refreshCatalog(showLoading = _uiState.value.liveChannels.isEmpty())
+        }
+        return res
+    }
+
+    private suspend fun deleteXtreamAccountInternal(id: String): Boolean {
+        val prevPrimary = accountStore.listAll().firstOrNull { it.isPrimary }
+        val deleted = accountStore.delete(id)
+        if (!deleted) return false
+        catalogCache.deleteForAccount(id)
+        val remaining = accountStore.listAll()
+        val nextPrimary = remaining.firstOrNull { it.isPrimary } ?: remaining.firstOrNull()
+        _uiState.update { st ->
+            st.copy(
+                xtreamAccounts = remaining,
+                resolvedAccountsById = st.resolvedAccountsById - id
+            )
+        }
+        val deletedWasPrimary = prevPrimary?.id == id || id == XtreamAccountStore.PRIMARY_ACCOUNT_ID
+        if (deletedWasPrimary) {
+            if (nextPrimary != null) {
+                settingsRepository.updateCredentials(nextPrimary.serverUrl, nextPrimary.username, nextPrimary.password)
+            } else {
+                settingsRepository.updateCredentials("", "", "")
+            }
+        }
+        epgCoordinator.clearCache()
+        refreshCatalog(showLoading = true)
+        return true
+    }
+
+    private suspend fun restoreXtreamAccountsInternal(accounts: List<XtreamAccount>) {
+        accountStore.replaceAll(accounts)
+        val updated = accountStore.listAll()
+        _uiState.update { it.copy(xtreamAccounts = updated) }
+        updated.firstOrNull { it.isPrimary }?.let { p ->
+            settingsRepository.updateCredentials(p.serverUrl, p.username, p.password)
+        }
+        epgCoordinator.clearCache()
+        refreshCatalog(showLoading = false)
+    }
 
     fun saveXtreamCredentials(serverUrl: String, username: String, password: String) {
         viewModelScope.launch {
@@ -5028,13 +5292,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         val s = state.settings
         if (s.demoMode) return ""
-        val base = state.activeBaseUrl.ifBlank { s.serverUrl }
-        if (base.isBlank()) return ""
+        val creds = state.resolveCredentialsFor(channel.accountId)
+        val base = creds.baseUrl.ifBlank { creds.rawServerUrl }
+        if (base.isBlank() || creds.username.isBlank() || creds.password.isBlank()) return ""
         return XtreamUrlBuilder.liveUrl(
             serverUrl = base,
-            username = s.username,
-            password = s.password,
-            streamId = channel.streamId,
+            username = creds.username,
+            password = creds.password,
+            streamId = channel.providerStreamId,
             format = com.xtreamtv.launcher.data.model.StreamFormat.MPEG_TS
         )
     }

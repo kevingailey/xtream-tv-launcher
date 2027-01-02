@@ -115,4 +115,17 @@ class RemoteAudioFramingTest {
         assertTrue(pl.contains("/api/audio/seg/10.aac?pin=1234"))
         assertTrue(pl.contains("/api/audio/seg/11.aac?pin=1234"))
     }
+
+    @Test
+    fun settingsHtml_placesRemoteAudioElementBeforeScript() {
+        val candidates = listOf(
+            java.io.File("src/main/resources/web/settings.html"),
+            java.io.File("app/src/main/resources/web/settings.html")
+        )
+        val html = candidates.first { it.exists() }.readText()
+        val audioIdx = html.indexOf("<audio id=\"remoteAudioEl\"")
+        val scriptIdx = html.indexOf("<script>")
+        assertTrue("Expected <audio id=\"remoteAudioEl\"> in settings.html", audioIdx >= 0)
+        assertTrue("Expected <audio id=\"remoteAudioEl\"> before <script> so event listeners bind", audioIdx < scriptIdx)
+    }
 }

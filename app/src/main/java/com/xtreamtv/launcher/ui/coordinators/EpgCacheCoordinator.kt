@@ -77,8 +77,10 @@ class EpgCacheCoordinator(
     suspend fun hydrateChannelEpg(channel: LiveChannel, forceRefresh: Boolean): LiveChannel {
         val state = stateProvider()
         val settings = state.settings
-        val baseUrl = state.activeBaseUrl
-        if (settings.demoMode || baseUrl.isBlank()) return channel
+        val creds = state.resolveCredentialsFor(channel.accountId)
+        if (settings.demoMode || creds.baseUrl.isBlank() || creds.username.isBlank() || creds.password.isBlank()) {
+            return channel
+        }
 
         val nowMs = System.currentTimeMillis()
         val cached = synchronized(cacheLock) { epgCache[channel.streamId] }
@@ -88,11 +90,11 @@ class EpgCacheCoordinator(
             fetchSemaphore.withPermit {
                 runCatching {
                     api.fetchChannelEpg(
-                        rawServerUrl = baseUrl,
-                        username = settings.username,
-                        password = settings.password,
-                        streamId = channel.streamId,
-                        serverTimezone = state.accountInfo?.serverTimezone ?: "UTC",
+                        rawServerUrl = creds.baseUrl,
+                        username = creds.username,
+                        password = creds.password,
+                        streamId = channel.providerStreamId,
+                        serverTimezone = creds.serverTimezone,
                         catchUpDays = channel.catchUpDays,
                         nowMs = nowMs
                     )
@@ -108,7 +110,11 @@ class EpgCacheCoordinator(
 
     fun hydrateGuideChannels(channels: List<LiveChannel>) {
         val state = stateProvider()
-        if (state.settings.demoMode || state.activeBaseUrl.isBlank()) return
+        if (state.settings.demoMode) return
+        val hasAnyBase = state.activeBaseUrl.isNotBlank() ||
+            state.resolvedAccountsById.values.any { it.baseUrl.isNotBlank() } ||
+            state.xtreamAccounts.any { it.enabled && it.hasCredentials }
+        if (!hasAnyBase) return
         val nowMs = System.currentTimeMillis()
         val toFetch = channels.filter { ch ->
             val cached = synchronized(cacheLock) { epgCache[ch.streamId] }

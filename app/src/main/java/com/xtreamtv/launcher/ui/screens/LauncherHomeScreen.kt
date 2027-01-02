@@ -182,22 +182,24 @@ fun LauncherHomeScreen(
                     val previewUrl = remember(
                         state.activePreviewChannel,
                         state.activeBaseUrl,
+                        state.resolvedAccountsById,
                         state.settings.username,
                         state.settings.password,
                         state.settings.streamFormat,
                         state.settings.demoMode
                     ) {
                         state.activePreviewChannel?.let { ch ->
+                            val creds = state.resolveCredentialsFor(ch.accountId)
                             if (!state.settings.demoMode &&
-                                state.activeBaseUrl.isNotBlank() &&
-                                state.settings.username.isNotBlank() &&
-                                state.settings.password.isNotBlank()
+                                creds.baseUrl.isNotBlank() &&
+                                creds.username.isNotBlank() &&
+                                creds.password.isNotBlank()
                             ) {
                                 XtreamUrlBuilder.liveUrl(
-                                    state.activeBaseUrl,
-                                    state.settings.username,
-                                    state.settings.password,
-                                    ch.streamId,
+                                    creds.baseUrl,
+                                    creds.username,
+                                    creds.password,
+                                    ch.providerStreamId,
                                     state.settings.streamFormat
                                 )
                             } else {

@@ -363,7 +363,7 @@ class XtreamApi(
             username,
             password,
             action = "get_vod_info",
-            extraParams = mapOf("vod_id" to movie.streamId)
+            extraParams = mapOf("vod_id" to movie.providerStreamId)
         )
         runCatching {
             fetchStream(url) { stream ->
@@ -399,7 +399,7 @@ class XtreamApi(
             username,
             password,
             action = "get_series_info",
-            extraParams = mapOf("series_id" to series.seriesId)
+            extraParams = mapOf("series_id" to series.providerSeriesId)
         )
         fetchStream(url) { stream ->
             val dto = json.decodeFromStream<SeriesInfoResponseDto>(stream)
@@ -428,7 +428,7 @@ class XtreamApi(
                                 val epNum = epDto.episodeNum.asInt()
                                 val title = epDto.title.asText()?.takeIf { it.isNotBlank() } ?: "Episode $epNum"
                                 SeriesEpisode(
-                                    id = epId,
+                                    id = XtreamCatalogMerger.scopedId(series.accountId, epId),
                                     seasonNumber = epDto.season.asInt().takeIf { it > 0 } ?: seasonNum,
                                     episodeNumber = epNum,
                                     title = title,
@@ -436,7 +436,9 @@ class XtreamApi(
                                     imageUrl = epDto.info?.movieImage.asText()?.takeIf { it.startsWith("http") },
                                     durationSec = epDto.info?.durationSecs.asLong(),
                                     containerExtension = epDto.containerExtension.asText()?.takeIf { it.isNotBlank() }
-                                        ?: "mp4"
+                                        ?: "mp4",
+                                    accountId = series.accountId,
+                                    rawId = epId
                                 )
                             }
                     }.sortedBy { it.episodeNumber }

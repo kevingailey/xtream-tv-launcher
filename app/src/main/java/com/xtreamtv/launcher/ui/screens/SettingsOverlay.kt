@@ -84,6 +84,9 @@ fun SettingsOverlay(
     onSaveCredentials: (serverUrl: String, username: String, password: String) -> Unit,
     onTestConnection: (serverUrl: String, username: String, password: String) -> Unit,
     onRefreshNow: () -> Unit,
+    onSaveAccount: (id: String?, label: String, serverUrl: String, username: String, password: String, enabled: Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onToggleAccountEnabled: (id: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onDeleteAccount: (id: String) -> Unit = {},
     onSelectStreamFormat: (StreamFormat) -> Unit,
     onSelectCatchUpFormat: (StreamFormat) -> Unit,
     onSelectBufferProfile: (BufferProfile) -> Unit,
@@ -295,6 +298,125 @@ fun SettingsOverlay(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
+                }
+            }
+
+            SettingsCard("Multi-Account Servers (Merged Guide)") {
+                var newAcctLabel by remember { mutableStateOf("") }
+                var newAcctUrl by remember { mutableStateOf("") }
+                var newAcctUser by remember { mutableStateOf("") }
+                var newAcctPass by remember { mutableStateOf("") }
+
+                Text(
+                    "Combine multiple servers or different logins on the same server into one guide. Favorites stay shared.",
+                    color = TvColors.TextMuted,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                if (state.xtreamAccounts.isEmpty()) {
+                    Text("No accounts saved yet.", color = TvColors.TextSecondary, fontSize = 12.sp)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.xtreamAccounts.forEach { acct ->
+                            val resolved = state.resolvedAccountsById[acct.id]
+                            val statusText = when {
+                                !acct.enabled -> "Disabled"
+                                resolved != null && resolved.liveCount > 0 -> "${resolved.status} · ${resolved.liveCount} live"
+                                resolved != null -> resolved.status
+                                else -> "Idle"
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(TvColors.SurfaceElevated)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = acct.displayLabel + if (acct.isPrimary) " (Primary)" else "",
+                                        color = TvColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "${acct.username} @ ${acct.serverUrl} · $statusText",
+                                        color = TvColors.TextMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SettingsPill(
+                                        label = if (acct.enabled) "ON" else "OFF",
+                                        selected = acct.enabled
+                                    ) {
+                                        onToggleAccountEnabled(acct.id, !acct.enabled)
+                                    }
+                                    if (state.xtreamAccounts.size > 1 || !acct.isPrimary) {
+                                        SettingsBtn("Remove") { onDeleteAccount(acct.id) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Add Another Account", color = TvColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = newAcctLabel,
+                        onValueChange = { newAcctLabel = it },
+                        singleLine = true,
+                        label = { Text("Label (e.g. Backup)", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(0.4f)
+                    )
+                    OutlinedTextField(
+                        value = newAcctUrl,
+                        onValueChange = { newAcctUrl = it },
+                        singleLine = true,
+                        label = { Text("Server URL", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(0.6f)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = newAcctUser,
+                        onValueChange = { newAcctUser = it },
+                        singleLine = true,
+                        label = { Text("Username", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = newAcctPass,
+                        onValueChange = { newAcctPass = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("Password", color = TvColors.TextMuted) },
+                        colors = fieldColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsBtn("Add & Connect", primary = true) {
+                        onSaveAccount(null, newAcctLabel, newAcctUrl, newAcctUser, newAcctPass, true)
+                        if (newAcctUrl.isNotBlank() && newAcctUser.isNotBlank() && newAcctPass.isNotBlank()) {
+                            newAcctLabel = ""
+                            newAcctUrl = ""
+                            newAcctUser = ""
+                            newAcctPass = ""
+                        }
+                    }
+                    SettingsBtn("Test Login") {
+                        onTestConnection(newAcctUrl, newAcctUser, newAcctPass)
+                    }
                 }
             }
 

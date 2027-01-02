@@ -324,6 +324,11 @@ class MainActivity : ComponentActivity() {
                             onSaveCredentials = viewModel::saveXtreamCredentials,
                             onTestConnection = viewModel::testXtreamConnection,
                             onRefreshNow = { viewModel.refreshCatalog(showLoading = false) },
+                            onSaveAccount = { id, label, url, user, pass, enabled ->
+                                viewModel.saveXtreamAccount(id, label, url, user, pass, enabled)
+                            },
+                            onToggleAccountEnabled = viewModel::toggleXtreamAccountEnabled,
+                            onDeleteAccount = viewModel::deleteXtreamAccount,
                             onSelectStreamFormat = viewModel::setStreamFormat,
                             onSelectCatchUpFormat = viewModel::setCatchUpFormat,
                             onSelectBufferProfile = viewModel::setBufferProfile,

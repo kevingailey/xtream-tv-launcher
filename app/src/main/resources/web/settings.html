@@ -1888,6 +1888,7 @@
       <!-- Focused Settings Sub-screens -->
       <div id="settings-sub-account" class="settings-sub" hidden>
         <div class="group-card group-pad">
+          <div style="font-weight:700;font-size:14px;margin-bottom:6px">Primary Xtream Account</div>
           <div class="field" data-field-wrap="serverUrl">
             <label class="field-label" for="f-serverUrl">Server URL</label>
             <input type="url" id="f-serverUrl" data-setting-key="serverUrl" placeholder="http://provider.example:8080">
@@ -1904,11 +1905,48 @@
             </div>
           </div>
           <div class="btn-row" style="margin-top:12px">
-            <button type="button" class="btn btn-primary" id="btnSaveCreds">Save Account</button>
+            <button type="button" class="btn btn-primary" id="btnSaveCreds">Save Primary</button>
             <button type="button" class="btn" id="btnTestConn">Test Login</button>
-            <button type="button" class="btn" id="btnRefreshCatalog">Refresh Catalog</button>
+            <button type="button" class="btn" id="btnRefreshCatalog">Refresh All</button>
           </div>
           <div id="connResult"></div>
+        </div>
+        <div class="group-card group-pad">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+            <span style="font-weight:700;font-size:14px">All Saved Accounts (Merged Guide)</span>
+            <button type="button" class="btn btn-sm" id="btnRefreshAccounts">Refresh</button>
+          </div>
+          <div class="field-hint" style="margin:0 0 10px">Combine multiple servers or different logins on the same server into one guide. Favorites stay shared.</div>
+          <div id="acctListBox"></div>
+        </div>
+        <div class="group-card group-pad">
+          <div style="font-weight:700;font-size:14px;margin-bottom:8px" id="acctFormTitle">Add Another Account</div>
+          <input type="hidden" id="acctEditId" value="">
+          <div class="field">
+            <label class="field-label" for="acctLabelInput">Label (optional)</label>
+            <input type="text" id="acctLabelInput" maxlength="32" placeholder="e.g. Sports Backup or Login 2">
+          </div>
+          <div class="field">
+            <label class="field-label" for="acctUrlInput">Server URL</label>
+            <input type="url" id="acctUrlInput" placeholder="http://provider.example:8080">
+          </div>
+          <div class="field">
+            <label class="field-label" for="acctUserInput">Username</label>
+            <input type="text" id="acctUserInput" autocomplete="off">
+          </div>
+          <div class="field">
+            <label class="field-label" for="acctPassInput">Password</label>
+            <div class="input-with-btn">
+              <input type="password" id="acctPassInput" autocomplete="off">
+              <button type="button" class="btn" id="btnToggleAcctPw">Show</button>
+            </div>
+          </div>
+          <div class="btn-row" style="margin-top:12px">
+            <button type="button" class="btn btn-primary" id="btnSaveAccount">Save Account</button>
+            <button type="button" class="btn" id="btnTestAccount">Test Login</button>
+            <button type="button" class="btn" id="btnCancelEditAccount" hidden>Cancel Edit</button>
+          </div>
+          <div id="acctFormMsg"></div>
         </div>
       </div>
 
@@ -2824,6 +2862,7 @@
   </div>
 </dialog>
 
+<audio id="remoteAudioEl" playsinline preload="none" style="position:fixed;width:1px;height:1px;opacity:0.001;pointer-events:none;left:-9999px"></audio>
 <script>
 window.__SETTINGS_SCHEMA__ = {{__SETTINGS_SCHEMA__}};
 window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
@@ -3113,7 +3152,11 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   }
   function summaryForCategory(id) {
     switch (id) {
-      case "account": return draft.serverUrl ? (draft.username || "Configured") : "Not set";
+      case "account": {
+        const enabledAccts = (appState.accounts || []).filter(a => a.enabled);
+        if (enabledAccts.length > 1) return enabledAccts.length + " accounts active";
+        return draft.serverUrl ? (draft.username || "Configured") : "Not set";
+      }
       case "appearance": return prettyEnum(draft.tintColor, "Magenta");
       case "favorites": return ((draft.favoriteChannelIds || []).length) + " pinned";
       case "playback": return (draft.streamFormat || "HLS") + " · " + (draft.bufferProfile === "TRAVEL_HIGH" ? "Travel" : "Fast");
@@ -3247,6 +3290,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
         }
         renderSettingsIndex();
       }
+      if (activeSettingsSub === "account") refreshAccountsPanel();
       if (activeSettingsSub === "wifi") refreshWifiPanel();
       if (activeSettingsSub === "tailscale") { renderTailscale(); refreshTailscalePower(); }
       if (activeSettingsSub === "root") { refreshRootHealth(); refreshAmazonBloat(); }
@@ -3501,6 +3545,16 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   let phoneListenActive = false;
   let phoneListenMode = "idle";
   let lastListenMediaTitle = "";
+  let listenConnectTimer = null;
+  let listenFallbackTried = false;
+  let listenUsingHls = false;
+
+  function clearListenConnectTimer() {
+    if (listenConnectTimer) {
+      clearTimeout(listenConnectTimer);
+      listenConnectTimer = null;
+    }
+  }
 
   function supportsNativeHls(audioEl) {
     if (!audioEl || typeof audioEl.canPlayType !== "function") return false;
@@ -3565,45 +3619,77 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
     updateListenMediaSession(np);
   }
 
-  function startPhoneListen() {
+  function startPhoneListen(forceRawFallback = false) {
     const audioEl = el("remoteAudioEl");
-    if (!audioEl) return;
+    if (!audioEl) {
+      showToast("Audio element unavailable", "err");
+      return;
+    }
+    clearListenConnectTimer();
     phoneListenActive = true;
     phoneListenMode = "connecting";
     lastListenMediaTitle = "";
+    listenFallbackTried = Boolean(forceRawFallback);
 
-    const useHls = supportsNativeHls(audioEl);
+    const useHls = !forceRawFallback && supportsNativeHls(audioEl);
+    listenUsingHls = useHls;
     const baseUrl = useHls ? "/api/audio/live.m3u8" : "/api/audio/live.aac";
     const srcWithPin = logoSrcWithPin(baseUrl);
     const sep = srcWithPin.indexOf("?") >= 0 ? "&" : "?";
     const finalUrl = srcWithPin + sep + "t=" + Date.now();
 
-    // CRITICAL for iOS Safari: call play() synchronously inside the user tap gesture.
+    // CRITICAL for iOS/iPadOS Safari: set src and call play() synchronously inside the tap gesture
+    // (avoid calling load() immediately before play()).
+    audioEl.muted = false;
+    audioEl.volume = 1.0;
     audioEl.src = finalUrl;
-    audioEl.load();
     const playPromise = audioEl.play();
     syncListenUi(lastNowPlaying);
 
-    if (playPromise && typeof playPromise.catch === "function") {
-      playPromise.catch((err) => {
+    if (playPromise && typeof playPromise.then === "function") {
+      playPromise.then(() => {
         if (!phoneListenActive) return;
+        if (!audioEl.paused && (audioEl.readyState >= 3 || audioEl.currentTime > 0)) {
+          clearListenConnectTimer();
+          phoneListenMode = "playing";
+          syncListenUi(lastNowPlaying);
+        }
+      }).catch((err) => {
+        if (!phoneListenActive) return;
+        clearListenConnectTimer();
         showToast("Tap again to start audio: " + (err && err.message ? err.message : "blocked"), "err");
         stopPhoneListen(false);
       });
     }
+
+    listenConnectTimer = setTimeout(() => {
+      if (!phoneListenActive || phoneListenMode !== "connecting") return;
+      if (listenUsingHls && !listenFallbackTried) {
+        startPhoneListen(true);
+      } else {
+        showToast("Could not connect TV audio — make sure a channel is playing and tap Listen again.", "err");
+        stopPhoneListen(false);
+      }
+    }, 12000);
+
     // Kick encoder warmup in parallel (never awaited before play())
-    fetch("/api/audio/control", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "start" })
-    }).catch(() => {});
+    if (!forceRawFallback) {
+      fetch("/api/audio/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "start" })
+      }).catch(() => {});
+    }
   }
 
   function stopPhoneListen(notifyServer = true) {
     const audioEl = el("remoteAudioEl");
+    clearListenConnectTimer();
     phoneListenActive = false;
     phoneListenMode = "idle";
     lastListenMediaTitle = "";
+    listenFallbackTried = false;
+    listenUsingHls = false;
     if (audioEl) {
       try { audioEl.pause(); } catch (_) {}
       audioEl.removeAttribute("src");
@@ -3624,7 +3710,7 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
 
   function togglePhoneListen() {
     if (phoneListenActive) stopPhoneListen(true);
-    else startPhoneListen();
+    else startPhoneListen(false);
   }
 
   async function toggleListenMuteTv() {
@@ -3645,18 +3731,41 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   (function wirePhoneListen() {
     const audioEl = el("remoteAudioEl");
     if (audioEl) {
-      audioEl.addEventListener("playing", () => {
+      const markPlaying = () => {
         if (!phoneListenActive) return;
+        clearListenConnectTimer();
         phoneListenMode = "playing";
         syncListenUi(lastNowPlaying);
+      };
+      audioEl.addEventListener("playing", markPlaying);
+      audioEl.addEventListener("canplay", () => {
+        if (!phoneListenActive) return;
+        if (!audioEl.paused && phoneListenMode === "connecting") {
+          const p = audioEl.play();
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        }
+      });
+      audioEl.addEventListener("timeupdate", () => {
+        if (!phoneListenActive || audioEl.paused || audioEl.currentTime <= 0) return;
+        if (phoneListenMode !== "playing") markPlaying();
       });
       audioEl.addEventListener("waiting", () => {
-        if (!phoneListenActive) return;
+        if (!phoneListenActive || phoneListenMode !== "playing") return;
+        phoneListenMode = "buffering";
+        syncListenUi(lastNowPlaying);
+      });
+      audioEl.addEventListener("stalled", () => {
+        if (!phoneListenActive || phoneListenMode !== "playing") return;
         phoneListenMode = "buffering";
         syncListenUi(lastNowPlaying);
       });
       audioEl.addEventListener("error", () => {
         if (!phoneListenActive) return;
+        clearListenConnectTimer();
+        if (listenUsingHls && !listenFallbackTried) {
+          startPhoneListen(true);
+          return;
+        }
         showToast("Live audio interrupted", "err");
         stopPhoneListen(false);
       });
@@ -4027,7 +4136,9 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       const meta = document.createElement("div");
       meta.className = "ch-meta";
       const parts = [];
+      const multiAcct = (appState.accounts || []).filter(a => a.enabled).length > 1;
       if (isTuned) parts.push("Now Playing");
+      if (multiAcct && ch.accountLabel) parts.push(ch.accountLabel);
       if (ch.currentProgramTitle) parts.push(ch.currentProgramTitle);
       if (ch.remainingMinutes > 0) parts.push(ch.remainingMinutes + "m left");
       if (!parts.length && ch.categoryName) parts.push(ch.categoryName);
@@ -5085,6 +5196,159 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
       if (!res.ok) throw new Error("HTTP " + res.status);
       showToast("Catalog refresh started on TV", "ok");
     } catch (err) { showToast("Error: " + err.message, "err"); }
+  });
+
+  // Multi-Account Xtream Management
+  function resetAccountForm() {
+    el("acctEditId").value = "";
+    el("acctLabelInput").value = "";
+    el("acctUrlInput").value = "";
+    el("acctUserInput").value = "";
+    el("acctPassInput").value = "";
+    el("acctFormTitle").textContent = "Add Another Account";
+    el("btnCancelEditAccount").hidden = true;
+  }
+  function renderAccountsList(accounts) {
+    const box = el("acctListBox");
+    if (!box) return;
+    const list = Array.isArray(accounts) ? accounts : [];
+    appState.accounts = list;
+    box.innerHTML = "";
+    if (!list.length) {
+      box.innerHTML = '<div class="field-hint">No accounts saved yet. Add one above or below.</div>';
+      return;
+    }
+    list.forEach(a => {
+      const row = document.createElement("div");
+      row.className = "list-row";
+      row.style.cssText = "padding:10px 0;gap:10px;border-bottom:1px solid var(--border);align-items:center";
+      const main = document.createElement("div");
+      main.className = "list-row-main";
+      const title = document.createElement("div");
+      title.className = "list-row-title";
+      title.textContent = (a.displayLabel || a.username || a.id) + (a.isPrimary ? " (Primary)" : "");
+      const sub = document.createElement("div");
+      sub.className = "list-row-sub";
+      const statusText = a.enabled ? (a.status || "Idle") : "Disabled";
+      const countPart = a.liveCount > 0 ? (" · " + a.liveCount + " live") : "";
+      sub.textContent = (a.username || "") + " @ " + (a.serverUrl || "") + " · " + statusText + countPart;
+      main.appendChild(title);
+      main.appendChild(sub);
+
+      const acts = document.createElement("div");
+      acts.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end";
+
+      const togBtn = document.createElement("button");
+      togBtn.type = "button";
+      togBtn.className = "btn btn-sm" + (a.enabled ? " btn-primary" : "");
+      togBtn.textContent = a.enabled ? "On" : "Off";
+      togBtn.addEventListener("click", async () => {
+        try {
+          const r = await fetch("/api/accounts/toggle", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: a.id, enabled: !a.enabled })
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+          renderAccountsList(d.accounts || []);
+          showToast((a.displayLabel || a.id) + (a.enabled ? " disabled" : " enabled"), "ok");
+        } catch (err) { showToast(err.message, "err"); }
+      });
+      acts.appendChild(togBtn);
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-sm";
+      editBtn.textContent = "Edit";
+      editBtn.addEventListener("click", () => {
+        el("acctEditId").value = a.id;
+        el("acctLabelInput").value = a.label || "";
+        el("acctUrlInput").value = a.serverUrl || "";
+        el("acctUserInput").value = a.username || "";
+        el("acctPassInput").value = "";
+        el("acctFormTitle").textContent = "Edit Account: " + (a.displayLabel || a.id);
+        el("btnCancelEditAccount").hidden = false;
+        showInlineMsg("acctFormMsg", "Re-enter password to update this account.", "info");
+        el("acctFormTitle").scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+      acts.appendChild(editBtn);
+
+      if (list.length > 1 || !a.isPrimary) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-sm btn-danger";
+        delBtn.textContent = "Delete";
+        delBtn.addEventListener("click", async () => {
+          if (!confirm("Delete account '" + (a.displayLabel || a.id) + "'?")) return;
+          try {
+            const r = await fetch("/api/accounts/delete", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ id: a.id })
+            });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+            renderAccountsList(d.accounts || []);
+            showToast("Removed account", "ok");
+          } catch (err) { showToast(err.message, "err"); }
+        });
+        acts.appendChild(delBtn);
+      }
+
+      row.appendChild(main);
+      row.appendChild(acts);
+      box.appendChild(row);
+    });
+  }
+  async function refreshAccountsPanel() {
+    try {
+      const r = await fetch("/api/accounts");
+      if (!r.ok) return;
+      const d = await r.json();
+      renderAccountsList(d.accounts || []);
+    } catch (_) {}
+  }
+  el("btnRefreshAccounts").addEventListener("click", refreshAccountsPanel);
+  el("btnCancelEditAccount").addEventListener("click", () => { resetAccountForm(); showInlineMsg("acctFormMsg", "", "info"); });
+  el("btnToggleAcctPw").addEventListener("click", () => {
+    const i = el("acctPassInput"); const b = el("btnToggleAcctPw");
+    const show = i.type === "password"; i.type = show ? "text" : "password"; b.textContent = show ? "Hide" : "Show";
+  });
+  el("btnTestAccount").addEventListener("click", async () => {
+    showInlineMsg("acctFormMsg", "Testing login…");
+    try {
+      const res = await fetch("/api/test-connection", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serverUrl: el("acctUrlInput").value,
+          username: el("acctUserInput").value,
+          password: el("acctPassInput").value
+        })
+      });
+      const data = await res.json();
+      showInlineMsg("acctFormMsg", data.message || (data.success ? "Connected" : "Failed"), data.success ? "ok" : "err");
+    } catch (err) { showInlineMsg("acctFormMsg", err.message, "err"); }
+  });
+  el("btnSaveAccount").addEventListener("click", async () => {
+    const payload = {
+      id: el("acctEditId").value.trim() || undefined,
+      label: el("acctLabelInput").value.trim(),
+      serverUrl: el("acctUrlInput").value.trim(),
+      username: el("acctUserInput").value.trim(),
+      password: el("acctPassInput").value
+    };
+    showInlineMsg("acctFormMsg", "Saving account…");
+    try {
+      const res = await fetch("/api/accounts", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || ("HTTP " + res.status));
+      renderAccountsList(d.accounts || []);
+      resetAccountForm();
+      showInlineMsg("acctFormMsg", "Saved! Refreshing merged catalog on TV…", "ok");
+      showToast("Account saved", "ok");
+    } catch (err) { showInlineMsg("acctFormMsg", err.message, "err"); }
   });
 
   // Assistant Settings, Models & Feedback
@@ -6410,12 +6674,12 @@ window.__INITIAL_STATE__ = {{__INITIAL_STATE__}};
   });
 
   renderAllSettings();
+  renderAccountsList(appState.accounts || []);
   applyPlatformCapabilities(appState.capabilities);
   renderNowPlaying(appState.nowPlaying || {});
   const initialRoute = parseRouteHash(location.hash);
   navigate(initialRoute.tab, initialRoute.sub, false);
 })();
 </script>
-<audio id="remoteAudioEl" playsinline preload="none" hidden></audio>
 </body>
 </html>

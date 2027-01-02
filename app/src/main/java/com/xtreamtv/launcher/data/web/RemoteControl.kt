@@ -92,5 +92,7 @@ data class WebChannelSummary(
     val isFavorite: Boolean,
     val currentProgramTitle: String = "",
     val remainingMinutes: Int? = null,
-    val hasLogo: Boolean = false
+    val hasLogo: Boolean = false,
+    val accountId: String = "",
+    val accountLabel: String = ""
 )
